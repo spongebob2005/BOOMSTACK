@@ -1,36 +1,57 @@
 # BOOM STACK
 
-A unified pre-execution risk gate for software package installs (npm/pip)
-and unauthorized outbound AI API calls ("shadow AI").
+A prototype pre-execution inspection tool for npm and PyPI package installs,
+with a planned direction toward detecting unauthorized AI API usage ("shadow
+AI").
 
-This is the **Step 1 + 2 MVP**: a real CLI that intercepts an install
-request and pulls live metadata from the npm/PyPI registries *before*
-anything gets installed. There is no scoring or blocking yet — that's
-Step 3. Every interception is logged to `~/.boomstack/events.log` as
-JSON Lines so the risk engine and dashboard (later steps) can read the
-same log without extra plumbing.
+The current MVP provides a CLI that fetches package metadata from the npm or
+PyPI registry before an install. It logs each interception as JSON Lines to
+`~/.boomstack/events.log`. **Risk scoring and blocking are not implemented**:
+the current tool allows installs after inspection when `--execute` is given.
+AI audit and plugin commands are placeholders.
 
-## Setup
+## Requirements
+
+- Python 3.9 or later
+- Node.js/npm only if you want to execute npm installs with `--execute`
+- Network access to the npm and PyPI registries to fetch package metadata
+
+## Install
 
 ```bash
-git clone <your-repo-url>
-cd boomstack
+git clone https://github.com/spongebob2005/boom-stack.git
+cd boom-stack
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
 ```
 
+On Windows PowerShell, activate the virtual environment with:
+
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
 ## Usage
 
+Package inspection is a dry run by default: it fetches and logs registry
+metadata but does not install the package.
+
 ```bash
-# dry run — fetches + logs metadata, does NOT install anything
 boomstack install npm left-pad
 boomstack install pip requests
+```
 
-# actually install after interception
+To run the installer after inspection, pass `--execute`:
+
+```bash
 boomstack install npm left-pad --execute
+boomstack install pip requests --execute
+```
 
-# stubs for later steps (will tell you which step builds them)
+The AI audit and plugin commands currently report placeholder/stub behavior:
+
+```bash
 boomstack ai audit some-proxy.log
 boomstack plugin list
 boomstack plugin add typosquat-detector
@@ -48,13 +69,12 @@ boomstack/
     └── registry.py     # npm / PyPI metadata fetchers
 ```
 
-## Build order (what's done, what's next)
+## Project status and roadmap
 
 - [x] **Step 1 — CLI skeleton.** `boomstack install npm/pip`, `ai audit`,
       `plugin add/list` all exist as real commands.
-- [x] **Step 2 — Pass-through interception.** Every install request is
-      captured, its registry metadata fetched and logged, before the real
-      installer runs.
+- [x] **Step 2 — Pass-through interception.** Install requests are captured;
+      registry metadata is fetched and logged before an optional install.
 - [ ] **Step 3 — One scorer, hard-coded.** Add a typosquat-distance check
       directly in `interceptor.py` and turn "allowing by default" into a
       real allow/block decision. Suggested next file: `scorer.py`.
@@ -67,6 +87,8 @@ boomstack/
 - [ ] **Step 6 — Measure.** Detection rate / false-positive rate / latency
       overhead against the Step 4 dataset.
 
-## License
+## Project information
 
-Student project — Group 3, B.E. Information Technology, APCOER Pune.
+Student project — Group 3, B.E. Information Technology, APCOER Pune. No
+software license is currently specified; contact the project maintainers
+before reusing or redistributing this code.
