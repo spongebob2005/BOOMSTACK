@@ -5,3 +5,7 @@ __pycache__/
 build/
 dist/
 .boomstack/
+
+# Node & Secrets
+node_modules/
+.env
