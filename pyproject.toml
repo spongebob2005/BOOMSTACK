@@ -1,0 +1,19 @@
+[project]
+name = "boomstack"
+version = "0.1.0"
+description = "BOOM STACK: a unified pre-execution risk gate for software packages and AI API calls"
+requires-python = ">=3.9"
+dependencies = [
+    "click>=8.1",
+    "requests>=2.31",
+]
+
+[project.scripts]
+boomstack = "boomstack.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
