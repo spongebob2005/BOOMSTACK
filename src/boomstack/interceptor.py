@@ -20,7 +20,6 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-
 from . import registry
 
 LOG_DIR = Path.home() / ".boomstack"
