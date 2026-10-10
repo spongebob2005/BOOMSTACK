@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="BOOM%20STACK%20Logo-png/Lockup%20on%20dark.png" alt="BOOM STACK — pre-execution security gate" width="760">
-</p>
-
 <h1 align="center">BOOM STACK</h1>
 
 <p align="center">
