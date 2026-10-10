@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/boom-stack-logo.png" alt="BOOM STACK — pre-execution security gate" width="760">
+</p>
+
 <h1 align="center">BOOM STACK</h1>
 
 <p align="center">
