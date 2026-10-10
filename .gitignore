@@ -6,3 +6,7 @@ build/
 dist/
 .boomstack/
 BOOM STACK Logo-png/
+
+# Node & Secrets
+node_modules/
+.env
