@@ -5,19 +5,33 @@
 <h1 align="center">BOOM STACK</h1>
 
 <p align="center">
-  Inspect package metadata before installation.<br>
-  A prototype pre-execution risk gate for npm and PyPI packages.
+  <strong>Inspect packages before they reach your environment.</strong><br>
+  A prototype pre-execution risk gate for npm and PyPI.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/status-prototype-f97316?style=flat-square" alt="Project status: prototype">
+  <img src="https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.9 or later">
+  <img src="https://img.shields.io/badge/registries-npm%20%2B%20PyPI-0f9d78?style=flat-square" alt="Supports npm and PyPI metadata">
+  <img src="https://img.shields.io/badge/interface-CLI-334155?style=flat-square" alt="Command-line interface">
+</p>
+
+<p align="center">
+  <a href="#what-it-does">Overview</a> ·
+  <a href="#get-started">Get started</a> ·
+  <a href="#use-the-cli">CLI</a> ·
+  <a href="#roadmap">Roadmap</a>
 </p>
 
 ---
 
-## At a glance
+## What it does
 
 BOOM STACK intercepts package install requests, fetches package metadata from
 the npm or PyPI registry, and records the inspection as a JSON Lines event.
-Today it is an **inspection prototype**, not a malware detector: risk scoring
-and install blocking are not implemented, and the AI audit and plugin commands
-are placeholders.
+It is an **inspection prototype**, not a malware detector: risk scoring and
+install blocking are not implemented, and the AI audit and plugin commands are
+placeholders.
 
 | Capability | Current status |
 | --- | --- |
@@ -29,23 +43,18 @@ are placeholders.
 
 ## Get started
 
-### Requirements
+### Prerequisites
 
 - Python 3.9 or later
 - Network access to the npm and PyPI registries
 - Node.js/npm only when executing an npm install with `--execute`
 
-### Install from source
+### Install
 
 ```bash
 git clone https://github.com/spongebob2005/boom-stack.git
 cd boom-stack
 python3 -m venv .venv
-```
-
-Activate the environment and install BOOM STACK:
-
-```bash
 source .venv/bin/activate
 pip install -e .
 ```
@@ -98,9 +107,7 @@ boomstack install --help
 
 Events are appended as one JSON object per line to:
 
-```text
-~/.boomstack/events.log
-```
+`~/.boomstack/events.log`
 
 Each successful inspection includes the package metadata and a UTC timestamp.
 Failed metadata lookups are also recorded with a failure status.
@@ -138,7 +145,7 @@ or audit AI API usage.
 - [ ] Implement the plugin interface for risk scorers
 - [ ] Measure detection rate, false-positive rate, and latency overhead
 
-## Project
+## About
 
 Student project by Group 3, B.E. Information Technology, APCOER Pune.
 
