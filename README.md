@@ -9,6 +9,16 @@
   A Python CLI prototype for inspecting npm and PyPI package metadata.
 </p>
 
+<p align="center">
+  <img src="https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.9+">
+  <img src="https://img.shields.io/badge/version-0.1.0-0B1220" alt="Version 0.1.0">
+  <img src="https://img.shields.io/badge/status-prototype-FF5A1F" alt="Status: prototype">
+  <img src="https://img.shields.io/badge/CLI-Click-4B5563" alt="CLI built with Click">
+  <a href="https://www.npmjs.com/"><img src="https://img.shields.io/badge/npm-supported-CB3837?logo=npm&amp;logoColor=white" alt="npm supported"></a>
+  <a href="https://pypi.org/"><img src="https://img.shields.io/badge/PyPI-supported-3775A9?logo=pypi&amp;logoColor=white" alt="PyPI supported"></a>
+  <a href="https://github.com/spongebob2005/BOOM-STACK/commits/main"><img src="https://img.shields.io/github/last-commit/spongebob2005/BOOM-STACK?color=2EE6C5" alt="Last commit"></a>
+</p>
+
 ## Demo
 
 [![BOOM STACK walkthrough, click to open the video with music](assets/boom-stack-walkthrough.gif)](assets/BOOM_STACK_pitch.mp4)
