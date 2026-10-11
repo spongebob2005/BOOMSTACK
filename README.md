@@ -9,9 +9,15 @@
   A Python CLI prototype for inspecting npm and PyPI package metadata.
 </p>
 
-<p align="center">
-  <a href="assets/BOOM_STACK_pitch.mp4">▶ Watch the project walkthrough</a>
-</p>
+## Demo
+
+<video
+  controls
+  width="100%"
+  src="https://github.com/spongebob2005/BOOM-STACK/raw/refs/heads/main/assets/BOOM_STACK_pitch.mp4">
+</video>
+
+[Open the walkthrough video](assets/BOOM_STACK_pitch.mp4)
 
 > **Project status:** BOOM STACK currently fetches and logs package metadata.
 > Risk scoring, install blocking, and Shadow AI detection are not implemented.
