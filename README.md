@@ -1,187 +1,146 @@
-# BOOM STACK
+<p align="center">
+  <img src="assets/boom-stack-logo.png" alt="BOOM STACK" width="620">
+</p>
 
-**Stop it before it runs.** A unified pre-execution security gate for
-software package installs (npm/pip) and unauthorized outbound AI API calls
-("shadow AI").
+<h1 align="center">BOOM STACK</h1>
 
-Tools like Snyk and Dependabot report a bad package *after* it's already on
-your machine. BOOM STACK sits in front of the install: it fetches the
-package's registry metadata, scores it, and blocks it with a reason
-before a single byte is installed.
+<p align="center">
+  <strong>Inspect packages before they reach your environment.</strong><br>
+  A Python CLI prototype for inspecting npm and PyPI package metadata.
+</p>
 
-[![Watch the BOOM STACK pitch video](docs/media/pitch-thumbnail.jpg)](docs/media/boomstack-pitch.mp4)
+<p align="center">
+  <a href="assets/BOOM_STACK_pitch.mp4">▶ Watch the project walkthrough</a>
+</p>
 
-> Click the image to watch the 97-second pitch (problem, how it works,
-> live CLI demo, roadmap).
+> **Project status:** BOOM STACK currently fetches and logs package metadata.
+> Risk scoring, install blocking, and Shadow AI detection are not implemented.
 
-## Contents
+## What it does today
 
-- [Tutorial](#tutorial)
-- [Setup](#setup)
-- [Command reference](#command-reference)
-- [Project layout](#project-layout)
-- [Build order](#build-order-whats-done-whats-next)
+BOOM STACK provides a command-line entry point for package inspection:
+
+1. Intercept a requested npm or PyPI package.
+2. Fetch its metadata from the relevant public registry.
+3. Print a summary and append the inspection event to a local JSON Lines log.
+4. Stop by default; optionally invoke the package manager with `--execute`.
+
+**Important:** there is no risk engine yet. A successful metadata lookup is
+allowed by default, including when `--execute` is used. BOOM STACK does not
+currently detect malicious packages or prevent their installation.
+
+| Capability | Status |
+| --- | --- |
+| npm and PyPI package metadata lookup | Available |
+| Local inspection event log | Available |
+| Dry-run by default | Available |
+| Optional npm / pip install execution | Available |
+| Package risk scoring and allow/block decisions | Planned |
+| Shadow AI audit and scorer plugins | Placeholder commands |
 
 ## Tutorial
 
-This walks you through BOOM STACK in about five minutes. Every output
-below is what the CLI prints today.
+Follow these steps to install the CLI and inspect a package without installing
+it.
 
-![BOOM STACK blocking a typosquat in the terminal](docs/media/cli-demo.gif)
+### 1. Set up the project
 
-### 1. Install the CLI
+Requires Python 3.9 or later.
 
 ```bash
-git clone https://github.com/spongebob2005/boomstack.git
-cd boomstack
+git clone https://github.com/spongebob2005/BOOM-STACK.git
+cd BOOM-STACK
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e .
-boomstack --help
+python -m pip install -e .
 ```
 
-### 2. Check a real package (dry run)
+On Windows PowerShell, activate the environment with:
 
-By default nothing is installed. BOOM STACK only fetches the package's
-metadata from the registry and decides.
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
+### 2. Inspect a package
+
+The default behavior is a dry run. BOOM STACK requests registry metadata and
+does not run `npm install` or `pip install`.
 
 ```bash
 boomstack install npm express
+boomstack install pip requests
 ```
 
-```text
-[boomstack] intercepted: npm install express
-  name            : express
-  ecosystem       : npm
-  latest_version  : 5.3.0
-  num_versions    : 290
-  maintainers     : wesleytodd, jonchurch, ctcpip, ulisesgascon, sheplu
-  has_install_scr : False
-  first_published : 2010-12-29T19:38:25.450Z
-[boomstack] ✓ ALLOW — matches a known popular package exactly
-[boomstack] dry-run only. Re-run with --execute to actually install.
-```
-
-Your version and maintainer numbers may differ; they come live from the
-registry.
-
-### 3. Catch a typosquat
-
-`expres` (missing an "s") is a real package on npm. It's exactly the kind
-of name a mistyped install would pull in.
+Check the available commands and options:
 
 ```bash
-boomstack install npm expres
+boomstack --help
+boomstack install --help
 ```
 
-```text
-[boomstack] intercepted: npm install expres
-  ...
-[boomstack] ⛔ BLOCK — name is only 1 edit(s) away from popular package 'express'
-[boomstack] install stopped. Re-run with --force if this is a false positive.
-```
+### 3. Review the inspection log
 
-The command exits with code `1`, so a CI pipeline stops here too.
-
-### 4. Override a false positive
-
-If you're sure the package is what you want, `--force` overrides the block:
+Inspection events are appended to `~/.boomstack/events.log` as JSON Lines:
 
 ```bash
-boomstack install npm expres --force
+tail -n 5 ~/.boomstack/events.log
 ```
 
-```text
-[boomstack] ⛔ BLOCK — name is only 1 edit(s) away from popular package 'express'
-[boomstack] --force passed, overriding block.
-[boomstack] dry-run only. Re-run with --execute to actually install.
-```
+Each line is a separate JSON event. The log is local to the current user's
+home directory.
 
-### 5. Actually install
+### 4. Run the package manager (optional)
 
-Add `--execute` to run the real installer after BOOM STACK allows the
-package:
+`--execute` invokes the real package manager after the metadata lookup:
 
 ```bash
-boomstack install npm express --execute   # runs: npm install express
-boomstack install pip requests --execute  # runs: pip install requests
+boomstack install npm express --execute
+boomstack install pip requests --execute
 ```
 
-### 6. Read the audit log
+Use this option only when you intend to install the package. Since risk scoring
+is not implemented, BOOM STACK currently allows successful lookups by default.
+The npm executable is required for npm installs; pip is invoked through the
+active Python interpreter.
 
-Every interception and every decision is appended to
-`~/.boomstack/events.log` as JSON Lines, one event per line:
+## Commands
 
-```bash
-tail -n 2 ~/.boomstack/events.log
-```
-
-```json
-{"action": "score", "ecosystem": "npm", "package": "expres", "verdict": "block", "reason": "name is only 1 edit(s) away from popular package 'express'", "closest_match": "express", "distance": 1, "timestamp": "..."}
-```
-
-### Known limitation (worth knowing before you demo)
-
-The current scorer is a hard-coded first version (Step 3). It blocks any
-name within 2 edits of a popular package, so short, unrelated names can
-trip it: `black` (the Python formatter) is flagged as close to `flask`.
-Use `--force` for now. Replacing this with a dataset-backed scorer is
-Steps 4–6 below.
-
-## Setup
-
-Requires Python 3.9+. `npm` is only needed if you use `--execute` with npm
-packages.
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e .
-```
-
-## Command reference
-
-| Command | What it does |
-|---|---|
-| `boomstack install npm <package>` | Fetch npm metadata, score it, allow or block (dry run) |
-| `boomstack install pip <package>` | Same for PyPI |
-| `... --execute` | Run the real `npm install` / `pip install` after an allow |
-| `... --force` | Proceed even if the scorer blocks |
-| `boomstack ai audit <logfile>` | Shadow-AI log audit (stub, Step 4 of the AI lane) |
-| `boomstack plugin list` / `plugin add <name>` | Plugin manager (stub, Step 5) |
+| Command | Behavior |
+| --- | --- |
+| `boomstack install npm <package>` | Fetch and display npm metadata; dry-run by default |
+| `boomstack install pip <package>` | Fetch and display PyPI metadata; dry-run by default |
+| `boomstack install <ecosystem> <package> --execute` | Run the matching package manager after lookup |
+| `boomstack ai audit <logfile>` | Placeholder for future Shadow AI log analysis |
+| `boomstack plugin list` | Placeholder for future scorer plugin support |
+| `boomstack plugin add <name>` | Placeholder for future scorer plugin support |
 
 ## Project layout
 
-```
-boomstack/
+```text
+.
+├── assets/
+│   ├── BOOM_STACK_pitch.mp4
+│   └── boom-stack-logo.png
 ├── pyproject.toml
-├── README.md
-├── docs/media/         # pitch video, thumbnail, demo GIF
-└── src/boomstack/
-    ├── cli.py          # Step 1: command definitions (Click)
-    ├── interceptor.py  # Step 2: interception, logging, allow/block decision
-    ├── registry.py     # npm / PyPI metadata fetchers
-    └── scorer.py       # Step 3: typosquat-distance scorer
+└── src/
+    └── boomstack/
+        ├── cli.py          # Click command definitions
+        ├── interceptor.py  # Metadata inspection, logging, optional install
+        └── registry.py     # npm and PyPI metadata clients
 ```
 
-## Build order (what's done, what's next)
+## Roadmap
 
-- [x] **Step 1: CLI skeleton.** `boomstack install npm/pip`, `ai audit`,
-      `plugin add/list` all exist as real commands.
-- [x] **Step 2: Pass-through interception.** Every install request is
-      captured and its registry metadata fetched and logged before the
-      real installer runs.
-- [x] **Step 3: One scorer, hard-coded.** Typosquat distance against a
-      list of popular packages turns each install into a real allow/block
-      decision, with `--force` to override.
-- [ ] **Step 4: Pull a labeled dataset.** Backstabber's Knife Collection or
-      the npm/PyPI advisory databases, so the scorer can be measured.
-- [ ] **Step 5: Generalize into the plugin interface.** Extract a
-      `RiskScorer` base class from the Step 3 scorer; wire up
-      `boomstack plugin add/list` for real.
-- [ ] **Step 6: Measure.** Detection rate, false-positive rate and
-      install-time latency overhead against the Step 4 dataset.
+- [x] Add the CLI commands for npm and PyPI package inspection.
+- [x] Fetch registry metadata and record inspection events.
+- [ ] Implement package risk scoring and installation decisions.
+- [ ] Build Shadow AI log analysis.
+- [ ] Add a plugin interface for risk scorers.
+- [ ] Evaluate detection quality, false positives, and latency.
 
-## License
+## About
 
-Student project: Group 3, B.E. Information Technology, APCOER Pune.
+Student project by Group 3, B.E. Information Technology, APCOER Pune.
+
+No software license is currently specified. Contact the project maintainers
+before reusing or redistributing this code.
