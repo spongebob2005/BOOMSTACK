@@ -11,12 +11,13 @@
 
 ## Demo
 
-[![BOOM STACK walkthrough preview, click to watch the full video](assets/boom-stack-preview.gif)](assets/BOOM_STACK_pitch.mp4)
+[![BOOM STACK walkthrough, click to open the video with music](assets/boom-stack-walkthrough.gif)](assets/BOOM_STACK_pitch.mp4)
 
-[Watch the full walkthrough video (1:37)](assets/BOOM_STACK_pitch.mp4)
+The full 1:37 walkthrough plays above without sound. [Open the video with music](assets/BOOM_STACK_pitch.mp4).
 
-> The video presents the full planned design, including risk scoring and
-> install blocking, which are on the [roadmap](#roadmap) below.
+> The video shows the full planned design. The typosquat scorer in its CLI
+> demo is not merged into this repository yet; risk scoring and install
+> blocking are on the [roadmap](#roadmap) below.
 
 > **Project status:** BOOM STACK currently fetches and logs package metadata.
 > Risk scoring, install blocking, and Shadow AI detection are not implemented.
@@ -126,7 +127,7 @@ active Python interpreter.
 ├── assets/
 │   ├── BOOM_STACK_pitch.mp4
 │   ├── boom-stack-logo.png
-│   └── boom-stack-preview.gif
+│   └── boom-stack-walkthrough.gif
 ├── pyproject.toml
 └── src/
     └── boomstack/
