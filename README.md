@@ -11,13 +11,12 @@
 
 ## Demo
 
-<video
-  controls
-  width="100%"
-  src="https://github.com/spongebob2005/BOOM-STACK/raw/refs/heads/main/assets/BOOM_STACK_pitch.mp4">
-</video>
+[![BOOM STACK walkthrough preview, click to watch the full video](assets/boom-stack-preview.gif)](assets/BOOM_STACK_pitch.mp4)
 
-[Open the walkthrough video](assets/BOOM_STACK_pitch.mp4)
+[Watch the full walkthrough video (1:37)](assets/BOOM_STACK_pitch.mp4)
+
+> The video presents the full planned design, including risk scoring and
+> install blocking, which are on the [roadmap](#roadmap) below.
 
 > **Project status:** BOOM STACK currently fetches and logs package metadata.
 > Risk scoring, install blocking, and Shadow AI detection are not implemented.
@@ -126,7 +125,8 @@ active Python interpreter.
 .
 ├── assets/
 │   ├── BOOM_STACK_pitch.mp4
-│   └── boom-stack-logo.png
+│   ├── boom-stack-logo.png
+│   └── boom-stack-preview.gif
 ├── pyproject.toml
 └── src/
     └── boomstack/
