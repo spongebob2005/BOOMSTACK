@@ -21,16 +21,7 @@
 
 ## Demo
 
-[![BOOM STACK walkthrough, click to open the video with music](assets/boom-stack-walkthrough.gif)](assets/BOOM_STACK_pitch.mp4)
-
-The full 1:37 walkthrough plays above without sound. [Open the video with music](assets/BOOM_STACK_pitch.mp4).
-
-> The video shows the full planned design. The typosquat scorer in its CLI
-> demo is not merged into this repository yet; risk scoring and install
-> blocking are on the [roadmap](#roadmap) below.
-
-> **Project status:** BOOM STACK currently fetches and logs package metadata.
-> Risk scoring, install blocking, and Shadow AI detection are not implemented.
+https://github.com/user-attachments/assets/e453cebf-629d-4561-9b2d-ba827285586c
 
 ## What it does today
 
