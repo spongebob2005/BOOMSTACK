@@ -1,0 +1,285 @@
+"""Shared data contracts for one BoomStack scan.
+
+Every stage (acquisition, feature extraction, plugins, risk, policy, install, report) exchanges
+these records and nothing else, so the JSON report, the terminal output and the audit event are all
+built from the same ``ScanResult``. All records are frozen: a later stage can add information only
+by creating a new record, never by changing what an earlier stage reported.
+
+Text fields that come from a package (excerpts, names, file paths) are untrusted. They are stored
+as received (excerpts truncated) and must be sanitised by whatever renders them.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+from types import MappingProxyType
+from typing import Literal
+
+Ecosystem = Literal["npm"]
+Band = Literal["low", "medium", "high", "critical", "unknown"]
+Action = Literal["allow", "warn", "block"]
+Mode = Literal["developer", "ci"]
+FindingStatus = Literal["finding", "no_finding", "error", "timeout", "skipped"]
+EvidenceKind = Literal["file", "manifest_field", "metadata", "url"]
+ArchiveEntryKind = Literal["file", "dir", "symlink", "hardlink", "special"]
+StageStatus = Literal["ok", "failed", "skipped"]
+
+# Long excerpts make reports unreadable and can carry whole payloads into logs and web pages.
+MAX_EXCERPT_CHARS = 200
+
+
+class Severity(StrEnum):
+    """Ordinal severity of a finding. Weights for each level live in configuration."""
+
+    INFO = "info"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+    @property
+    def rank(self) -> int:
+        return _SEVERITY_ORDER.index(self)
+
+    def raised(self, steps: int = 1) -> Severity:
+        """Return the level ``steps`` above this one, capped at critical."""
+        return _SEVERITY_ORDER[min(self.rank + steps, len(_SEVERITY_ORDER) - 1)]
+
+
+_SEVERITY_ORDER: tuple[Severity, ...] = tuple(Severity)
+
+
+def _frozen_mapping(value: Mapping) -> Mapping:
+    """Read-only view of a copy, so a frozen record cannot be changed through a shared dict."""
+    return MappingProxyType(dict(value))
+
+
+def _check_unit_interval(name: str, value: float | None) -> None:
+    if value is not None and not 0.0 <= value <= 1.0:
+        raise ValueError(f"{name} must be between 0 and 1, got {value!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class PackageIdentity:
+    ecosystem: Ecosystem
+    name: str  # "@scope/name" allowed
+    version: str  # always exact, never a range
+    registry: str  # base URL actually used; empty for a local tarball
+
+    @property
+    def spec(self) -> str:
+        return f"{self.name}@{self.version}"
+
+
+@dataclass(frozen=True, slots=True)
+class PackageArtifact:
+    identity: PackageIdentity
+    resolved_url: str  # empty for a local tarball
+    integrity: str  # SSRI string such as "sha512-..."; empty if the registry gave none
+    sha256: str  # hex digest computed by BoomStack over the exact bytes scanned
+    size_bytes: int
+    source: Literal["registry", "local"]
+    # "computed" means BoomStack hashed a local file itself: nothing vouches for those bytes.
+    integrity_source: Literal["registry", "computed", "none"]
+    # Kept for the lockfile-based install flow; a single-package scan is always the direct,
+    # top-level dependency, and archives are read in memory, so nothing is unpacked to disk.
+    lock_path: str = ""
+    is_direct: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    kind: EvidenceKind
+    location: str  # "package/index.js:42" or "scripts.postinstall"
+    excerpt: str = ""
+
+    def __post_init__(self) -> None:
+        if len(self.excerpt) > MAX_EXCERPT_CHARS:
+            object.__setattr__(self, "excerpt", self.excerpt[: MAX_EXCERPT_CHARS - 3] + "...")
+
+
+@dataclass(frozen=True, slots=True)
+class PluginFinding:
+    plugin_id: str
+    plugin_version: str
+    status: FindingStatus
+    signal_id: str | None = None  # "family.name", e.g. "hooks.remote_exec"
+    severity: Severity | None = None
+    confidence: float | None = None  # the plugin's certainty that the signal is present
+    evidence: tuple[Evidence, ...] = ()
+    explanation: str = ""
+
+    def __post_init__(self) -> None:
+        _check_unit_interval("confidence", self.confidence)
+        if self.status == "finding":
+            if not self.signal_id or self.severity is None or self.confidence is None:
+                raise ValueError("a finding needs a signal_id, a severity and a confidence")
+            if "." not in self.signal_id:
+                raise ValueError(f"signal_id must be 'family.name', got {self.signal_id!r}")
+
+    @property
+    def family(self) -> str | None:
+        """Signals in one family are correlated; the risk engine counts each family once."""
+        return self.signal_id.split(".", 1)[0] if self.signal_id else None
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveFile:
+    path: str  # normalised, including the package root ("package/lib/index.js")
+    size: int
+    kind: ArchiveEntryKind
+    is_binary: bool = False
+    # Decoded text, only for files the analysers read and only under the per-file cap.
+    text: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveContents:
+    root: str  # first path component, usually "package"
+    files: tuple[ArchiveFile, ...]
+    findings: tuple[PluginFinding, ...] = ()  # problems met while reading the archive
+    complete: bool = True  # False if a cap stopped reading before the end
+
+
+@dataclass(frozen=True, slots=True)
+class FeatureValue:
+    key: str
+    value: bool | int
+    evidence: tuple[Evidence, ...] = ()
+    in_script: bool = False  # observed in code that an install hook runs
+
+
+@dataclass(frozen=True, slots=True)
+class FeatureSet:
+    schema_id: str
+    extractor_version: str
+    values: Mapping[str, FeatureValue] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "values", _frozen_mapping(self.values))
+
+
+@dataclass(frozen=True, slots=True)
+class ModelPrediction:
+    model_id: str
+    model_version: str
+    feature_schema: str
+    score: float  # raw model output, not a probability
+    calibrated_probability: float | None
+    top_features: tuple[tuple[str, float], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Thresholds:
+    """Band cut-offs on the 0-1 risk index (t1 and t2 are Eq. 2 of the paper)."""
+
+    medium: float
+    t1: float
+    t2: float
+
+    def __post_init__(self) -> None:
+        for name in ("medium", "t1", "t2"):
+            _check_unit_interval(name, getattr(self, name))
+        if not 0.0 < self.medium < self.t1 < self.t2:
+            raise ValueError("cut-offs must satisfy 0 < medium < t1 < t2 <= 1")
+
+
+@dataclass(frozen=True, slots=True)
+class RiskComponents:
+    """The terms of Eq. 1: s = Agg(s_rule, s_plugin, s_ml)."""
+
+    s_rule: float
+    s_plugin: float
+    s_ml: float | None  # None when no trained model is loaded
+
+    def __post_init__(self) -> None:
+        for name in ("s_rule", "s_plugin", "s_ml"):
+            _check_unit_interval(name, getattr(self, name))
+
+
+@dataclass(frozen=True, slots=True)
+class RiskAssessment:
+    package: PackageIdentity
+    risk_index: float  # 0-1 index for ranking, not a calibrated probability
+    band: Band
+    components: RiskComponents
+    aggregation: str  # formula actually used, shown in reports
+    thresholds: Thresholds
+    family_scores: Mapping[str, float] = field(default_factory=dict)
+    findings: tuple[PluginFinding, ...] = ()
+    rules_fired: tuple[str, ...] = ()
+    prediction: ModelPrediction | None = None
+    complete: bool = True  # False if any mandatory step failed
+    reasons: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _check_unit_interval("risk_index", self.risk_index)
+        object.__setattr__(self, "family_scores", _frozen_mapping(self.family_scores))
+        # An unfinished scan must never be presented as low or medium risk.
+        if not self.complete and self.band in ("low", "medium"):
+            raise ValueError("an incomplete scan cannot be banded low or medium")
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyDecision:
+    action: Action
+    rule_id: str  # rule or exception that matched
+    policy_version: str
+    mode: Mode
+    exception_id: str | None = None
+    policy_sha256: str = ""  # hash of the policy file text, so audits can tell policies apart
+    # None: no Warn to confirm; True/False: the answer given (or implied when non-interactive).
+    warn_confirmed: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PostCheck:
+    status: Literal["passed", "failed", "skipped"]
+    lock_version: str | None = None
+    lock_integrity: str | None = None
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class InstallExecution:
+    attempted: bool
+    argv: tuple[str, ...] = ()  # exactly as run
+    exit_code: int | None = None
+    scripts: Literal["ignored"] = "ignored"
+    post_check: PostCheck = PostCheck(status="skipped")
+    unscanned_packages: int = 0  # lockfile entries added besides the scanned package
+    npm_version: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StageResult:
+    name: str
+    status: StageStatus
+    duration_ms: int
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ScanResult:
+    """Everything one run produced; the single source for reports and the audit event."""
+
+    target: str  # as the user typed it
+    mode: Mode
+    started_at: datetime
+    finished_at: datetime
+    tool_version: str
+    stages: tuple[StageResult, ...]
+    artifact: PackageArtifact | None = None
+    contents: ArchiveContents | None = None
+    features: FeatureSet | None = None
+    findings: tuple[PluginFinding, ...] = ()
+    assessment: RiskAssessment | None = None
+    decision: PolicyDecision | None = None
+    install: InstallExecution | None = None
+    plugin_versions: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "plugin_versions", _frozen_mapping(self.plugin_versions))
