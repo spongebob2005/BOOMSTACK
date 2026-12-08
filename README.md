@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/boom-stack-logo.png" alt="BOOM STACK" width="620">
+  <img src="BOOM STACK Logo-png/Lockup on dark.png" alt="BOOM STACK" width="620">
 </p>
 
 <h1 align="center">BOOM STACK</h1>
