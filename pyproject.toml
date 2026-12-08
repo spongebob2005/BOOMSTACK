@@ -1,19 +1,53 @@
+[build-system]
+requires = ["setuptools>=84.2.1"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "boomstack"
-version = "0.1.0"
-description = "BOOM STACK: a unified pre-execution risk gate for software packages and AI API calls"
-requires-python = ">=3.9"
+version = "0.2.0"
+description = "BOOM STACK: a pre-install security gate for npm packages, with a Shadow AI audit track"
+readme = "README.md"
+# 3.10 reached end of life in October 2026, and tree-sitter 0.27 needs 3.11.
+requires-python = ">=3.11"
+# Runtime dependencies allow bug-fix and minor releases but not the next major version, which
+# may break the API this code uses.
 dependencies = [
-    "click>=8.1",
-    "requests>=2.31",
+    "click>=8.5.1,<9",
+    "requests>=2.34.2,<3",
+    # tree-sitter is pre-1.0 and changes its API between minor releases; the grammar's
+    # ABI must match the binding, so both are pinned to a minor line.
+    "tree-sitter~=0.27.0",
+    "tree-sitter-javascript~=0.25.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+    "hypothesis>=6.170.34",
 ]
 
 [project.scripts]
 boomstack = "boomstack.cli:main"
 
-[build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
-
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+boomstack = ["*.toml", "data/*.txt", "policy/*.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# Plain asserts are how pytest expresses checks.
+"tests/**" = ["S101"]

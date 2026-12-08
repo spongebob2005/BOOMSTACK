@@ -1,0 +1,52 @@
+# BoomStack built-in defaults.
+#
+# Every number below is a PLACEHOLDER set by the team before any evaluation. None of them has been
+# calibrated on labelled data, and every report says so. Change them here or in an override file,
+# never in code, so that a change is visible and reviewable.
+
+[scan]
+# Packuments and tarballs are fetched only from this registry. HTTPS is required.
+registry = "https://registry.npmjs.org"
+
+[limits]
+# Network
+connect_timeout_s = 5
+read_timeout_s = 30
+max_packument_mb = 32       # largest popular packuments are around 11 MB (checked Dec 2026)
+max_tarball_mb = 50
+# Archive reading: checked against tar headers before any member data is read
+max_members = 20000
+max_declared_total_mb = 200
+max_compression_ratio = 100  # declared size / compressed size
+# Analysis: a file over max_file_mb gets a regex-only pass instead of a syntax tree
+max_file_mb = 2
+max_js_files = 3000
+max_js_total_mb = 40
+
+[risk]
+# Eq. 1 with the ML term disabled: s = max(s_rule, s_plugin).
+aggregation = "max"
+
+[risk.severity_weights]
+# A finding contributes weight(severity) x confidence to its signal family.
+info = 0.0
+low = 0.10
+medium = 0.30
+high = 0.55
+critical = 0.85
+
+[risk.cutoffs]
+# Band cut-offs on the risk index. t1 and t2 are the thresholds of Eq. 2:
+# s < t1 allow and log, t1 <= s < t2 warn, s >= t2 block (through the default policy).
+medium = 0.20
+t1 = 0.40
+t2 = 0.75
+
+[risk.rules]
+# Scores of the deterministic rules; the rule conditions are in code.
+install_hook_remote_exec = 1.0
+integrity_missing = 0.6
+archive_path_traversal = 1.0
+install_hook_runs_obfuscated_js = 0.8
+encoded_eval_same_file = 0.6
+integrity_mismatch = 1.0
