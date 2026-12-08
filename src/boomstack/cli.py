@@ -1,29 +1,23 @@
-"""
-cli.py
-------
-Step 1 of the build order: CLI skeleton.
+"""Command-line entry point for BoomStack.
 
-Commands wired up (per the approved build plan):
+Commands:
   boomstack install npm <package>
   boomstack install pip <package>
-  boomstack ai audit <logfile>     -> stub, built in a later step
-  boomstack plugin add / list      -> stub, built once the scorer exists
+  boomstack ai audit <logfile>     (not implemented yet)
+  boomstack plugin add / list      (not implemented yet)
 """
 
 import click
 
-from . import interceptor
+from . import __version__, interceptor
 
-PLUGINS_NOT_BUILT_YET = (
-    "Plugin system isn't wired up yet \u2014 that's Step 5 (generalize into the "
-    "plugin interface), which comes after the first hard-coded scorer (Step 3)."
-)
+PLUGINS_NOT_BUILT_YET = "The plugin system is not available in this version yet."
 
 
 @click.group()
-@click.version_option(version="0.1.0", prog_name="boomstack")
+@click.version_option(version=__version__, prog_name="boomstack")
 def main():
-    """BOOM STACK \u2014 a unified pre-execution risk gate for packages and AI API calls."""
+    """BOOM STACK: a pre-install security gate for npm packages."""
     pass
 
 
@@ -60,9 +54,8 @@ def ai():
 @ai.command("audit")
 @click.argument("logfile", type=click.Path(exists=True))
 def ai_audit(logfile):
-    """Scan a proxy/DNS/API log for unapproved AI endpoints. (Step 4 \u2014 not built yet.)"""
-    click.echo(f"[boomstack] ai audit is a stub for now \u2014 would scan: {logfile}")
-    click.echo("[boomstack] this ships in Step 4 (Shadow AI log analysis)")
+    """Scan a proxy/DNS/API log for unapproved AI endpoints (not implemented yet)."""
+    click.echo(f"[boomstack] ai audit is not implemented yet; would scan: {logfile}")
 
 
 @main.group()

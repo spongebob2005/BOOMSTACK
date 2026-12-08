@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.9+">
+  <img src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/version-0.1.0-0B1220" alt="Version 0.1.0">
   <img src="https://img.shields.io/badge/status-prototype-FF5A1F" alt="Status: prototype">
   <img src="https://img.shields.io/badge/CLI-Click-4B5563" alt="CLI built with Click">
@@ -52,7 +52,7 @@ it.
 
 ### 1. Set up the project
 
-Requires Python 3.9 or later.
+Requires Python 3.11 or later.
 
 ```bash
 git clone https://github.com/spongebob2005/BOOM-STACK.git
