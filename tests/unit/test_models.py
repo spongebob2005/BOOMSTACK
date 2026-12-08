@@ -50,6 +50,8 @@ def test_severity_order_and_raise():
     assert Severity.INFO.rank < Severity.LOW.rank < Severity.CRITICAL.rank
     assert Severity.MEDIUM.raised() is Severity.HIGH
     assert Severity.CRITICAL.raised(3) is Severity.CRITICAL
+    with pytest.raises(ValueError, match="negative"):
+        Severity.INFO.raised(-1)
 
 
 def test_long_excerpts_are_truncated():
@@ -92,3 +94,11 @@ def test_incomplete_scan_is_never_low_or_medium(band):
 def test_incomplete_scan_may_be_unknown_or_critical():
     assert assessment(band="unknown", complete=False).band == "unknown"
     assert assessment(band="critical", risk_index=1.0, complete=False).band == "critical"
+
+
+@pytest.mark.parametrize(
+    "signal_id", [".remote_exec", "hooks.", "Hooks.present", "hooks.a.b", "a b.c"]
+)
+def test_malformed_signal_ids_are_rejected(signal_id):
+    with pytest.raises(ValueError, match="family.name"):
+        PluginFinding("install-hooks", "0.1.0", "finding", signal_id, Severity.LOW, 1.0)

@@ -11,6 +11,7 @@ as received (excerpts truncated) and must be sanitised by whatever renders them.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -26,6 +27,9 @@ FindingStatus = Literal["finding", "no_finding", "error", "timeout", "skipped"]
 EvidenceKind = Literal["file", "manifest_field", "metadata", "url"]
 ArchiveEntryKind = Literal["file", "dir", "symlink", "hardlink", "special"]
 StageStatus = Literal["ok", "failed", "skipped"]
+
+# Lowercase "family.name", e.g. "hooks.remote_exec"; both parts must be non-empty.
+_SIGNAL_ID_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$")
 
 # Long excerpts make reports unreadable and can carry whole payloads into logs and web pages.
 MAX_EXCERPT_CHARS = 200
@@ -46,6 +50,8 @@ class Severity(StrEnum):
 
     def raised(self, steps: int = 1) -> Severity:
         """Return the level ``steps`` above this one, capped at critical."""
+        if steps < 0:
+            raise ValueError(f"steps must not be negative, got {steps}")
         return _SEVERITY_ORDER[min(self.rank + steps, len(_SEVERITY_ORDER) - 1)]
 
 
@@ -114,11 +120,14 @@ class PluginFinding:
 
     def __post_init__(self) -> None:
         _check_unit_interval("confidence", self.confidence)
-        if self.status == "finding":
-            if not self.signal_id or self.severity is None or self.confidence is None:
-                raise ValueError("a finding needs a signal_id, a severity and a confidence")
-            if "." not in self.signal_id:
-                raise ValueError(f"signal_id must be 'family.name', got {self.signal_id!r}")
+        if self.status == "finding" and (
+            not self.signal_id or self.severity is None or self.confidence is None
+        ):
+            raise ValueError("a finding needs a signal_id, a severity and a confidence")
+        # Families are how the risk engine de-duplicates correlated signals, so an id with an
+        # empty or odd family would silently be scored as a family of its own.
+        if self.signal_id is not None and not _SIGNAL_ID_RE.match(self.signal_id):
+            raise ValueError(f"signal_id must be 'family.name', got {self.signal_id!r}")
 
     @property
     def family(self) -> str | None:

@@ -9,9 +9,11 @@ description = "BOOM STACK: a pre-install security gate for npm packages, with a 
 readme = "README.md"
 # 3.10 reached end of life in October 2026, and tree-sitter 0.27 needs 3.11.
 requires-python = ">=3.11"
+# Runtime dependencies allow bug-fix and minor releases but not the next major version, which
+# may break the API this code uses.
 dependencies = [
-    "click>=8.5.1",
-    "requests>=2.34.2",
+    "click>=8.5.1,<9",
+    "requests>=2.34.2,<3",
     # tree-sitter is pre-1.0 and changes its API between minor releases; the grammar's
     # ABI must match the binding, so both are pinned to a minor line.
     "tree-sitter~=0.27.0",

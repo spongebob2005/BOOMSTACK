@@ -39,6 +39,7 @@ SUPPORTED_AGGREGATIONS = ("max",)
 _LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
 _HOST_RE = re.compile(rf"^{_LABEL}(?:\.{_LABEL})*$")
 _PATH_RE = re.compile(r"^[A-Za-z0-9._~/-]*$")
+_PRINTABLE_ASCII_RE = re.compile(r"^[\x21-\x7e]+$")
 
 
 class ConfigError(ValueError):
@@ -97,7 +98,14 @@ def validate_registry_url(url: str) -> str:
     """Return the registry base URL without a trailing slash, or raise ``ConfigError``."""
     if not isinstance(url, str) or not url:
         raise ConfigError("scan.registry must be a non-empty string")
-    parts = urlsplit(url)
+    # urlsplit silently drops tabs and line breaks, so the parsed parts could pass every check
+    # below while the original string, which is what gets returned and used, still holds them.
+    if not _PRINTABLE_ASCII_RE.match(url):
+        raise ConfigError(f"scan.registry must be printable ASCII with no spaces: {url!r}")
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise ConfigError(f"scan.registry is not a valid URL: {url!r}") from exc
     if parts.scheme != "https":
         raise ConfigError(f"scan.registry must use https, got {url!r}")
     if parts.username or parts.password:
