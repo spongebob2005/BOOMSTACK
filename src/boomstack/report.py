@@ -300,7 +300,8 @@ def _stages(run: ScanRun) -> list[dict[str, Any]]:
         )
     )
     stages.append(_stage("install", "skipped", 0, "scan does not install"))
-    stages.append(_stage("audit", "skipped", 0, "audit logging is not built yet"))
+    # The CLI writes the audit event after the report is built and then marks this stage.
+    stages.append(_stage("audit", "skipped", 0, "no audit event written"))
     return stages
 
 
@@ -508,7 +509,6 @@ def _limitations(run: ScanRun) -> list[str]:
             for o in evaluation.plugin_run.outcomes
             if o.status == "skipped"
         )
-    notes.append("No audit event was written: audit logging is not built yet.")
     return notes
 
 
@@ -605,5 +605,8 @@ def render_text(report: dict[str, Any]) -> str:
 
     exit_code = report["exit_code"]
     lines.append("")
+    audit = next(stage for stage in report["stages"] if stage["id"] == "audit")
+    if audit["status"] != "skipped":
+        lines.append(f"Audit:     {s(audit['detail'])}")
     lines.append(f"Exit code {exit_code}: {EXIT_MEANINGS.get(exit_code, 'unknown')}")
     return "\n".join(lines) + "\n"

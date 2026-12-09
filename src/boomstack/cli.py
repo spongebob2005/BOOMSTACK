@@ -14,7 +14,7 @@ from pathlib import Path
 
 import click
 
-from . import __version__, interceptor
+from . import __version__, audit, interceptor
 from .acquisition.acquire import LocalFileError
 from .config import ConfigError, load_config
 from .ecosystems.npm.registry import PackageNotFound, VersionNotFound
@@ -50,6 +50,14 @@ def main():
     pass
 
 
+def _audit_error(log_path: Path, target: str, mode, code: int, error: BaseException) -> None:
+    try:
+        audit.append(audit.error_event("scan", target, mode, code, error), log_path)
+    except (OSError, RuntimeError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
+        click.echo(f"boomstack: warning: could not write the audit event: {reason}", err=True)
+
+
 def _fail(code: int, message: str) -> None:
     click.echo(f"boomstack: {terminal_safe(message)}", err=True)
     raise SystemExit(code)
@@ -82,16 +90,27 @@ def scan(target, as_json, json_out, ci_flag, policy_path, config_path):
     Exit codes: 0 allow, 1 internal error, 2 usage error, 3 warn (not confirmed),
     4 block.
     """
+    log_path = audit.default_log_path()
+    mode = None
     try:
+        mode = detect_mode(ci_flag, os.environ)
         config = load_config(config_path)
         policy = load_policy(policy_path)
-        mode = detect_mode(ci_flag, os.environ)
         run = run_scan(target, config, policy, mode)
         report = build_report(run, config, policy)
     except _USAGE_ERRORS as exc:
+        _audit_error(log_path, target, mode, EXIT_USAGE_ERROR, exc)
         _fail(EXIT_USAGE_ERROR, str(exc))
     except Exception as exc:  # noqa: BLE001 - any other failure is a bug, reported as such
+        _audit_error(log_path, target, mode, EXIT_INTERNAL_ERROR, exc)
         _fail(EXIT_INTERNAL_ERROR, f"internal error: {type(exc).__name__}: {exc}")
+
+    # Written before any output, so the report shows whether the event was written. The event
+    # records the scan's decision; failing to save the optional --json-out copy afterwards does
+    # not change that decision.
+    problem = audit.record_scan(report, log_path)
+    if problem is not None:
+        click.echo(f"boomstack: warning: {terminal_safe(problem)}", err=True)
 
     text = dump_report(report)
     if json_out is not None:

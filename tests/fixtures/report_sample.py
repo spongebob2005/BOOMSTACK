@@ -64,7 +64,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=SAMPLE_PATH)
     args = parser.parse_args()
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(dump_report(sample_report()), encoding="utf-8")
+    args.out.write_bytes(dump_report(sample_report()).encode("utf-8"))  # LF on every OS
     print(f"wrote {args.out}")
 
 

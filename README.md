@@ -96,6 +96,14 @@ tail -n 5 ~/.boomstack/events.log
 Each line is a separate JSON event. The log is local to the current user's
 home directory.
 
+Every `boomstack scan` appends one event (schema `boomstack.audit/v2`), including
+runs that stop with an error. An event records the package identity and hashes,
+plugin statuses, which signals fired and where, the risk score, the policy
+decision and the exit code. It never records code excerpts, explanations, error
+messages or environment variables. The report shows the event id, so a report
+and its log line can be matched. Lines written by older versions have no
+`schema` field.
+
 ### 4. Run the package manager (optional)
 
 `--execute` invokes the real package manager after the metadata lookup:
