@@ -6,6 +6,11 @@ deeper than Python's recursion limit. Files over the per-file size cap, and file
 cannot handle at all, get a regex pass instead, which can also match text inside comments; the
 result says which method was used.
 
+String values are compared after decoding JavaScript escapes, because ``'child\\x5fprocess'`` is
+the string child_process: comparing the text as written would let one escape hide a module, a
+path or an address. Calls are recognised however the function is reached (``eval``,
+``globalThis.eval``, ``globalThis['eval']``), since obfuscators reach functions indirectly.
+
 Observations keep their line number and a short excerpt of the source line. The source is
 untrusted text; it is never evaluated.
 """
@@ -21,6 +26,9 @@ from tree_sitter import Language, Node, Parser
 
 from .patterns import is_base64_payload, public_ipv4_literals, sensitive_paths, url_hosts
 from .schema import (
+    BASE64_MODULES,
+    CRYPTO_MODULES,
+    FILE_SYSTEM_MODULES,
     KIND_BASE64_LITERAL,
     KIND_BASE64_STRING,
     KIND_BUFFER,
@@ -34,6 +42,8 @@ from .schema import (
     KIND_OS_CALL,
     KIND_SENSITIVE_PATH,
     KIND_URL,
+    NETWORK_MODULES,
+    PROCESS_MODULES,
     Observation,
 )
 
@@ -41,16 +51,37 @@ from .schema import (
 MAX_OBSERVATIONS_PER_KIND = 5
 MAX_OBSERVATIONS_PER_FILE = 200
 _EXCERPT_CHARS = 160
-MAX_RELATIVE_REQUIRES = 500
-# Methods of Node's vm module that compile and run a string. Only counted on an object named
-# "vm": libraries define their own methods with these names (lodash has runInContext).
+# The modules the features and plugins look at. The file-wide cap never hides the first sighting
+# of one of these, or of any observation kind: only extra examples are dropped.
+_FEATURE_MODULES = (
+    NETWORK_MODULES | PROCESS_MODULES | FILE_SYSTEM_MODULES | CRYPTO_MODULES | BASE64_MODULES
+) | {"os"}
+# Methods of Node's vm module that compile and run a string. Only counted on the vm module itself:
+# libraries define their own methods with these names (lodash has runInContext).
 _VM_RUNNERS = frozenset({"runInThisContext", "runInNewContext", "runInContext", "compileFunction"})
+# process.binding() reaches the internals of a built-in module without loading the module.
+_BINDING_MODULES = {
+    "spawn_sync": "child_process",
+    "process_wrap": "child_process",
+    "tcp_wrap": "net",
+    "udp_wrap": "dgram",
+    "fs": "fs",
+}
+# Objects through which code reaches the process object or the module loader.
+_GLOBAL_OBJECTS = frozenset({"globalThis", "global", "window", "self"})
+_PROCESS_OBJECTS = frozenset({"process", "global.process", "globalThis.process", "window.process"})
+_LOADERS = frozenset({"require", "_load"})
 _BYTE_ESCAPE_RE = re.compile(r"\\x([0-9A-Fa-f]{2})")
 # Obfuscators hide words as byte escapes ("\x63\x6f\x6e..."). Lookup tables and regex ranges use
 # escapes for accented or control characters instead, so only escapes of letters and digits count.
 _MIN_HIDDEN_ALNUM = 4
-# The standard way to reach the global object before globalThis existed; not dynamic code.
-_GLOBAL_THIS_IDIOMS = frozenset({"return this", "return this;"})
+# Code compiled from a constant string (Function('return this'), the TypeScript idiom
+# Function('s', 'return import(s)')) is visible in the file, so it is analysed in place instead of
+# being reported as dynamic code. Nesting deeper than this is reported as dynamic.
+_MAX_CONSTANT_CODE_DEPTH = 3
+_SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
+_LINE_BREAKS = ("\n", "\r", "\N{LINE SEPARATOR}", "\N{PARAGRAPH SEPARATOR}")
+_ESCAPE_RE = re.compile(r"\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f]{1,8}\}|u[0-9A-Fa-f]{4}|.)", re.DOTALL)
 
 
 def hides_text_in_escapes(raw: str) -> bool:
@@ -65,6 +96,34 @@ def hides_text_in_escapes(raw: str) -> bool:
     return False
 
 
+def is_relative_specifier(specifier: str) -> bool:
+    """True for "./x", "../x", "." and ".." (with either slash), which Node resolves as paths."""
+    normal = specifier.replace("\\", "/")
+    return normal in (".", "..") or normal.startswith(("./", "../"))
+
+
+def _unescape(sequence: str) -> str:
+    """The character a JavaScript escape sequence stands for (``\\x5f`` is ``_``)."""
+    body = sequence[1:]
+    try:
+        if body[:1] == "x" and len(body) == 3:
+            return chr(int(body[1:], 16))
+        if body[:2] == "u{" and body.endswith("}"):
+            return chr(int(body[2:-1], 16))
+        if body[:1] == "u" and len(body) == 5:
+            return chr(int(body[1:], 16))
+    except (ValueError, OverflowError):
+        return ""
+    if body[:1] in _LINE_BREAKS:
+        return ""  # line continuation
+    return _SIMPLE_ESCAPES.get(body, body)
+
+
+def decode_escapes(text: str) -> str:
+    """``text`` as written in source, with its JavaScript escapes decoded."""
+    return _ESCAPE_RE.sub(lambda m: _unescape(m.group(0)), text)
+
+
 @cache
 def _parser() -> Parser:
     return Parser(Language(tree_sitter_javascript.language()))
@@ -76,8 +135,10 @@ class FileAnalysis:
     method: str  # "ast" or "regex"
     had_errors: bool = False
     observations: list[Observation] = field(default_factory=list)
-    relative_requires: list[str] = field(default_factory=list)  # "./x", "../y"
+    relative_requires: list[str] = field(default_factory=list)  # "./x", "../y", "."
+    package_requires: list[str] = field(default_factory=list)  # "name", "@scope/name/sub"
     _counts: dict[str, int] = field(default_factory=dict)
+    _seen_specifiers: set[str] = field(default_factory=set)
 
     def add(self, kind: str, line: int, excerpt: str, detail: str = "") -> None:
         # Each module name matters (http and child_process are different findings); for the
@@ -85,12 +146,23 @@ class FileAnalysis:
         key = f"{kind}\0{detail}" if kind == KIND_MODULE else kind
         count = self._counts.get(key, 0)
         self._counts[key] = count + 1
-        if count < MAX_OBSERVATIONS_PER_KIND and len(self.observations) < MAX_OBSERVATIONS_PER_FILE:
-            self.observations.append(Observation(kind, self.path, line, excerpt, detail=detail))
+        if count >= MAX_OBSERVATIONS_PER_KIND:
+            return
+        if len(self.observations) >= MAX_OBSERVATIONS_PER_FILE and (
+            count > 0 or (kind == KIND_MODULE and detail not in _FEATURE_MODULES)
+        ):
+            return
+        self.observations.append(Observation(kind, self.path, line, excerpt, detail=detail))
 
-    def add_relative_require(self, name: str) -> None:
-        if len(self.relative_requires) < MAX_RELATIVE_REQUIRES:
-            self.relative_requires.append(name)
+    def add_specifier(self, specifier: str) -> None:
+        """Remember a loaded module for reachability; every distinct one is kept."""
+        if specifier in self._seen_specifiers:
+            return
+        self._seen_specifiers.add(specifier)
+        if is_relative_specifier(specifier):
+            self.relative_requires.append(specifier)
+        elif not specifier.startswith("node:"):
+            self.package_requires.append(specifier)
 
     def finish(self) -> FileAnalysis:
         # "os.x()" means the operating-system module only where the file loads it; in minified
@@ -137,33 +209,13 @@ def _string_content(node: Node) -> str:
     )
 
 
-_SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
-
-
-def _unescape(sequence: str) -> str:
-    """The character a JavaScript escape sequence stands for (``\\x5f`` is ``_``)."""
-    body = sequence[1:]
-    try:
-        if body[:1] == "x" and len(body) == 3:
-            return chr(int(body[1:], 16))
-        if body[:2] == "u{" and body.endswith("}"):
-            return chr(int(body[2:-1], 16))
-        if body[:1] == "u" and len(body) == 5:
-            return chr(int(body[1:], 16))
-    except (ValueError, OverflowError):
-        return ""
-    if body[:1] in ("\n", "\r", " ", " "):
-        return ""  # line continuation
-    return _SIMPLE_ESCAPES.get(body, body)
-
-
-def _string_value(node: Node) -> str | None:
+def _string_value(node: Node | None) -> str | None:
     """The value a string literal evaluates to, or None if it is not a constant.
 
-    Module names are compared after decoding, because ``require('child\\x5fprocess')`` loads
-    child_process: comparing the text as written would let an escape hide the module. A template
-    literal without substitutions is a constant too.
+    A template literal without substitutions is a constant too.
     """
+    if node is None:
+        return None
     if node.type == "template_string":
         if any(c.type == "template_substitution" for c in node.children):
             return None
@@ -186,21 +238,49 @@ def _string_arguments(call: Node) -> list[str | None]:
     return [_string_value(c) for c in arguments.children if c.is_named]
 
 
-def _module_argument(call: Node) -> str | None:
+def _first_string_argument(call: Node) -> str | None:
     arguments = _string_arguments(call)
     return arguments[0] if arguments else None
 
 
-def _is_dynamic_function(call: Node) -> bool:
-    arguments = _string_arguments(call)
-    return not (
-        len(arguments) == 1
-        and arguments[0] is not None
-        and arguments[0].strip() in _GLOBAL_THIS_IDIOMS
-    )
+def _unwrap(node: Node | None) -> Node | None:
+    """``(x)`` and ``(0, x)`` evaluate to ``x``."""
+    while node is not None and node.type in ("parenthesized_expression", "sequence_expression"):
+        inner = [c for c in node.children if c.is_named]
+        node = inner[-1] if inner else None
+    return node
 
 
-def _analyse_tree(path: str, source: str) -> FileAnalysis:
+def _member_name(node: Node | None) -> str | None:
+    """The name a callee or constructor reaches: ``f``, ``a.f`` and ``a['f']`` all give "f"."""
+    node = _unwrap(node)
+    if node is None:
+        return None
+    if node.type == "identifier":
+        return _text(node)
+    if node.type == "member_expression":
+        return _text(node.child_by_field_name("property"))
+    if node.type == "subscript_expression":
+        return _string_value(node.child_by_field_name("index"))
+    return None
+
+
+def _object_of(node: Node | None) -> Node | None:
+    node = _unwrap(node)
+    if node is not None and node.type in ("member_expression", "subscript_expression"):
+        return node.child_by_field_name("object")
+    return None
+
+
+def _is_vm_module(node: Node | None) -> bool:
+    if node is None:
+        return False
+    if _text(node) == "vm":
+        return True
+    return node.type == "call_expression" and _first_string_argument(node) in ("vm", "node:vm")
+
+
+def _analyse_tree(path: str, source: str, depth: int = 0) -> FileAnalysis:
     tree = _parser().parse(source.encode("utf-8", "replace"))
     root = tree.root_node
     result = FileAnalysis(path, "ast", had_errors=root.has_error)
@@ -211,61 +291,56 @@ def _analyse_tree(path: str, source: str) -> FileAnalysis:
         result.add(kind, row + 1, _line_text(lines, row), detail)
 
     def add_module(name: str, node: Node) -> None:
-        if name.startswith(("./", "../")):
-            result.add_relative_require(name)
-        else:
+        result.add_specifier(name)
+        if not is_relative_specifier(name):
             add(KIND_MODULE, node, normalise_module(name))
+
+    def compiled(node: Node, code_index: int, detail: str = "") -> None:
+        """Code built from strings: analysed in place if constant, else reported as dynamic."""
+        arguments = _string_arguments(node)
+        code = arguments[code_index] if arguments else ""
+        if code is None or (arguments and None in arguments[:code_index]):
+            add(KIND_DYNAMIC_FUNCTION, node, detail)
+            return
+        if depth >= _MAX_CONSTANT_CODE_DEPTH:
+            add(KIND_DYNAMIC_FUNCTION, node, detail)
+            return
+        # Wrapped in a function so that a body with "return" parses as it would at run time.
+        inner = _analyse_tree(path, f"(function () {{\n{code}\n}})", depth + 1)
+        row = node.start_point.row
+        for o in inner.observations:
+            result.add(o.kind, row + 1, _line_text(lines, row), o.detail)
+        for specifier in [*inner.relative_requires, *inner.package_requires]:
+            result.add_specifier(specifier)
 
     stack = [root]
     while stack:
         node = stack.pop()
         kind = node.type
         if kind == "call_expression":
-            function = node.child_by_field_name("function")
-            if function is not None:
-                is_require = function.type == "identifier" and _text(function) == "require"
-                if is_require or function.type == "import":
-                    name = _module_argument(node)
-                    if name is not None:
-                        add_module(name, node)
-                elif function.type == "identifier" and _text(function) == "Function":
-                    if _is_dynamic_function(node):
-                        add(KIND_DYNAMIC_FUNCTION, node)
-                elif function.type == "member_expression":
-                    target = _text(function.child_by_field_name("object"))
-                    member = _text(function.child_by_field_name("property"))
-                    if target == "os":
-                        add(KIND_OS_CALL, node, member)
-                    elif target == "Buffer" and member == "from":
-                        add(KIND_BUFFER, node)
-                    elif target == "vm" and member in _VM_RUNNERS:
-                        add(KIND_DYNAMIC_FUNCTION, node, member)
+            _check_call(node, add, add_module, compiled)
         elif kind in ("import_statement", "export_statement"):
-            source_node = node.child_by_field_name("source")
-            if source_node is not None and source_node.type == "string":
-                add_module(_string_content(source_node), node)
+            name = _string_value(node.child_by_field_name("source"))
+            if name is not None:
+                add_module(name, node)
         elif kind == "new_expression":
-            constructor = _text(node.child_by_field_name("constructor"))
-            dynamic = constructor == "Function" and _is_dynamic_function(node)
-            if dynamic or constructor == "vm.Script":
-                add(KIND_DYNAMIC_FUNCTION, node)
-            elif constructor == "Buffer":
+            constructor = node.child_by_field_name("constructor")
+            name = _member_name(constructor)
+            if name == "Function":
+                compiled(node, -1)
+            elif name == "Script" and _is_vm_module(_object_of(constructor)):
+                compiled(node, 0)
+            elif name == "Buffer":
                 add(KIND_BUFFER, node)
-        elif kind == "member_expression":
-            if (
-                _text(node.child_by_field_name("object")) == "process"
-                and _text(node.child_by_field_name("property")) == "env"
-            ):
+        elif kind in ("member_expression", "subscript_expression"):
+            name = _member_name(node)
+            target = _text(node.child_by_field_name("object"))
+            if name == "env" and target in _PROCESS_OBJECTS:
                 add(KIND_ENV, node)
-        elif kind == "subscript_expression":
-            index = node.child_by_field_name("index")
-            if (
-                _text(node.child_by_field_name("object")) == "process"
-                and index is not None
-                and index.type == "string"
-                and _string_content(index) == "env"
-            ):
-                add(KIND_ENV, node)
+            elif name == "eval" and (kind == "subscript_expression" or target in _GLOBAL_OBJECTS):
+                # Libraries have their own .eval methods (page.eval); a computed lookup of "eval"
+                # or eval taken from the global object is the built-in.
+                add(KIND_EVAL, node)
         elif kind == "identifier":
             name = _text(node)
             if name == "eval":
@@ -278,40 +353,75 @@ def _analyse_tree(path: str, source: str) -> FileAnalysis:
     return result.finish()
 
 
+def _check_call(node: Node, add, add_module, compiled) -> None:
+    function = node.child_by_field_name("function")
+    if function is None:
+        return
+    name = _member_name(function)
+    target = _object_of(function)
+    target_text = _text(target)
+    if function.type == "import" or name in _LOADERS:
+        # require(), module.require(), process.mainModule.require(), Module._load(), import().
+        if name != "_load" or target is not None:
+            module = _first_string_argument(node)
+            if module is not None:
+                add_module(module, node)
+    elif name == "Function" or (name == "constructor" and _member_name(target) == "constructor"):
+        # x.constructor.constructor(code) is the Function constructor reached without its name.
+        compiled(node, -1)
+    elif name in _VM_RUNNERS and _is_vm_module(target):
+        compiled(node, 0, name)
+    elif name in ("binding", "_linkedBinding") and target_text in _PROCESS_OBJECTS:
+        module = _BINDING_MODULES.get(_first_string_argument(node) or "")
+        if module:
+            add(KIND_MODULE, node, module)
+    elif target_text == "os" and name:
+        add(KIND_OS_CALL, node, name)
+    elif target_text == "Buffer" and name == "from":
+        add(KIND_BUFFER, node)
+
+
 def _check_string(result: FileAnalysis, node: Node, lines: list[str]) -> None:
     content = _string_content(node)
     row = node.start_point.row
-    line, excerpt = row + 1, _line_text(lines, row)
-    if hides_text_in_escapes(content):
+    _check_text(result, content, row + 1, _line_text(lines, row))
+
+
+def _check_text(result: FileAnalysis, written: str, line: int, excerpt: str) -> None:
+    """Checks on one string: escapes as written for hidden text, the decoded value for the rest."""
+    if hides_text_in_escapes(written):
         result.add(KIND_BYTE_STRING, line, excerpt)
-    if content == "base64":
+    value = decode_escapes(written) if "\\" in written else written
+    if value == "base64":
         result.add(KIND_BASE64_LITERAL, line, excerpt)
-    elif is_base64_payload(content):
+    elif is_base64_payload(value):
         result.add(KIND_BASE64_STRING, line, excerpt)
-    for address in public_ipv4_literals(content):
+    for address in public_ipv4_literals(value):
         result.add(KIND_IP, line, excerpt, address)
-    for host in url_hosts(content):
+    for host in url_hosts(value):
         result.add(KIND_URL, line, excerpt, host)
-    for path in sensitive_paths(content):
+    for path in sensitive_paths(value):
         result.add(KIND_SENSITIVE_PATH, line, excerpt, path)
 
 
 # Regex pass, for files too large for a tree. It cannot tell code from comments.
 _REQUIRE_RE = re.compile(
-    r"""\b(?:require|import)\s*\(\s*['"`]([^'"`\n]{1,214})['"`]|\bfrom\s+['"]([^'"\n]{1,214})['"]"""
+    r"""\b(?:require|import|_load)\s*\(\s*['"`]([^'"`\n]{1,214})['"`]"""
+    r"""|\b(?:from|import)\s+['"]([^'"\n]{1,214})['"]"""
 )
-_ESCAPE_RE = re.compile(r"\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f]{1,8}\}|u[0-9A-Fa-f]{4}|.)", re.DOTALL)
-
-
-def _decode_escapes(text: str) -> str:
-    return _ESCAPE_RE.sub(lambda m: _unescape(m.group(0)), text)
-
-
-_STRING_RE = re.compile(r"""'([^'\\\n]|\\.){0,4096}'|"([^"\\\n]|\\.){0,4096}\"""")
+# No length limit: a long string is exactly where an encoded payload sits. The alternatives inside
+# each pattern cannot both match a character, so matching stays linear.
+_STRING_RE = re.compile(r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\$]|\\.)*`""")
 _REGEX_CHECKS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (KIND_ENV, re.compile(r"\bprocess\s*(?:\.\s*env\b|\[\s*['\"]env['\"]\s*\])")),
-    (KIND_EVAL, re.compile(r"\beval\s*\(")),
-    (KIND_DYNAMIC_FUNCTION, re.compile(r"\bnew\s+Function\s*\(|\bvm\s*\.\s*runIn\w*Context\b")),
+    (KIND_ENV, re.compile(r"\bprocess\s*(?:\.\s*env\b|\[\s*['\"`]env['\"`]\s*\])")),
+    (KIND_EVAL, re.compile(r"\beval\s*\(|\[\s*['\"`]eval['\"`]\s*\]")),
+    (
+        KIND_DYNAMIC_FUNCTION,
+        re.compile(
+            r"\bnew\s+Function\s*\(|\bvm\s*\.\s*runIn\w*Context\b|"
+            r"\.\s*constructor\s*\.\s*constructor\s*\(|\[\s*['\"`]Function['\"`]\s*\]"
+        ),
+    ),
     (KIND_BUFFER, re.compile(r"\bBuffer\s*\.\s*from\s*\(|\bnew\s+Buffer\s*\(")),
     (KIND_MANGLED, re.compile(r"\b_0x[0-9a-fA-F]+")),
     (KIND_OS_CALL, re.compile(r"\bos\s*\.\s*[A-Za-z_]\w*\s*\(")),
@@ -326,22 +436,17 @@ def _analyse_regex(path: str, source: str) -> FileAnalysis:
             name = match.group(1) or match.group(2)
             if "${" in name:
                 continue  # a template with substitutions is not a constant module name
-            name = _decode_escapes(name)
-            if name.startswith(("./", "../")):
-                result.add_relative_require(name)
-            else:
+            name = decode_escapes(name)
+            result.add_specifier(name)
+            if not is_relative_specifier(name):
                 result.add(KIND_MODULE, row + 1, excerpt, normalise_module(name))
         for kind, pattern in _REGEX_CHECKS:
             if pattern.search(line):
                 result.add(kind, row + 1, excerpt)
         for match in _STRING_RE.finditer(line):
-            content = match.group(0)[1:-1]
-            if hides_text_in_escapes(content):
-                result.add(KIND_BYTE_STRING, row + 1, excerpt)
-            if content == "base64":
-                result.add(KIND_BASE64_LITERAL, row + 1, excerpt)
-            elif is_base64_payload(content):
-                result.add(KIND_BASE64_STRING, row + 1, excerpt)
+            _check_text(result, match.group(0)[1:-1], row + 1, excerpt)
+        # Strings can span lines or be cut by a stray quote in a comment; the whole line is also
+        # searched for addresses and paths, as a pattern pass cannot be sure where strings are.
         for address in public_ipv4_literals(line):
             result.add(KIND_IP, row + 1, excerpt, address)
         for host in url_hosts(line):

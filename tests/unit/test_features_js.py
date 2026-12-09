@@ -61,7 +61,7 @@ def test_comments_and_strings_are_not_code():
         ("x = process.env.HOME;", KIND_ENV),
         ("x = process['env'];", KIND_ENV),
         ("eval(code);", KIND_EVAL),
-        ("const f = new Function('a', 'return a');", KIND_DYNAMIC_FUNCTION),
+        ("const f = new Function('a', body);", KIND_DYNAMIC_FUNCTION),
         ("const f = Function(body);", KIND_DYNAMIC_FUNCTION),
         ("vm.runInThisContext(code);", KIND_DYNAMIC_FUNCTION),
         ("new vm.Script(code);", KIND_DYNAMIC_FUNCTION),
@@ -183,3 +183,49 @@ def test_templates_with_substitutions_are_not_constant_names(use_tree):
 def test_malformed_escapes_in_module_names_do_not_raise(escape):
     for use_tree in (True, False):
         analyse_js("package/a.js", f"require('a{escape}b')", use_tree=use_tree)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "const load = new Function('specifier', 'return import(specifier)');",
+        "const g = Function('return this')();",
+        "vm.runInThisContext('1 + 1');",
+    ],
+)
+def test_constant_compiled_code_is_not_dynamic(source):
+    # The code is a constant string in the file, so nothing is hidden: it is analysed in place.
+    assert KIND_DYNAMIC_FUNCTION not in kinds(source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "new Function(\"require('child_process').exec('id')\")();",
+        "vm.runInThisContext(\"require('child_process')\");",
+        "[].constructor.constructor(\"require('child_process')\")();",
+    ],
+)
+def test_constant_compiled_code_is_analysed_in_place(source):
+    result = analyse_js("package/a.js", source)
+    (module,) = [o for o in result.observations if o.kind == KIND_MODULE]
+    assert (module.detail, module.line) == ("child_process", 1)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "new Function(atob(payload))();",
+        "vm.runInThisContext(fs.readFileSync(f, 'utf8'));",
+        "new Function('a', 'b' + c);",
+    ],
+)
+def test_computed_compiled_code_is_dynamic(source):
+    assert KIND_DYNAMIC_FUNCTION in kinds(source)
+
+
+def test_constant_code_nested_without_end_is_reported_as_dynamic():
+    source = "x"
+    for _ in range(6):
+        source = "Function(" + repr(source) + ")()"
+    assert KIND_DYNAMIC_FUNCTION in kinds(source)
