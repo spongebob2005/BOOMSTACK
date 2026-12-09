@@ -111,30 +111,52 @@ def _report_options(command):
 
 
 def _record_and_emit(
-    report, log_path: Path, as_json: bool, json_out: Path | None, no_color: bool
+    report,
+    log_path: Path,
+    as_json: bool,
+    json_out: Path | None,
+    no_color: bool,
+    *,
+    command: str,
+    target: str,
+    mode,
 ) -> None:
-    # Written before any output, so the report shows whether the event was written. The event
-    # records the run's decision; failing to save the optional --json-out copy afterwards does
-    # not change that decision.
+    """Write the audit event, then the report, then exit with the code the event records."""
+    install = report["install"]
+    installed = install is not None and install["attempted"]
+    out = None
+    if json_out is not None:
+        # Opened before the audit event is written: a --json-out that cannot be created ends the
+        # run with a usage error, and the event must record that code, not the decision's.
+        try:
+            out = json_out.open("w", encoding="utf-8")
+        except OSError as exc:
+            message = f"cannot write {json_out}: {exc.strerror}"
+            if not installed:
+                _audit_error(log_path, command, target, mode, EXIT_USAGE_ERROR, exc)
+                _fail(EXIT_USAGE_ERROR, message)
+            # npm has already run, so the exit code must keep saying what the install did.
+            click.echo(f"boomstack: warning: {terminal_safe(message)}", err=True)
+
+    # Written before any output, so the report shows whether the event was written.
     problem = audit.record(report, log_path)
     if problem is not None:
         click.echo(f"boomstack: warning: {terminal_safe(problem)}", err=True)
-        install = report["install"]
-        if install is not None and install["attempted"] and report["exit_code"] == EXIT_ALLOWED:
+        if installed and report["exit_code"] == EXIT_ALLOWED:
             # Something was installed and no audit trail of it exists, so the run does not
             # report success. The install itself is not undone.
             report["exit_code"] = EXIT_INTERNAL_ERROR
 
     text = dump_report(report)
-    if json_out is not None:
+    if out is not None:
         try:
-            json_out.write_text(text, encoding="utf-8")
+            with out:
+                out.write(text)
         except OSError as exc:
-            message = f"cannot write {json_out}: {exc.strerror}"
-            install = report["install"]
-            if install is None or not install["attempted"]:
-                _fail(EXIT_USAGE_ERROR, message)
-            # npm has already run, so the exit code must keep saying what the install did.
+            # The event is already written with this run's exit code, so that code stands. A
+            # partial file is removed rather than left for a later step to read as a report.
+            json_out.unlink(missing_ok=True)
+            message = f"cannot write {json_out}: {exc.strerror}; the file was removed"
             click.echo(f"boomstack: warning: {terminal_safe(message)}", err=True)
     if as_json:
         sys.stdout.write(text)
@@ -162,6 +184,11 @@ def scan(target, as_json, json_out, ci_flag, no_color, policy_path, config_path)
         policy = load_policy(policy_path)
         run = run_scan(target, config, policy, mode)
         report = build_report(run, config, policy)
+    except KeyboardInterrupt as exc:
+        # KeyboardInterrupt is not an Exception, so without this branch a cancelled scan would
+        # leave no audit event.
+        _audit_error(log_path, "scan", target, mode, EXIT_INTERNAL_ERROR, exc)
+        _fail(EXIT_INTERNAL_ERROR, "interrupted; nothing was installed")
     except _USAGE_ERRORS as exc:
         _audit_error(log_path, "scan", target, mode, EXIT_USAGE_ERROR, exc)
         _fail(EXIT_USAGE_ERROR, str(exc))
@@ -169,7 +196,9 @@ def scan(target, as_json, json_out, ci_flag, no_color, policy_path, config_path)
         _audit_error(log_path, "scan", target, mode, EXIT_INTERNAL_ERROR, exc)
         _fail(EXIT_INTERNAL_ERROR, f"internal error: {type(exc).__name__}: {exc}")
 
-    _record_and_emit(report, log_path, as_json, json_out, no_color)
+    _record_and_emit(
+        report, log_path, as_json, json_out, no_color, command="scan", target=target, mode=mode
+    )
 
 
 @main.group()
@@ -290,7 +319,16 @@ def install_npm(
         _audit_error(log_path, "install", package, mode, EXIT_INTERNAL_ERROR, exc)
         _fail(EXIT_INTERNAL_ERROR, f"internal error: {type(exc).__name__}: {exc}")
 
-    _record_and_emit(report, log_path, as_json, json_out, no_color)
+    _record_and_emit(
+        report,
+        log_path,
+        as_json,
+        json_out,
+        no_color,
+        command="install",
+        target=package,
+        mode=mode,
+    )
 
 
 @install.command("pip")
