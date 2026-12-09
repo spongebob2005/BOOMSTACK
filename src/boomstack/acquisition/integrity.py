@@ -1,0 +1,121 @@
+"""Verify downloaded bytes against the registry's integrity record.
+
+npm records Subresource Integrity strings (``sha512-<base64>``, possibly several hashes separated
+by spaces) and, for old packages, only a sha1 ``shasum``. The strongest algorithm present decides:
+a weaker hash that happens to match cannot rescue a mismatch on a stronger one. A sha1-only match
+is accepted but reported, because sha1 collisions are practical. Comparison is constant-time.
+
+Verification happens before the archive is parsed, so bytes that differ from the registry's own
+record are never analysed or installed.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import hmac
+from dataclasses import dataclass
+from typing import Literal
+
+from ..models import Evidence, PluginFinding, Severity
+
+ACQUISITION_PLUGIN_ID = "acquisition"
+ACQUISITION_VERSION = "0.1.0"
+
+# Strongest first.
+_ALGORITHMS = ("sha512", "sha384", "sha256", "sha1")
+
+IntegrityStatus = Literal["verified", "weak_sha1", "missing", "unverifiable", "mismatch"]
+
+
+@dataclass(frozen=True, slots=True)
+class IntegrityResult:
+    status: IntegrityStatus
+    algorithm: str | None  # algorithm the decision was based on
+    expected: str  # the registry's value, as given (SRI string or sha1 hex)
+    computed_sri: str  # sha512 SRI of the bytes, always computed
+    sha256: str  # hex, for audit keys
+
+    @property
+    def ok(self) -> bool:
+        return self.status in ("verified", "weak_sha1")
+
+
+def compute_sri(data: bytes, algorithm: str = "sha512") -> str:
+    digest = hashlib.new(algorithm, data).digest()
+    return f"{algorithm}-{base64.b64encode(digest).decode('ascii')}"
+
+
+def parse_sri(value: str) -> dict[str, list[bytes]]:
+    """Decoded digests per supported algorithm; unknown or malformed tokens are dropped."""
+    hashes: dict[str, list[bytes]] = {}
+    for token in value.split():
+        algorithm, sep, rest = token.partition("-")
+        if not sep or algorithm not in _ALGORITHMS:
+            continue
+        encoded = rest.split("?", 1)[0]  # SRI allows "?options" after the digest
+        try:
+            digest = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError):
+            continue
+        if len(digest) == hashlib.new(algorithm).digest_size:
+            hashes.setdefault(algorithm, []).append(digest)
+    return hashes
+
+
+def verify(data: bytes, integrity: str | None, shasum: str | None) -> IntegrityResult:
+    computed = compute_sri(data)
+    sha256 = hashlib.sha256(data).hexdigest()
+
+    def result(status: IntegrityStatus, algorithm: str | None, expected: str) -> IntegrityResult:
+        return IntegrityResult(status, algorithm, expected, computed, sha256)
+
+    hashes = parse_sri(integrity or "")
+    for algorithm in _ALGORITHMS[:-1]:
+        if algorithm in hashes:
+            actual = hashlib.new(algorithm, data).digest()
+            matched = any(hmac.compare_digest(actual, d) for d in hashes[algorithm])
+            return result("verified" if matched else "mismatch", algorithm, integrity or "")
+
+    # npm's legacy shasum is sha1. It is only compared, and a match is reported as weak.
+    sha1 = hashlib.new("sha1", data)  # noqa: S324
+    if "sha1" in hashes:
+        matched = any(hmac.compare_digest(sha1.digest(), d) for d in hashes["sha1"])
+        return result("weak_sha1" if matched else "mismatch", "sha1", integrity or "")
+    if shasum:
+        matched = hmac.compare_digest(sha1.hexdigest(), shasum.strip().lower())
+        return result("weak_sha1" if matched else "mismatch", "sha1", shasum)
+
+    if integrity:
+        # Present but in no form we can check: treat like a missing record, never as verified.
+        return result("unverifiable", None, integrity)
+    return result("missing", None, "")
+
+
+def integrity_finding(result: IntegrityResult) -> PluginFinding | None:
+    """The finding to report for a registry download, or None when the bytes verified cleanly."""
+    if result.status == "verified":
+        return None
+    if result.status == "mismatch":
+        signal, severity = "integrity.mismatch", Severity.CRITICAL
+        text = "The downloaded bytes do not match the registry's integrity record."
+        excerpt = f"expected {result.expected}; got {result.computed_sri}"
+    elif result.status == "weak_sha1":
+        signal, severity = "integrity.weak_sha1", Severity.MEDIUM
+        text = "Only a sha1 checksum was available; it matched, but sha1 is a weak hash."
+        excerpt = f"sha1 {result.expected}"
+    else:
+        signal, severity = "integrity.missing", Severity.HIGH
+        text = "The registry gave no integrity record that could be checked."
+        excerpt = result.expected
+    return PluginFinding(
+        plugin_id=ACQUISITION_PLUGIN_ID,
+        plugin_version=ACQUISITION_VERSION,
+        status="finding",
+        signal_id=signal,
+        severity=severity,
+        confidence=1.0,
+        evidence=(Evidence("metadata", "dist.integrity", excerpt),),
+        explanation=text,
+    )

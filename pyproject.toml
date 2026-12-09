@@ -49,5 +49,5 @@ src = ["src", "tests"]
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM"]
 
 [tool.ruff.lint.per-file-ignores]
-# Plain asserts are how pytest expresses checks.
-"tests/**" = ["S101"]
+# Plain asserts are how pytest expresses checks; sha1 builds legacy checksum fixtures.
+"tests/**" = ["S101", "S324"]
