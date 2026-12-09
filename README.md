@@ -114,6 +114,9 @@ active Python interpreter.
 
 | Command | Behavior |
 | --- | --- |
+| `boomstack scan <name[@version]> \| <./file.tgz>` | Download and analyse a package without installing it; prints Allow, Warn or Block (exit 0, 3 or 4) |
+| `boomstack scan ... --json` / `--json-out FILE` | Emit the `boomstack.report/v1` JSON report ([contract](docs/report-v1.md), [sample](samples/report-v1.sample.json)) |
+| `boomstack scan ... --ci` | CI mode (also when `CI=true`): a Warn is decided by the policy, Block by default |
 | `boomstack install npm <package>` | Fetch and display npm metadata; dry-run by default |
 | `boomstack install pip <package>` | Fetch and display PyPI metadata; dry-run by default |
 | `boomstack install <ecosystem> <package> --execute` | Run the matching package manager after lookup |

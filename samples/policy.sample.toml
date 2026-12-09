@@ -1,0 +1,41 @@
+# Example team policy, used to build samples/report-v1.sample.json.
+#
+# It is the default policy plus one exception, so the sample report shows a waived finding. The
+# exception waives only the plain "this package has an install hook" signal for one exact
+# version; the remote-execution signals still count, so the package is still blocked.
+
+version = "sample-1"
+
+[[exception]]
+id = "reviewed-hook-present"
+package = "bs-fixture-install-remote@1.0.0"
+allow_signals = ["hooks.present"]
+reason = "the presence of an install hook was reviewed; what it runs was not"
+expires = 2027-06-30
+
+[[rule]]
+id = "block-integrity-mismatch"
+when = { signal = "integrity.mismatch" }
+action = "block"
+
+[[rule]]
+id = "block-critical"
+when = { band = "critical" }
+action = "block"
+
+[[rule]]
+id = "warn-high"
+when = { band = "high" }
+action = "warn"
+
+[[rule]]
+id = "incomplete-scan"
+when = { complete = false }
+action = { developer = "warn", ci = "block" }
+
+[[rule]]
+id = "default"
+action = "allow"
+
+[modes.ci]
+warn = "block"

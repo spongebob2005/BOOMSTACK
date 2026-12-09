@@ -1,0 +1,159 @@
+# BOOM STACK report contract and web tokens
+
+Sections 6 and 7 of the design document, kept in the repository next to the code that implements
+them (`src/boomstack/report.py`). The sample referred to below is
+[`samples/report-v1.sample.json`](../samples/report-v1.sample.json), rebuilt with
+`python -m tests.fixtures.report_sample`.
+
+## 6. JSON report contract: `boomstack.report/v1`
+
+Produced by `boomstack scan --json`, `boomstack install npm ... --json`, or `--json-out FILE`. One JSON
+object, UTF-8, keys in snake_case. Sample: `../samples/report-v1.sample.json` (a block case with every
+section populated).
+
+### 6.1 Top level
+
+| Field | Type | Notes |
+|---|---|---|
+| `schema` | string | Always `"boomstack.report/v1"` for this version |
+| `generated_at` | string | RFC 3339 UTC timestamp |
+| `tool` | object | `{ name: "boomstack", version }` |
+| `command` | `"scan" \| "install"` | |
+| `mode` | `"developer" \| "ci"` | |
+| `target` | object | `{ kind: "registry" \| "local", spec: string \| null, path: string \| null }` |
+| `package` | object \| null | null only if resolution failed (6.2) |
+| `stages` | array | Ordered pipeline stages (6.3); always all ids, in order |
+| `features` | object \| null | `{ schema, extractor_version, values: { key: bool \| int } }` |
+| `plugins` | array | `{ id, version, mandatory, status, duration_ms, error: string \| null }`; status `"finding" \| "no_finding" \| "skipped" \| "error"` |
+| `findings` | array | 6.4; ordered by contribution, descending, ties by signal_id then location |
+| `risk` | object | 6.5 |
+| `decision` | object | 6.6 |
+| `install` | object \| null | 6.7; null for `scan` or when nothing was attempted |
+| `limitations` | string[] | Plain sentences to show as-is |
+| `exit_code` | integer | Same as the process exit code (6.8) |
+| `duration_ms` | integer | Whole run |
+
+### 6.2 `package`
+
+`ecosystem` ("npm"), `name`, `version` (exact), `registry` (URL or null for local), `tarball_url` (or null),
+`integrity` (SSRI string), `integrity_source` (`"registry" | "computed"`), `integrity_verified` (bool; false
+for local files and for mismatches), `sha256`, `size_bytes`, `file_count`.
+
+### 6.3 `stages[]`
+
+`{ id, label, status, duration_ms, detail }`. Fixed ids in order: `interception`, `resolution`,
+`acquisition`, `integrity`, `features`, `plugins`, `rules`, `ml`, `risk`, `policy`, `install`, `audit`.
+`status`: `"ok" | "warn" | "failed" | "skipped" | "disabled"`. `ml` is `"disabled"` in this version;
+`install` is `"skipped"` for `scan`. **The landing page draws the paper's Fig. 1 from this array.**
+
+### 6.4 `findings[]`
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | string | `"f1"`, `"f2"`, ... unique within the report |
+| `plugin_id`, `plugin_version` | string | `"acquisition"` for archive and integrity findings |
+| `signal_id` | string | e.g. `"hooks.remote_exec"` |
+| `family` | string | prefix of `signal_id` |
+| `severity` | `"info" \| "low" \| "medium" \| "high" \| "critical"` | |
+| `confidence` | number 0-1 | plugin's certainty the signal is present |
+| `weight` | number | severity weight used (placeholder) |
+| `contribution` | number | `weight * confidence` |
+| `in_script` | bool | the code runs at install time |
+| `counted` | bool | true if this is the strongest finding of its family (the one scored) |
+| `suppressed_by` | string \| null | exception id that removed it from scoring |
+| `explanation` | string | one plain sentence |
+| `evidence` | array | `{ kind: "file" \| "manifest_field" \| "metadata" \| "url", location, excerpt }`; excerpt <= 200 chars, **raw, attacker-controlled** |
+
+### 6.5 `risk`
+
+`score` (s, 0-1), `band` (`"low" | "medium" | "high" | "critical" | "unknown"`), `complete` (bool),
+`incomplete_reasons` (string[]), `components` (`{ s_rule, s_plugin, s_ml }`, `s_ml` null when disabled),
+`aggregation` (`"max(s_rule, s_plugin)"`), `ml` (`{ enabled: false, reason }`), `family_scores` (object),
+`rules_fired` (`{ id, score, description }[]`), `thresholds` (`{ medium, t1, t2, calibrated: false }`),
+`reasons` (string[], the top reasons as printed).
+
+### 6.6 `decision`
+
+`action` (`"allow" | "warn" | "block"`), `rule_id`, `policy_version`, `policy_source` (`"builtin"` or the
+file path), `policy_sha256`, `exception_id` (string | null), `confirmed_by_user` (true/false for warn in an
+interactive session, null otherwise), `effective_action` (what happened after Warn handling: `"allow" |
+"block"`).
+
+### 6.7 `install`
+
+`attempted` (bool), `argv` (string[]), `npm_version`, `exit_code`, `scripts` (`"ignored"`), `post_check`
+(`{ status: "passed" | "failed" | "skipped", lock_version, lock_integrity }`), `unscanned_packages` (int).
+
+### 6.8 Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Allowed (and, with `--execute`, installed and post-check passed) |
+| 1 | Internal error |
+| 2 | Usage error (bad spec, version range, invalid policy) |
+| 3 | Warn not confirmed |
+| 4 | Blocked by policy |
+| 5 | Install failed or post-install integrity mismatch |
+
+### 6.9 Compatibility rules (for the teammate)
+
+- Within v1, changes are **additive only**: new fields may appear; existing fields keep name, type and meaning.
+- Consumers must ignore unknown fields and render unknown enum values generically (for example as a grey
+  "other" badge), because enums such as `signal_id` and `stage.status` will grow.
+- A rename, removal or type change makes it `boomstack.report/v2`.
+- `evidence[].excerpt`, `explanation` built from package data, `package.name`, and anything else derived from
+  the package can be attacker-controlled. **Insert it as text (`textContent`), never as HTML (`innerHTML`)**,
+  or the landing page has an XSS hole when it displays a malicious package's report.
+- Label the thresholds as placeholders. `thresholds.calibrated` is false; never present a score as a
+  measured probability or accuracy.
+- Never show unknown as safe. An incomplete scan has band `unknown`, which gets its own colour.
+
+## 7. Web tokens for the landing page (proposal; brand colours taken from the README badges)
+
+| Token | On white (light theme) | Contrast | On navy `#0B1220` (dark theme) | Contrast |
+|---|---|---|---|---|
+| `verdict.allow` | `#15803D` | 5.02:1 | `#4ADE80` | 10.74:1 |
+| `verdict.warn` | `#B45309` | 5.02:1 | `#FBBF24` | 11.22:1 |
+| `verdict.block` | `#B91C1C` | 6.47:1 | `#F87171` | 6.77:1 |
+| `verdict.unknown` | `#6D28D9` | 7.10:1 | `#C4B5FD` | 10.14:1 |
+| `neutral.text-muted` | `#4B5563` | 7.56:1 | `#9CA3AF` | 7.37:1 |
+| `brand.navy` (background) | `#0B1220` | white text 18.72:1 | - | - |
+| `brand.orange` (accent) | `#FF5A1F` | 3.12:1: large text or non-text UI only | `#FF5A1F` | 6.00:1 |
+| `brand.teal` (accent) | `#2EE6C5` | 1.59:1: **never text on white** | `#2EE6C5` | 11.81:1 |
+
+Contrast ratios computed with the WCAG 2.x relative-luminance formula. All verdict pairs meet AA (4.5:1)
+for normal text. Severity colours on the web reuse the verdict scale: critical/high = block colour,
+medium = warn colour, low = neutral text, info = muted. As in the terminal, every badge carries its word.
+
+Suggested page mapping: Verdict badge (`decision.effective_action`) + score gauge (`risk.score` with t1/t2
+marks labelled "placeholder"); pipeline from `stages[]`; findings table from `findings[]` (severity,
+signal, location, explanation, excerpt in monospace as text); "Not checked" panel from `limitations[]`.
+
+## Implementation notes (version 0.2.0)
+
+Only `boomstack scan` writes reports so far; `install --json` and the `install` section (6.7) come
+with the install flow. How `scan` fills the contract where the text above leaves a choice:
+
+- **Warn in a scan.** A scan installs nothing, so there is nothing to confirm: a Warn exits 3, with
+  `confirmed_by_user: null` and `effective_action: "block"`. In CI mode the policy has already turned
+  a Warn into Allow or Block.
+- **Usage errors produce no report.** An unknown package or version, a version range, an unreadable
+  file or an invalid policy prints a message on stderr and exits 2. `package` is null when the
+  registry could not be reached or answered with unusable data. When the version resolved but the
+  download failed, `package` names it, and `sha256`, `size_bytes` and `file_count` are null.
+- **`integrity_source: "none"`** appears when the registry gave no hash at all, a third value besides
+  the two in 6.2 (render it generically, 6.9). A legacy sha1 `shasum` is converted to an SRI string
+  (`sha1-...`); a sha1 match counts as verified and also raises the `integrity.weak_sha1` finding.
+- **Additive field `findings[].group`.** The risk engine counts one finding per *group*: the signal
+  family, except that `exec`, `net`, `env`, `fs` and `os` form one `capability` group.
+  `counted` and the keys of `risk.family_scores` follow the group.
+- **`in_script`** is true for every `hooks.*` finding (a hook runs at install by definition), and for
+  other findings whose file is run by a hook or reached from one through local requires.
+- **Stage labels** are Interception, Resolution, Acquisition, Integrity, Features, Plugins, Rule
+  engine, ML model, Risk scoring, Policy, Install gate and Audit log.
+- **Stages.** Reading the archive is part of `acquisition`. `rules` is timed together with `risk`, so
+  its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
+  `audit` is `skipped` until audit logging exists.
+- **Text safety.** The JSON is written with all non-ASCII characters escaped (`\u....`), so raw
+  report text cannot carry terminal control sequences. The terminal view escapes control and
+  bidirectional-override characters in everything that comes from a package.

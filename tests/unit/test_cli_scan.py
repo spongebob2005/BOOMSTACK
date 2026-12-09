@@ -1,0 +1,122 @@
+"""``boomstack scan``: output modes and the exit codes of contract section 6.8."""
+
+import json
+
+import pytest
+from boomstack import cli, scan
+from click.testing import CliRunner
+
+from tests.conftest import serve
+from tests.fixtures.build_fixtures import build
+
+
+@pytest.fixture
+def runner():
+    return CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def no_ci_env(monkeypatch):
+    monkeypatch.delenv("CI", raising=False)
+
+
+def tarball(tmp_path, name):
+    path = tmp_path / f"{name}.tgz"
+    path.write_bytes(build(name))
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    ("fixture", "exit_code"),
+    [("bs-fixture-benign", 0), ("expresz", 3), ("bs-fixture-install-remote", 4)],
+)
+def test_json_output_and_exit_code_agree(runner, tmp_path, fixture, exit_code):
+    result = runner.invoke(cli.main, ["scan", tarball(tmp_path, fixture), "--json"])
+    assert result.exit_code == exit_code
+    report = json.loads(result.stdout)
+    assert report["schema"] == "boomstack.report/v1"
+    assert report["exit_code"] == exit_code
+
+
+def test_text_output_by_default(runner, tmp_path):
+    result = runner.invoke(cli.main, ["scan", tarball(tmp_path, "bs-fixture-install-remote")])
+    assert result.exit_code == 4
+    assert result.stdout.startswith("BOOM STACK scan: bs-fixture-install-remote@1.0.0")
+
+
+def test_json_out_writes_the_file_and_keeps_the_text(runner, tmp_path):
+    out = tmp_path / "report.json"
+    result = runner.invoke(
+        cli.main, ["scan", tarball(tmp_path, "bs-fixture-benign"), "--json-out", str(out)]
+    )
+    assert result.exit_code == 0
+    assert "Verdict:   ALLOW" in result.stdout
+    assert json.loads(out.read_text(encoding="utf-8"))["decision"]["action"] == "allow"
+
+
+def test_ci_flag_and_ci_variable(runner, tmp_path, monkeypatch):
+    path = tarball(tmp_path, "expresz")
+    assert runner.invoke(cli.main, ["scan", path, "--ci"]).exit_code == 4
+    monkeypatch.setenv("CI", "true")
+    result = runner.invoke(cli.main, ["scan", path, "--json"])
+    assert (result.exit_code, json.loads(result.stdout)["mode"]) == (4, "ci")
+
+
+def test_registry_scan(runner, monkeypatch):
+    fetcher = serve("bs-fixture-benign", {"1.0.0": build("bs-fixture-benign")})
+    monkeypatch.setattr(scan, "RequestsFetcher", lambda *args, **kwargs: fetcher)
+    result = runner.invoke(cli.main, ["scan", "bs-fixture-benign@1.0.0", "--json"])
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["package"]["integrity_verified"] is True
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["scan", "express@^4"], "version ranges are not resolved"),
+        (["scan", "./missing.tgz"], "cannot read"),
+        (["scan", "Not A Name"], "not a valid npm package name"),
+    ],
+)
+def test_usage_errors_exit_2(runner, args, message):
+    result = runner.invoke(cli.main, args)
+    assert result.exit_code == 2
+    assert message in result.stderr
+    assert result.stdout == ""
+
+
+def test_unknown_package_is_a_usage_error(runner, monkeypatch):
+    fetcher = serve("other", {"1.0.0": build("bs-fixture-benign")})
+    monkeypatch.setattr(scan, "RequestsFetcher", lambda *args, **kwargs: fetcher)
+    result = runner.invoke(cli.main, ["scan", "bs-fixture-missing"])
+    assert result.exit_code == 2
+    assert "not found" in result.stderr
+
+
+def test_invalid_policy_is_a_usage_error(runner, tmp_path):
+    policy = tmp_path / "policy.toml"
+    policy.write_text('version = "x"\n[[rule]]\nid = "default"\naction = "maybe"\n')
+    result = runner.invoke(
+        cli.main, ["scan", tarball(tmp_path, "bs-fixture-benign"), "--policy", str(policy)]
+    )
+    assert result.exit_code == 2
+    assert "action must be one of" in result.stderr
+
+
+def test_unwritable_json_out_is_a_usage_error(runner, tmp_path):
+    out = tmp_path / "missing-dir" / "report.json"
+    result = runner.invoke(
+        cli.main, ["scan", tarball(tmp_path, "bs-fixture-benign"), "--json-out", str(out)]
+    )
+    assert result.exit_code == 2
+    assert "cannot write" in result.stderr
+
+
+def test_a_bug_is_an_internal_error(runner, tmp_path, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(cli, "run_scan", broken)
+    result = runner.invoke(cli.main, ["scan", tarball(tmp_path, "bs-fixture-benign")])
+    assert result.exit_code == 1
+    assert "internal error: RuntimeError: boom" in result.stderr

@@ -1,0 +1,609 @@
+"""The ``boomstack.report/v1`` JSON report, and the terminal view drawn from it.
+
+The contract is in ``docs/report-v1.md``. Within v1 the report only grows: fields keep their
+name, type and meaning, and a rename, removal or type change needs ``boomstack.report/v2``.
+
+The terminal view is rendered from the report dict, never from the scan directly, so what a
+person reads and what a machine reads cannot disagree.
+
+Package data is attacker-controlled: excerpts, explanations built from it, names, file paths.
+The JSON is written with every non-ASCII character escaped, so a C1 control or a bidirectional
+override inside an excerpt cannot act on a terminal that displays the raw JSON. The terminal view
+escapes control and bidirectional characters too, so a package cannot paint a fake verdict.
+Web pages must insert these strings as text, never as HTML.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+from datetime import UTC, datetime
+from typing import Any
+
+from . import __version__
+from .config import Config
+from .models import Action, PluginFinding, StageResult, StageStatus
+from .plugins.base import PluginOutcome
+from .policy.engine import Policy
+from .risk.engine import contribution, risk_group
+from .risk.rules import evidence_files, fired_rules
+from .scan import ScanRun
+
+SCHEMA = "boomstack.report/v1"
+TOOL_NAME = "boomstack"
+
+STAGES: tuple[tuple[str, str], ...] = (
+    ("interception", "Interception"),
+    ("resolution", "Resolution"),
+    ("acquisition", "Acquisition"),
+    ("integrity", "Integrity"),
+    ("features", "Features"),
+    ("plugins", "Plugins"),
+    ("rules", "Rule engine"),
+    ("ml", "ML model"),
+    ("risk", "Risk scoring"),
+    ("policy", "Policy"),
+    ("install", "Install gate"),
+    ("audit", "Audit log"),
+)
+STAGE_IDS: tuple[str, ...] = tuple(stage_id for stage_id, _ in STAGES)
+
+EXIT_ALLOWED = 0
+EXIT_INTERNAL_ERROR = 1
+EXIT_USAGE_ERROR = 2
+EXIT_WARN_NOT_CONFIRMED = 3
+EXIT_BLOCKED = 4
+EXIT_INSTALL_FAILED = 5
+
+EXIT_MEANINGS = {
+    EXIT_ALLOWED: "allowed",
+    EXIT_INTERNAL_ERROR: "internal error",
+    EXIT_USAGE_ERROR: "usage error",
+    EXIT_WARN_NOT_CONFIRMED: "warn not confirmed",
+    EXIT_BLOCKED: "blocked by policy",
+    EXIT_INSTALL_FAILED: "install failed",
+}
+
+_NOT_RUN = "not run: an earlier stage stopped the scan"
+ML_REASON = "no trained model in this build"
+_STATUS_ORDER: tuple[StageStatus, ...] = ("disabled", "skipped", "ok", "warn", "failed")
+_SHA1_HEX_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
+_IDENTITY_DOUBTS = frozenset({"integrity.mismatch", "integrity.missing"})
+_HOOKS_FAMILY = "hooks"
+
+
+def scan_outcome(action: Action) -> tuple[Action, bool | None, int]:
+    """Effective action, user confirmation and exit code for ``scan``.
+
+    A scan installs nothing, so there is no Warn to confirm: a Warn is reported as not confirmed
+    (exit 3) and its effective action is ``block``, which is what an install would do without a
+    yes. In CI mode the policy has already turned a Warn into Allow or Block.
+    """
+    if action == "allow":
+        return "allow", None, EXIT_ALLOWED
+    if action == "warn":
+        return "block", None, EXIT_WARN_NOT_CONFIRMED
+    return "block", None, EXIT_BLOCKED
+
+
+def build_report(run: ScanRun, config: Config, policy: Policy) -> dict[str, Any]:
+    evaluation = run.evaluation
+    effective, confirmed, exit_code = scan_outcome(evaluation.decision.action)
+    return {
+        "schema": SCHEMA,
+        "generated_at": _rfc3339(run.finished_at),
+        "tool": {"name": TOOL_NAME, "version": __version__},
+        "command": "scan",
+        "mode": run.mode,
+        "target": {"kind": run.target.kind, "spec": run.target.spec, "path": run.target.path},
+        "package": _package(run),
+        "stages": _stages(run),
+        "features": _features(run),
+        "plugins": _plugins(run),
+        "findings": _findings(run, config),
+        "risk": _risk(run, config),
+        "decision": _decision(run, policy, effective, confirmed),
+        "install": None,
+        "limitations": _limitations(run),
+        "exit_code": exit_code,
+        "duration_ms": run.duration_ms,
+    }
+
+
+def dump_report(report: dict[str, Any]) -> str:
+    return json.dumps(report, indent=2, ensure_ascii=True) + "\n"
+
+
+# Sections
+
+
+def _rfc3339(moment: datetime) -> str:
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _num(value: float) -> float:
+    # Products of weights and confidences pick up float noise such as 0.49500000000000005.
+    return round(value, 6)
+
+
+def _as_sri(value: str | None) -> str | None:
+    """npm's legacy sha1 ``shasum`` is hex; the report always carries an SRI string."""
+    if not value:
+        return None
+    if _SHA1_HEX_RE.match(value):
+        return "sha1-" + base64.b64encode(bytes.fromhex(value)).decode("ascii")
+    return value
+
+
+def _package(run: ScanRun) -> dict[str, Any] | None:
+    acquisition = run.acquisition
+    artifact = acquisition.artifact
+    resolution = acquisition.resolution
+    if artifact is None and resolution is None:
+        return None  # resolution itself failed
+    contents = acquisition.contents
+    file_count = sum(1 for f in contents.files if f.kind == "file") if contents else None
+
+    if artifact is None:  # resolved, but the download failed: no bytes to describe
+        return {
+            "ecosystem": "npm",
+            "name": resolution.name,
+            "version": resolution.version,
+            "registry": run.evaluation.identity.registry or None,
+            "tarball_url": resolution.tarball_url,
+            "integrity": _as_sri(resolution.integrity or resolution.shasum),
+            "integrity_source": "registry" if resolution.integrity or resolution.shasum else "none",
+            "integrity_verified": False,
+            "sha256": None,
+            "size_bytes": None,
+            "file_count": None,
+        }
+
+    identity = artifact.identity
+    doubts = {f.signal_id for f in acquisition.findings} & _IDENTITY_DOUBTS
+    verified = (
+        artifact.source == "registry" and artifact.integrity_source == "registry" and not doubts
+    )
+    return {
+        "ecosystem": identity.ecosystem,
+        "name": identity.name,
+        "version": identity.version,
+        "registry": identity.registry or None,
+        "tarball_url": artifact.resolved_url or None,
+        "integrity": _as_sri(artifact.integrity),
+        # "none" (the registry gave no hash) is a third value beside the two the contract
+        # lists; consumers render unknown enum values generically (contract 6.9).
+        "integrity_source": artifact.integrity_source,
+        "integrity_verified": verified,
+        "sha256": artifact.sha256,
+        "size_bytes": artifact.size_bytes,
+        "file_count": file_count,
+    }
+
+
+def _stage(stage_id: str, status: StageStatus, duration_ms: int, detail: str) -> dict[str, Any]:
+    label = dict(STAGES)[stage_id]
+    return {
+        "id": stage_id,
+        "label": label,
+        "status": status,
+        "duration_ms": duration_ms,
+        "detail": detail,
+    }
+
+
+def _worst(statuses) -> StageStatus:
+    return max(statuses, key=_STATUS_ORDER.index)
+
+
+def _from_acquisition(stage_id: str, results: list[StageResult]) -> dict[str, Any]:
+    if not results:
+        return _stage(stage_id, "skipped", 0, _NOT_RUN)
+    return _stage(
+        stage_id,
+        _worst(r.status for r in results),
+        sum(r.duration_ms for r in results),
+        "; ".join(r.detail for r in results if r.detail),
+    )
+
+
+def _stages(run: ScanRun) -> list[dict[str, Any]]:
+    evaluation = run.evaluation
+    assessment = evaluation.assessment
+    decision = evaluation.decision
+    durations = evaluation.durations_ms
+    recorded: dict[str, list[StageResult]] = {}
+    for result in run.acquisition.stages:
+        recorded.setdefault(result.name, []).append(result)
+
+    target = run.target.spec if run.target.kind == "registry" else run.target.path
+    stages = [_stage("interception", "ok", run.interception_ms, f"scan {target}")]
+    if run.target.kind == "local":
+        stages.append(_stage("resolution", "skipped", 0, "local file: nothing to resolve"))
+    else:
+        stages.append(_from_acquisition("resolution", recorded.get("resolution", [])))
+    # Reading the archive belongs to acquisition: it is how the package becomes readable.
+    acquisition = _from_acquisition(
+        "acquisition", recorded.get("acquisition", []) + recorded.get("unpack", [])
+    )
+    contents = run.acquisition.contents
+    if contents is not None:
+        downloaded = "; ".join(r.detail for r in recorded.get("acquisition", []) if r.detail)
+        files = _plural(sum(1 for f in contents.files if f.kind == "file"), "file", "files")
+        read = f"{files} read in memory, nothing written to disk"
+        acquisition["detail"] = f"{downloaded}; {read}" if downloaded else read
+    stages.append(acquisition)
+    stages.append(_from_acquisition("integrity", recorded.get("integrity", [])))
+
+    extraction = evaluation.extraction
+    if extraction is None:
+        stages.append(_stage("features", "skipped", 0, _NOT_RUN))
+    else:
+        unread = len(extraction.regex_only) + len(extraction.files_without_text)
+        detail = (
+            _plural(extraction.js_files_analysed, "JavaScript file", "JavaScript files")
+            + f" analysed, {len(extraction.features.values)} features"
+        )
+        if unread:
+            detail += f"; {unread} files only partly checked"
+        stages.append(
+            _stage("features", "warn" if unread else "ok", durations.get("features", 0), detail)
+        )
+
+    plugin_run = evaluation.plugin_run
+    if plugin_run is None:
+        stages.append(_stage("plugins", "skipped", 0, _NOT_RUN))
+    else:
+        outcomes = plugin_run.outcomes
+        errors = [o for o in outcomes if o.status == "error"]
+        status: StageStatus = "ok"
+        if any(o.mandatory for o in errors):
+            status = "failed"
+        elif errors:
+            status = "warn"
+        ran = sum(1 for o in outcomes if o.status == "ok")
+        skipped = sum(1 for o in outcomes if o.status == "skipped")
+        detail = (
+            f"{ran} ran, {skipped} skipped, {len(errors)} failed; "
+            f"{len(plugin_run.findings)} findings"
+        )
+        stages.append(_stage("plugins", status, durations.get("plugins", 0), detail))
+
+    fired = assessment.rules_fired
+    stages.append(
+        _stage(
+            "rules",
+            "ok",
+            0,  # timed with the risk score, which evaluates the rules
+            f"{len(fired)} fired: {', '.join(fired)}" if fired else "none fired",
+        )
+    )
+    stages.append(_stage("ml", "disabled", 0, ML_REASON))
+    stages.append(
+        _stage(
+            "risk",
+            "ok" if assessment.complete else "warn",
+            durations.get("risk", 0),
+            f"score {assessment.risk_index:.2f}, band {assessment.band}"
+            + ("" if assessment.complete else ", scan incomplete"),
+        )
+    )
+    stages.append(
+        _stage(
+            "policy",
+            "ok",
+            durations.get("policy", 0),
+            f"{decision.action} by rule {decision.rule_id}",
+        )
+    )
+    stages.append(_stage("install", "skipped", 0, "scan does not install"))
+    stages.append(_stage("audit", "skipped", 0, "audit logging is not built yet"))
+    return stages
+
+
+def _features(run: ScanRun) -> dict[str, Any] | None:
+    extraction = run.evaluation.extraction
+    if extraction is None:
+        return None
+    features = extraction.features
+    return {
+        "schema": features.schema_id,
+        "extractor_version": features.extractor_version,
+        "values": {key: value.value for key, value in features.values.items()},
+    }
+
+
+def _plugin_status(outcome: PluginOutcome) -> str:
+    """``finding``, ``no_finding``, ``skipped`` or ``error``, the plugin statuses of the models."""
+    if outcome.status == "ok":
+        return "finding" if outcome.findings else "no_finding"
+    return outcome.status
+
+
+def _plugins(run: ScanRun) -> list[dict[str, Any]]:
+    plugin_run = run.evaluation.plugin_run
+    if plugin_run is None:
+        return []
+    return [
+        {
+            "id": o.id,
+            "version": o.version,
+            "mandatory": o.mandatory,
+            "status": _plugin_status(o),
+            "duration_ms": o.duration_ms,
+            "error": o.detail if o.status == "error" else None,
+        }
+        for o in plugin_run.outcomes
+    ]
+
+
+def _location(finding: PluginFinding) -> str:
+    return finding.evidence[0].location if finding.evidence else ""
+
+
+def _in_script(finding: PluginFinding, script_files: frozenset[str]) -> bool:
+    """Install hooks run at install time by definition; other code when a hook reaches its file."""
+    return finding.family == _HOOKS_FAMILY or bool(evidence_files(finding) & script_files)
+
+
+def _findings(run: ScanRun, config: Config) -> list[dict[str, Any]]:
+    evaluation = run.evaluation
+    settings = config.risk
+    script_files = evaluation.extraction.script_files if evaluation.extraction else frozenset()
+
+    # The risk engine scores the first finding of each group in this same order.
+    entries: list[tuple[PluginFinding, bool, str | None]] = []
+    groups: set[str] = set()
+    for finding in evaluation.assessment.findings:
+        group = risk_group(finding)
+        entries.append((finding, group not in groups, None))
+        groups.add(group)
+    entries.extend((f, False, exception_id) for f, exception_id in evaluation.exceptions.waived)
+    entries.sort(
+        key=lambda e: (-contribution(e[0], settings), e[0].signal_id or "", _location(e[0]))
+    )
+
+    report = []
+    for number, (finding, counted, suppressed_by) in enumerate(entries, start=1):
+        severity = finding.severity
+        weight = settings.weight(severity) if severity is not None else 0.0
+        report.append(
+            {
+                "id": f"f{number}",
+                "plugin_id": finding.plugin_id,
+                "plugin_version": finding.plugin_version,
+                "signal_id": finding.signal_id,
+                "family": finding.family,
+                # Additive to the contract: the group the risk engine counts once. It differs
+                # from the family for exec, net, env, fs and os, which form one group.
+                "group": risk_group(finding),
+                "severity": severity.value if severity is not None else None,
+                "confidence": finding.confidence,
+                "weight": weight,
+                "contribution": _num(contribution(finding, settings)),
+                "in_script": _in_script(finding, script_files),
+                "counted": counted,
+                "suppressed_by": suppressed_by,
+                "explanation": finding.explanation,
+                "evidence": [
+                    {"kind": e.kind, "location": e.location, "excerpt": e.excerpt}
+                    for e in finding.evidence
+                ],
+            }
+        )
+    return report
+
+
+def _incomplete_reasons(run: ScanRun) -> list[str]:
+    evaluation = run.evaluation
+    if evaluation.assessment.complete:
+        return []
+    acquisition = run.acquisition
+    reasons = [
+        f"{r.name} failed: {r.detail}" if r.detail else f"{r.name} failed"
+        for r in acquisition.stages
+        if r.status == "failed"
+    ]
+    if acquisition.contents is not None and not acquisition.contents.complete:
+        reasons.append("reading the archive stopped at a safety limit")
+    if any(f.signal_id == "manifest.identity_mismatch" for f in acquisition.findings):
+        reasons.append("the tarball's package.json names a different package or version")
+    if evaluation.plugin_run is not None:
+        reasons.extend(
+            f"mandatory plugin {o.id} failed: {o.detail}"
+            for o in evaluation.plugin_run.outcomes
+            if o.status == "error" and o.mandatory
+        )
+    return reasons or ["some checks did not finish"]
+
+
+def _risk(run: ScanRun, config: Config) -> dict[str, Any]:
+    evaluation = run.evaluation
+    assessment = evaluation.assessment
+    components = assessment.components
+    thresholds = assessment.thresholds
+    script_files = evaluation.extraction.script_files if evaluation.extraction else frozenset()
+    # Same inputs as the risk engine's own call, so the same rules, now with their descriptions.
+    hits = fired_rules(assessment.findings, config.risk.rule_scores, script_files)
+    return {
+        "score": _num(assessment.risk_index),
+        "band": assessment.band,
+        "complete": assessment.complete,
+        "incomplete_reasons": _incomplete_reasons(run),
+        "components": {
+            "s_rule": _num(components.s_rule),
+            "s_plugin": _num(components.s_plugin),
+            "s_ml": None if components.s_ml is None else _num(components.s_ml),
+        },
+        "aggregation": assessment.aggregation,
+        "ml": {"enabled": False, "reason": ML_REASON},
+        "family_scores": dict(assessment.family_scores),
+        "rules_fired": [{"id": h.rule_id, "score": h.score, "description": h.reason} for h in hits],
+        "thresholds": {
+            "medium": thresholds.medium,
+            "t1": thresholds.t1,
+            "t2": thresholds.t2,
+            "calibrated": False,
+        },
+        "reasons": list(assessment.reasons),
+    }
+
+
+def _decision(
+    run: ScanRun, policy: Policy, effective: Action, confirmed: bool | None
+) -> dict[str, Any]:
+    decision = run.evaluation.decision
+    builtin = policy.source.startswith("<package>/")
+    return {
+        "action": decision.action,
+        "rule_id": decision.rule_id,
+        "policy_version": decision.policy_version,
+        "policy_source": "builtin" if builtin else policy.source,
+        "policy_sha256": decision.policy_sha256,
+        "exception_id": decision.exception_id,
+        "confirmed_by_user": confirmed,
+        "effective_action": effective,
+    }
+
+
+def _plural(count: int, one: str, many: str) -> str:
+    return f"{count} {one if count == 1 else many}"
+
+
+def _limitations(run: ScanRun) -> list[str]:
+    evaluation = run.evaluation
+    notes = [
+        "The risk weights and the t1 and t2 thresholds are placeholders that have not been "
+        "calibrated on labelled data.",
+        "No machine-learning model is used in this version: the score comes from rules and "
+        "plugins only.",
+        "Only this package was checked; its dependencies were not scanned.",
+        "Nothing was installed: scan only downloads and reads the package.",
+    ]
+    if run.target.kind == "local":
+        notes.append(
+            "The package was read from a local file, so its name and version are what its own "
+            "package.json claims; nothing checked them against a registry."
+        )
+    extraction = evaluation.extraction
+    if extraction is None:
+        notes.append("The package contents were not analysed because acquisition did not finish.")
+    else:
+        if extraction.regex_only:
+            count = _plural(
+                len(extraction.regex_only), "JavaScript file was", "JavaScript files were"
+            )
+            notes.append(f"{count} too large or unparseable and got only a pattern check.")
+        if extraction.files_without_text:
+            count = _plural(
+                len(extraction.files_without_text), "JavaScript file was", "JavaScript files were"
+            )
+            notes.append(f"{count} not read because of size limits.")
+    if evaluation.plugin_run is not None:
+        notes.extend(
+            f"The {o.id} plugin was skipped: {o.detail}."
+            for o in evaluation.plugin_run.outcomes
+            if o.status == "skipped"
+        )
+    notes.append("No audit event was written: audit logging is not built yet.")
+    return notes
+
+
+# Terminal view
+
+# C0 and C1 controls (newline and tab included: an excerpt is one line) and the bidirectional
+# formatting characters that can reorder what a terminal shows.
+_UNSAFE_RE = re.compile("[\x00-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]")
+_MAX_TERMINAL_FINDINGS = 10
+
+
+def terminal_safe(text: str) -> str:
+    """Show control and bidirectional characters as escapes instead of letting them act."""
+
+    def escape(match: re.Match[str]) -> str:
+        code = ord(match.group())
+        return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
+
+    return _UNSAFE_RE.sub(escape, text)
+
+
+def render_text(report: dict[str, Any]) -> str:
+    """A short human summary of a report dict."""
+    s = terminal_safe
+    lines: list[str] = []
+    package = report["package"]
+    target = report["target"]
+    if package is not None:
+        subject = f"{package['name']}@{package['version']}"
+    else:
+        subject = target["spec"] or target["path"] or "unknown"
+    where = "local file" if target["kind"] == "local" else "registry"
+    lines.append(f"BOOM STACK scan: {s(subject)} (npm, {where}, {report['mode']} mode)")
+
+    decision = report["decision"]
+    verdict = decision["action"].upper()
+    if decision["action"] != decision["effective_action"]:
+        verdict += (
+            f" -> {decision['effective_action'].upper()} (not confirmed: scan does not install)"
+        )
+    lines.append(
+        f"Verdict:   {verdict}   rule {s(decision['rule_id'])}, "
+        f"policy {s(decision['policy_version'])} ({s(decision['policy_source'])})"
+    )
+    if decision["exception_id"]:
+        lines.append(f"           exception applied: {s(decision['exception_id'])}")
+
+    risk = report["risk"]
+    thresholds = risk["thresholds"]
+    lines.append(
+        f"Risk:      {risk['score']:.2f} of 1, band {risk['band']}"
+        f"   (warn at {thresholds['t1']:.2f}, block at {thresholds['t2']:.2f}; "
+        "placeholder thresholds)"
+    )
+    for reason in risk["incomplete_reasons"]:
+        lines.append(f"           incomplete: {s(reason)}")
+
+    lines.append("Pipeline:  " + ", ".join(f"{st['id']} {st['status']}" for st in report["stages"]))
+
+    findings = report["findings"]
+    counted = sum(1 for f in findings if f["counted"])
+    lines.append("")
+    lines.append(f"Findings: {len(findings)} ({counted} counted in the score)")
+    for finding in findings[:_MAX_TERMINAL_FINDINGS]:
+        location = finding["evidence"][0]["location"] if finding["evidence"] else ""
+        tags = []
+        if finding["in_script"]:
+            tags.append("runs at install")
+        if finding["suppressed_by"]:
+            tags.append(f"waived by {finding['suppressed_by']}")
+        elif not finding["counted"]:
+            tags.append("not counted")
+        suffix = f"  [{'; '.join(tags)}]" if tags else ""
+        lines.append(
+            f"  {(finding['severity'] or 'info').upper():<8} {s(finding['signal_id'] or '')}"
+            f"  {s(location)}{suffix}"
+        )
+        lines.append(f"           {s(finding['explanation'])}")
+        excerpt = finding["evidence"][0]["excerpt"] if finding["evidence"] else ""
+        if excerpt:
+            lines.append(f"           > {s(excerpt)}")
+    if len(findings) > _MAX_TERMINAL_FINDINGS:
+        hidden = len(findings) - _MAX_TERMINAL_FINDINGS
+        lines.append(f"  ... and {hidden} more (use --json for all of them)")
+
+    if risk["reasons"]:
+        lines.append("")
+        lines.append("Top reasons:")
+        lines.extend(f"  - {s(reason)}" for reason in risk["reasons"][:5])
+
+    lines.append("")
+    lines.append("Limitations:")
+    lines.extend(f"  - {s(note)}" for note in report["limitations"])
+
+    exit_code = report["exit_code"]
+    lines.append("")
+    lines.append(f"Exit code {exit_code}: {EXIT_MEANINGS.get(exit_code, 'unknown')}")
+    return "\n".join(lines) + "\n"
