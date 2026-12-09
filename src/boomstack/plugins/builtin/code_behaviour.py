@@ -143,6 +143,11 @@ class CodeBehaviourPlugin:
 
     def analyse(self, context: AnalysisContext) -> Iterable[PluginFinding]:
         observations = [o for o in context.extraction.observations if o.kind.startswith("js.")]
+        # Files where an encoded payload and dynamic code meet decide a deterministic rule, so
+        # they are never among the files dropped by the per-signal cap.
+        encoded = {o.path for o in observations if o.kind == KIND_BASE64_STRING}
+        dynamic = {o.path for o in observations if o.kind in (KIND_EVAL, KIND_DYNAMIC_FUNCTION)}
+        decisive = encoded & dynamic
         for signal, (match, severity, script_severity, explanation) in _SIGNALS.items():
             matched = [o for o in observations if match(o)]
             if not matched:
@@ -150,7 +155,11 @@ class CodeBehaviourPlugin:
             # Install-time evidence first: it is what decides the severity.
             matched.sort(key=lambda o: not o.in_script)
             if signal.startswith(_PER_FILE_FAMILIES):
-                groups = _by_file(matched)[:_MAX_FILES_PER_SIGNAL]
+                groups = _by_file(matched)
+                groups.sort(
+                    key=lambda g: (not any(o.in_script for o in g), g[0].path not in decisive)
+                )
+                groups = groups[:_MAX_FILES_PER_SIGNAL]
             else:
                 groups = [matched]
             for group in groups:
