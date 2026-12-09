@@ -75,6 +75,9 @@ def test_netrc_credentials_are_never_attached():
         "https://registry.npmjs.org.evil.example/a.tgz",
         "https://registry.npmjs.org:8443/a.tgz",
         "https://user:pw@registry.npmjs.org/a.tgz",
+        "https://registry.npmjs.org:99999/a.tgz",
+        "https://registry.npmjs.org:abc/a.tgz",
+        "https://[bad/a.tgz",
     ],
 )
 def test_foreign_or_insecure_urls_are_refused_before_any_request(url):

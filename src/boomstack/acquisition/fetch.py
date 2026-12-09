@@ -82,10 +82,16 @@ class RequestsFetcher:
         self._user_agent = f"boomstack/{__version__}"
 
     def check_url(self, url: str) -> None:
-        parts = urlsplit(url)
+        # Tarball URLs come from registry data, so a malformed one (bad port, broken IPv6
+        # literal) must become a handled refusal, not an exception that ends the scan.
+        try:
+            parts = urlsplit(url)
+            origin = _origin(url)
+        except ValueError as exc:
+            raise UrlRefused(f"refusing a malformed URL: {exc}") from exc
         if parts.username or parts.password:
             raise UrlRefused(f"refusing a URL with credentials: {parts.hostname}")
-        if _origin(url) != self._origin:
+        if origin != self._origin:
             raise UrlRefused(
                 f"refusing {parts.scheme}://{parts.hostname}: only the configured registry "
                 f"({self._origin[1]}) over https is allowed"

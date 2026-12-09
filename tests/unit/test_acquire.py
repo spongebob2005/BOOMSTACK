@@ -107,3 +107,40 @@ def test_local_tarball_with_invalid_identity_is_named_unknown(config, tmp_path):
 def test_unreadable_local_file(config, tmp_path):
     with pytest.raises(LocalFileError):
         acquire_local(tmp_path / "missing.tgz", config)
+
+
+@pytest.mark.parametrize("port", ["99999", "abc"])
+def test_malformed_tarball_url_from_the_registry_is_an_incomplete_scan(config, port):
+    # The real fetcher, with a fake session that must never be called.
+    from boomstack.acquisition.fetch import RequestsFetcher
+
+    doc = packument("bs-fixture-benign", {"1.0.0": BENIGN})
+    doc["versions"]["1.0.0"]["dist"]["tarball"] = f"{REGISTRY}:{port}/x/-/x-1.0.0.tgz"
+
+    class Session:
+        auth = None
+
+        def get(self, url, **kwargs):
+            if url == f"{REGISTRY}/bs-fixture-benign":
+                return _Response(json.dumps(doc).encode())
+            raise AssertionError(f"unexpected request to {url}")
+
+    fetcher = RequestsFetcher(REGISTRY, connect_timeout_s=1, read_timeout_s=1, session=Session())
+    result = acquire_registry(parse_spec("bs-fixture-benign"), config, fetcher)
+    assert not result.complete
+    assert [f.signal_id for f in result.findings] == ["acquisition.host_mismatch"]
+    assert result.contents is None
+
+
+class _Response:
+    status_code = 200
+    headers: dict = {}
+
+    def __init__(self, body):
+        self._body = body
+
+    def iter_content(self, size):
+        yield self._body
+
+    def close(self):
+        pass
