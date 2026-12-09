@@ -169,6 +169,9 @@ def test_script_analyser_never_raises(manifest, text):
 _SHELL_WORDS = st.sampled_from(
     ["node", "sh", "-c", "cmd", "/c", "npm", "run", "yarn", "a", "b", "x.sh", "x.js", "./x.sh"]
     + ["../x.js", "/etc/x", "C:/x", "&&", "|", ";", "'", '"', "(", "`", "-e", "bin/run", "\\"]
+    + ["<", "<<", "<<<", "EOF", ">", "2>&1", "-r", "--require", "--run", "--", "-", "cat", "echo"]
+    + ["source", ".", "python3", "-m", "powershell", "-File", "-Command", "npx", "install"]
+    + ["curl", "https://example.test/x", "require('./a')", "\n"]
 )
 _COMMANDS = st.lists(_SHELL_WORDS | st.text(max_size=8), max_size=30).map(" ".join)
 

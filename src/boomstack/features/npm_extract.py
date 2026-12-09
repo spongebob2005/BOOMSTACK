@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Callable, Container, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -24,6 +24,7 @@ from ..config import Limits
 from ..models import ArchiveContents, Evidence, FeatureSet, FeatureValue
 from ..untrusted import parse_json
 from .js_ast import FileAnalysis, analyse_js
+from .package_files import PackageFiles, installed_path
 from .schema import (
     BASE64_MODULES,
     CRYPTO_MODULES,
@@ -50,6 +51,7 @@ from .schema import (
     KIND_SCRIPT_NETWORK,
     KIND_SCRIPT_REMOTE_EXEC,
     KIND_SCRIPT_RUNS_JS,
+    KIND_SCRIPT_RUNS_UNREADABLE,
     KIND_SCRIPT_SECRETS,
     KIND_SCRIPT_SENSITIVE_PATH,
     KIND_SCRIPT_URL,
@@ -59,7 +61,7 @@ from .schema import (
     PROCESS_MODULES,
     Observation,
 )
-from .scripts import analyse_scripts, resolve_script_file
+from .scripts import analyse_scripts
 
 JS_SUFFIXES = (".js", ".cjs", ".mjs")
 _BUNDLED_MANIFEST_RE = re.compile(r"^([^/]+)/(?:node_modules/(?:@[^/]+/)?[^/]+/)+package\.json$")
@@ -80,18 +82,16 @@ class Extraction:
 
 def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
     root = contents.root
+    files = PackageFiles.from_entries(root, contents.files)
     manifest_path = f"{root}/package.json"
-    regular = [f for f in contents.files if f.kind == "file"]
-    # Path to text for every regular file (the last copy wins for lookups). Hook analysis uses it
-    # to tell a file it can follow from one whose text was not read.
-    texts: dict[str, str | None] = {f.path: f.text for f in regular}
 
     script_observations: list[Observation] = []
     manifest: Mapping[str, Any] | None = None
-    for entry in regular:
-        if entry.text is None:
+    for entry in contents.files:
+        if entry.kind != "file" or entry.text is None or "/" not in entry.path:
             continue
-        package_root = _package_root(entry.path, root)
+        installed = installed_path(root, entry.path)
+        package_root = _package_root(installed, root)
         if package_root is None:
             continue
         try:
@@ -100,37 +100,37 @@ def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
             continue
         if not isinstance(parsed, dict):
             continue
-        if entry.path == manifest_path:
+        if installed == manifest_path:
             manifest = parsed  # the last readable copy, as an installer would keep it
-        has_gyp = contents.get(f"{package_root}/binding.gyp") is not None
+        has_gyp = files.lookup(f"{package_root}/binding.gyp") is not None
         script_observations.extend(
-            analyse_scripts(parsed, entry.text, entry.path, package_root, texts, has_gyp)
+            analyse_scripts(parsed, entry.text, entry.path, package_root, files, has_gyp)
         )
-    entry_points = {o.path for o in script_observations if o.kind == KIND_SCRIPT_RUNS_JS}
 
-    # Every copy of every JavaScript file is analysed, and so is any other file a hook runs with
-    # node: node runs it as JavaScript whatever its extension. A .js file with executable magic
-    # bytes is still analysed as text; the archive reader reports the disguise separately.
-    js_entries = [f for f in regular if f.path.endswith(JS_SUFFIXES) or f.path in entry_points]
-    max_tree_bytes = limits.max_file_mb * 1024 * 1024
-    analyses: list[FileAnalysis] = []
-    unread = []
-    for entry in js_entries:
-        if entry.text is None:
-            unread.append(entry.path)
-            continue
-        use_tree = len(entry.text.encode("utf-8", "replace")) <= max_tree_bytes
-        analyses.append(analyse_js(entry.path, entry.text, use_tree=use_tree))
+    graph = _CodeGraph(files, limits.max_file_mb * 1024 * 1024)
+    # Every JavaScript file is analysed, and so is any other file a hook runs with node: node runs
+    # it as JavaScript whatever its extension. A .js file with executable magic bytes is still
+    # analysed as text; the archive reader reports the disguise separately.
+    for entry in contents.files:
+        if entry.kind == "file" and "/" in entry.path and entry.path.endswith(JS_SUFFIXES):
+            graph.analyse(installed_path(root, entry.path))
+    entry_points = {
+        installed_path(root, o.path) for o in script_observations if o.kind == KIND_SCRIPT_RUNS_JS
+    }
+    for path in sorted(entry_points):
+        graph.analyse(path)
+    graph.follow_requires()
+    reached, unscanned = graph.reachable(entry_points)
 
-    analysed_paths = {a.path for a in analyses}
-    script_files = _reachable(entry_points, analyses, root, analysed_paths)
-
+    script_files = {copy.path for path in reached for copy in files.copies(path)}
     observations = list(script_observations)
-    for analysis in analyses:
+    observations.extend(unscanned)
+    for analysis in graph.analyses:
         in_script = analysis.path in script_files
         for o in analysis.observations:
             observations.append(Observation(o.kind, o.path, o.line, o.excerpt, in_script, o.detail))
 
+    analyses = graph.analyses
     return Extraction(
         features=_feature_set(observations),
         observations=tuple(observations),
@@ -139,7 +139,7 @@ def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
         parse_errors=tuple(a.path for a in analyses if a.had_errors),
         regex_only=tuple(a.path for a in analyses if a.method == "regex"),
         js_files_analysed=len(analyses),
-        files_without_text=tuple(unread),
+        files_without_text=tuple(graph.unread),
     )
 
 
@@ -157,26 +157,83 @@ def _package_root(path: str, root: str) -> str | None:
     return path.removesuffix("/package.json")
 
 
-def _reachable(
-    entry_points: Iterable[str], analyses: list[FileAnalysis], root: str, analysed: Container[str]
-) -> set[str]:
-    requires: dict[str, set[str]] = {}
-    for analysis in analyses:
-        requires.setdefault(analysis.path, set()).update(analysis.relative_requires)
-    reached: set[str] = set()
-    pending = list(entry_points)
-    while pending:
-        path = pending.pop()
-        if path in reached:
-            continue
-        reached.add(path)
-        folder = posixpath.dirname(path)
-        for spec in requires.get(path, ()):
-            relative = posixpath.relpath(posixpath.join(folder, spec), root)
-            target = resolve_script_file(root, relative, analysed)
-            if target and target not in reached:
-                pending.append(target)
-    return reached
+class _CodeGraph:
+    """JavaScript files, analysed once per installed path, and what each one loads.
+
+    A file loaded by analysed code is analysed too, whatever its name: require('./payload') runs
+    an extensionless file, and require('helper') runs a bundled dependency. JSON files are data
+    to Node and are not followed.
+    """
+
+    def __init__(self, files: PackageFiles, max_tree_bytes: int) -> None:
+        self.files = files
+        self.max_tree_bytes = max_tree_bytes
+        self.analyses: list[FileAnalysis] = []
+        self.unread: list[str] = []
+        self._by_path: dict[str, list[FileAnalysis]] = {}
+        self._edges: dict[str, set[str]] = {}
+
+    def analyse(self, path: str) -> None:
+        if path in self._by_path:
+            return
+        found: list[FileAnalysis] = []
+        self._by_path[path] = found
+        for copy in self.files.copies(path):
+            if copy.text is None:
+                self.unread.append(copy.path)
+                continue
+            use_tree = len(copy.text.encode("utf-8", "replace")) <= self.max_tree_bytes
+            analysis = analyse_js(copy.path, copy.text, use_tree=use_tree)
+            found.append(analysis)
+            self.analyses.append(analysis)
+
+    def follow_requires(self) -> None:
+        pending = list(self._by_path)
+        while pending:
+            path = pending.pop()
+            folder = posixpath.dirname(path)
+            targets = self._edges.setdefault(path, set())
+            for analysis in self._by_path.get(path, ()):
+                for specifier in analysis.relative_requires:
+                    normal = specifier.replace("\\", "/")
+                    folder_only = normal in (".", "..") or normal.endswith("/")
+                    target = self.files.resolve(
+                        self.files.inside(folder, specifier), folder_only=folder_only
+                    )
+                    if target:
+                        targets.add(target)
+                for specifier in analysis.package_requires:
+                    target = self.files.resolve_package(folder, specifier)
+                    if target:
+                        targets.add(target)
+            for target in targets:
+                if target not in self._by_path and not target.endswith(".json"):
+                    self.analyse(target)
+                    pending.append(target)
+
+    def reachable(self, entry_points: Iterable[str]) -> tuple[set[str], list[Observation]]:
+        """Installed paths install-time code reaches, and what it loads but could not be read."""
+        reached: set[str] = set()
+        unscanned: list[Observation] = []
+        pending = sorted(entry_points)
+        while pending:
+            path = pending.pop()
+            if path in reached:
+                continue
+            reached.add(path)
+            for target in sorted(self._edges.get(path, ())):
+                if target.endswith(".json"):
+                    continue
+                if not self.files.readable(target):
+                    source = self.files.copies(path)[0].path if self.files.copies(path) else path
+                    unscanned.append(
+                        Observation(
+                            KIND_SCRIPT_RUNS_UNREADABLE, source, 0, f"loads {target}", True, target
+                        )
+                    )
+                elif target not in reached:
+                    pending.append(target)
+        return reached, unscanned
 
 
 Predicate = Callable[[Observation], bool]
