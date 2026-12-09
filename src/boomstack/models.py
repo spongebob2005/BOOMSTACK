@@ -140,8 +140,9 @@ class ArchiveFile:
     path: str  # normalised, including the package root ("package/lib/index.js")
     size: int
     kind: ArchiveEntryKind
-    is_binary: bool = False
-    # Decoded text, only for files the analysers read and only under the per-file cap.
+    is_binary: bool = False  # binary extension or executable magic bytes
+    # Decoded text, only for files the analysers read and only under the per-file cap. A file with
+    # a text extension keeps its text even when its first bytes look like an executable.
     text: str | None = None
 
 

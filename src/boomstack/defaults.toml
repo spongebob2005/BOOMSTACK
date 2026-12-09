@@ -12,7 +12,7 @@ registry = "https://registry.npmjs.org"
 # Network
 connect_timeout_s = 5
 read_timeout_s = 30
-max_packument_mb = 32       # largest popular packuments are around 11 MB (checked Dec 2026)
+max_packument_mb = 64       # vite's full packument was 39 MB and next's 32 MB in Dec 2026
 max_tarball_mb = 50
 # Archive reading: checked against tar headers before any member data is read
 max_members = 20000
@@ -20,7 +20,7 @@ max_declared_total_mb = 200
 max_compression_ratio = 100  # declared size / compressed size
 # Analysis: a file over max_file_mb gets a regex-only pass instead of a syntax tree
 max_file_mb = 2
-max_js_files = 3000
+max_js_files = 10000        # core-js 3 ships about 3,700 JavaScript files
 max_js_total_mb = 40
 
 [risk]

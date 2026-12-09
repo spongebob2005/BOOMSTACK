@@ -173,7 +173,17 @@ def read_archive(data: bytes, limits: Limits) -> ArchiveContents:
                 elif member.isfile():
                     entry = _read_file(archive, member, name, max_file, budget)
                     files.append(entry)
-                    if entry.is_binary:
+                    if entry.is_binary and PurePosixPath(name).suffix.lower() in TEXT_EXTENSIONS:
+                        findings.append(
+                            _finding(
+                                "archive.disguised_binary",
+                                Severity.MEDIUM,
+                                name,
+                                "A file with a script or text extension starts with the bytes of "
+                                "a compiled executable.",
+                            )
+                        )
+                    elif entry.is_binary:
                         findings.append(
                             _finding(
                                 "archive.binary_file",
@@ -208,7 +218,9 @@ def read_archive(data: bytes, limits: Limits) -> ArchiveContents:
         findings.append(
             _finding(
                 "analysis.truncated",
-                Severity.MEDIUM,
+                # Not read is not the same as risky: the incomplete scan is what the policy
+                # acts on (an unknown band), so this signal itself adds no risk.
+                Severity.INFO,
                 "archive",
                 "Not every file was read: the analysis size or file-count limit was reached.",
             )
@@ -261,6 +273,12 @@ def _read_file(
 
     is_js = suffix in JS_EXTENSIONS
     wanted = suffix in TEXT_EXTENSIONS and (is_js or member.size <= max_file)
+    # The root manifest decides what runs at install time, so it is always read (up to the
+    # per-file cap), however much of the analysis budget large packages have used up.
+    is_root_manifest = name.count("/") == 1 and name.endswith("/package.json")
+    if is_root_manifest and member.size <= max_file:
+        raw = stream.read(member.size)
+        return ArchiveFile(name, member.size, "file", text=raw.decode("utf-8", "replace"))
     if wanted and not budget.exhausted:
         js_count = budget.js_files + (1 if is_js else 0)
         if (
@@ -272,10 +290,16 @@ def _read_file(
             raw = stream.read(member.size)
             budget.js_files = js_count
             budget.text_bytes += len(raw)
-            if _looks_binary(raw[:4], suffix):
-                return ArchiveFile(name, member.size, "file", is_binary=True)
-            # Oversized JS keeps its text: the analysers fall back to a regex pass for it.
-            return ArchiveFile(name, member.size, "file", text=raw.decode("utf-8", "replace"))
+            # Oversized JS keeps its text: the analysers fall back to a regex pass for it. A text
+            # file with executable magic bytes keeps its text too, because node or a shell would
+            # still run it as text; dropping it would let a payload hide behind two bytes.
+            return ArchiveFile(
+                name,
+                member.size,
+                "file",
+                is_binary=_looks_binary(raw[:4], suffix),
+                text=raw.decode("utf-8", "replace"),
+            )
 
     head = stream.read(4)
     return ArchiveFile(name, member.size, "file", is_binary=_looks_binary(head, suffix))

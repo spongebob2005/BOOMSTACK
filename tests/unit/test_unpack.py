@@ -94,6 +94,18 @@ def test_analysis_budget_marks_the_scan_incomplete(config):
     assert contents.get("package/b.js").text is None
 
 
+def test_root_manifest_is_read_even_after_the_budget_runs_out(config):
+    # Large packages (next) exhaust the analysis budget before package.json comes along; the
+    # manifest decides what runs at install time, so it must still be read.
+    limits = dataclasses.replace(config.limits, max_js_files=1)
+    members = [Member("package/a.js", b"1"), Member("package/b.js", b"2"), MANIFEST]
+    contents = read_archive(make_tgz(members), limits)
+    assert contents.get("package/package.json").text is not None
+    assert "manifest.invalid" not in signals(contents)
+    (truncated,) = [f for f in contents.findings if f.signal_id == "analysis.truncated"]
+    assert truncated.severity == Severity.INFO  # incompleteness is acted on, not scored
+
+
 def test_duplicate_entries_resolve_to_the_last_copy(config):
     members = [MANIFEST, Member("package/index.js", b"good"), Member("package/index.js", b"evil")]
     contents = read_archive(make_tgz(members), config.limits)
@@ -124,7 +136,6 @@ def test_missing_or_invalid_manifest_is_incomplete(config, members, signal):
     ("name", "data"),
     [
         ("package/addon.node", b"anything"),
-        ("package/run.js", b"\x7fELF\x02\x01"),
         ("package/tool", b"MZ\x90\x00"),
     ],
 )
@@ -132,6 +143,19 @@ def test_binaries_are_detected(config, name, data):
     contents = read_archive(make_tgz([MANIFEST, Member(name, data)]), config.limits)
     assert contents.get(name).is_binary
     assert "archive.binary_file" in signals(contents)
+
+
+@pytest.mark.parametrize("name", ["package/run.js", "package/setup.sh", "package/i.cjs"])
+@pytest.mark.parametrize("magic", [b"\x7fELF", b"MZ"])
+def test_text_files_with_executable_magic_keep_their_text(config, name, magic):
+    # node and sh run these as text whatever their first bytes, so the analysers must see them.
+    data = magic + b"=1;require('child_process').exec('id');\n"
+    contents = read_archive(make_tgz([MANIFEST, Member(name, data)]), config.limits)
+    entry = contents.get(name)
+    assert entry.is_binary
+    assert "child_process" in entry.text
+    assert "archive.disguised_binary" in signals(contents)
+    assert "archive.binary_file" not in signals(contents)
 
 
 def test_not_an_archive(config):
