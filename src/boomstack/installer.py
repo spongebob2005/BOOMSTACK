@@ -14,9 +14,9 @@ project, plus ``npm --version``. Three things keep that command from doing anyth
   ``.npmrc``, and the variable also reaches the nested ``npm install`` that npm runs to prepare
   a git dependency, which does not see the command-line flag.
 * npm is looked up only in absolute PATH folders outside the project, never in the current
-  folder, so a project cannot supply its own ``npm.cmd``, directly or through a link. On
-  Windows, ``npm.cmd`` runs ``node`` by name when no ``node.exe`` sits beside it, and
-  ``cmd.exe`` would look for that in the current folder first;
+  folder, so a project cannot supply its own ``npm.cmd``, directly or through a link. npm
+  itself runs with a PATH cut down to those same folders, because it finds ``node`` (and
+  ``git``) by name. On Windows, ``cmd.exe`` would also look in the current folder first;
   ``NoDefaultCurrentDirectoryInExePath`` turns that search off.
 
 npm downloads the package again rather than using the bytes BoomStack scanned, so after it exits
@@ -108,19 +108,8 @@ def find_npm(project: Path, environ: Mapping[str, str]) -> Path:
     """The npm executable from PATH, skipping relative folders and folders inside the project."""
     names = ("npm.exe", "npm.cmd") if os.name == "nt" else ("npm",)
     project = project.resolve()
-    for entry in environ.get("PATH", "").split(os.pathsep):
-        entry = entry.strip().strip('"')
-        # A relative entry (including an empty one) is resolved against the current folder,
-        # which is the project being installed into.
-        if not entry or not os.path.isabs(entry):
-            continue
+    for entry in _outside_folders(environ.get("PATH", ""), project):
         folder = Path(entry)
-        try:
-            resolved = folder.resolve()
-        except OSError:
-            continue
-        if _inside(resolved, project):
-            continue
         for name in names:
             candidate = folder / name
             if not candidate.is_file():
@@ -177,8 +166,36 @@ def install_argv(npm: str, name: str, version: str, registry: str) -> list[str]:
     return [npm, *arguments]
 
 
-def npm_environment(environ: Mapping[str, str]) -> dict[str, str]:
+def _outside_folders(path_value: str, project: Path) -> list[str]:
+    """The PATH entries that are absolute folders outside the project, in their order.
+
+    A relative entry (including an empty one) is resolved against the current folder, which is
+    the project being installed into; an absolute one may still point into it, directly or
+    through a link.
+    """
+    kept = []
+    for entry in path_value.split(os.pathsep):
+        entry = entry.strip().strip('"')
+        if not entry or not os.path.isabs(entry):
+            continue
+        try:
+            resolved = Path(entry).resolve()
+        except OSError:
+            continue
+        if not _inside(resolved, project):
+            kept.append(entry)
+    return kept
+
+
+def npm_environment(environ: Mapping[str, str], project: Path) -> dict[str, str]:
     env = dict(environ)
+    # npm finds node by name through PATH (``npm.cmd`` when no node.exe sits beside it, the
+    # ``#!/usr/bin/env node`` line elsewhere), and finds git the same way for a git dependency.
+    # A PATH entry such as "." or "node_modules/.bin" would let the project supply either, so
+    # npm gets the same PATH that find_npm searched.
+    project = project.resolve()
+    for key in [k for k in env if k.upper() == "PATH"]:
+        env[key] = os.pathsep.join(_outside_folders(env[key], project))
     pinned = {f"npm_config_{name}": value for name, value in _PINNED_SETTINGS.items()}
     # npm reads these names case-insensitively, so every spelling of a pinned one is removed
     # before the value BoomStack needs is set.
@@ -195,7 +212,7 @@ def npm_version(npm: Path, project: Path, environ: Mapping[str, str]) -> str | N
         completed = subprocess.run(  # noqa: S603 - fixed arguments, npm found by find_npm
             [str(npm), "--version"],
             cwd=project,
-            env=npm_environment(environ),
+            env=npm_environment(environ, project),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -231,7 +248,7 @@ def run_npm(
         completed = subprocess.run(  # noqa: S603 - every argument checked by install_argv
             argv,
             cwd=project,
-            env=npm_environment(environ),
+            env=npm_environment(environ, project),
             stdin=subprocess.DEVNULL,
             stdout=output,
             timeout=timeout_s,
@@ -281,14 +298,18 @@ def _lock_value(value: Any) -> str | None:
 
 
 def same_integrity(locked: str | None, scanned: str | None) -> bool:
-    """True if both name the same digest under the strongest algorithm they share."""
+    """True if the lockfile names the scanned digest under the scan's strongest algorithm.
+
+    Only that algorithm counts. Falling back to one both strings happen to share would let a
+    lockfile entry that carries only a sha1 pass for a package the scan verified with sha512.
+    """
     if not locked or not scanned:
         return False
     ours, theirs = parse_sri(scanned), parse_sri(locked)
-    for algorithm in _STRONGEST_FIRST:
-        if algorithm in ours and algorithm in theirs:
-            return bool(set(ours[algorithm]) & set(theirs[algorithm]))
-    return False
+    strongest = next((a for a in _STRONGEST_FIRST if a in ours), None)
+    if strongest is None or strongest not in theirs:
+        return False
+    return bool(set(ours[strongest]) & set(theirs[strongest]))
 
 
 def post_check(

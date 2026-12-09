@@ -85,3 +85,30 @@ def test_shasum_never_rescues_an_uncheckable_integrity_value(value):
 @pytest.mark.parametrize("shasum", ["\x80", "not-a-digest", "ab" * 19])
 def test_malformed_shasum_is_unverifiable(shasum):
     assert verify(DATA, None, shasum).status == "unverifiable"
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "sha512-not*base64",
+        "sha512-" + "A" * 8,
+        "sha512-",
+        "sha512",
+        sri("sha512").replace("sha512", "SHA512", 1),
+    ],
+)
+def test_a_broken_stronger_token_is_never_rescued_by_a_matching_sha1(broken):
+    value = f"{broken} {sri('sha1')}"
+    assert parse_sri(value) == {}
+    result = verify(DATA, value, None)
+    assert (result.status, result.ok) == ("unverifiable", False)
+    assert integrity_finding(result).signal_id == "integrity.missing"
+
+
+def test_a_broken_token_spoils_the_whole_value_even_next_to_a_good_sha512():
+    assert verify(DATA, f"{sri('sha512')} sha1-not*base64", None).status == "unverifiable"
+
+
+def test_an_algorithm_npm_does_not_use_is_skipped_as_sri_requires():
+    assert verify(DATA, f"md5-abc {sri('sha1')}", None).status == "weak_sha1"
+    assert verify(DATA, f"md5-abc {sri('sha512')}", None).status == "verified"

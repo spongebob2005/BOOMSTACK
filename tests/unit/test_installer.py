@@ -165,16 +165,19 @@ def test_an_unsafe_registry_is_refused(registry):
         installer.install_argv("npm", "express", "1.0.0", registry)
 
 
-def test_scripts_are_disabled_in_the_environment_whatever_the_spelling():
-    env = installer.npm_environment({"NPM_CONFIG_IGNORE_SCRIPTS": "false", "PATH": "x"})
+def test_scripts_are_disabled_in_the_environment_whatever_the_spelling(project, tmp_path):
+    outside = str(tmp_path / "nodejs")
+    env = installer.npm_environment(
+        {"NPM_CONFIG_IGNORE_SCRIPTS": "false", "PATH": outside}, project
+    )
     assert env["npm_config_ignore_scripts"] == "true"
     assert [k for k in env if k.lower() == "npm_config_ignore_scripts"] == [
         "npm_config_ignore_scripts"
     ]
-    assert env["PATH"] == "x"
+    assert env["PATH"] == outside
 
 
-def test_settings_that_would_move_the_install_or_skip_the_lockfile_are_pinned():
+def test_settings_that_would_move_the_install_or_skip_the_lockfile_are_pinned(project):
     # Each of these, in a project .npmrc, would make npm install globally, do nothing, or leave
     # the lockfile unwritten, so the check would read one from an earlier run.
     env = installer.npm_environment(
@@ -186,7 +189,8 @@ def test_settings_that_would_move_the_install_or_skip_the_lockfile_are_pinned():
             "NPM_CONFIG_PACKAGE_LOCK": "false",
             "npm_config_package_lock_only": "true",
             "npm_config_fund": "false",
-        }
+        },
+        project,
     )
     assert {k: v for k, v in env.items() if k.lower().startswith("npm_config_")} == {
         "npm_config_ignore_scripts": "true",
@@ -201,8 +205,49 @@ def test_settings_that_would_move_the_install_or_skip_the_lockfile_are_pinned():
 
 
 @pytest.mark.skipif(os.name != "nt", reason="cmd.exe only")
-def test_cmd_exe_does_not_search_the_project_for_node():
-    assert installer.npm_environment({})["NoDefaultCurrentDirectoryInExePath"] == "1"
+def test_cmd_exe_does_not_search_the_project_for_node(project):
+    assert installer.npm_environment({}, project)["NoDefaultCurrentDirectoryInExePath"] == "1"
+
+
+def test_npm_runs_with_only_the_path_folders_npm_could_be_taken_from(project, tmp_path):
+    # npm finds node (and git) by name, so a PATH entry inside the project would let the
+    # project supply them even though npm itself came from outside.
+    outside = tmp_path / "nodejs"
+    entries = [
+        "..",
+        ".",
+        "",
+        "node_modules/.bin",
+        str(project),
+        str(project / "node_modules" / ".bin"),
+        str(outside),
+    ]
+    env = installer.npm_environment({"Path": os.pathsep.join(entries)}, project)
+    assert env["Path"] == str(outside)
+
+
+def test_a_path_folder_that_links_into_the_project_is_dropped(project, tmp_path, monkeypatch):
+    link, outside = tmp_path / "linked", tmp_path / "nodejs"
+    resolve = Path.resolve
+
+    def resolve_link(self, strict=False):
+        return project / "bin" if self == link else resolve(self, strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve_link)
+    env = installer.npm_environment({"PATH": os.pathsep.join([str(link), str(outside)])}, project)
+    assert env["PATH"] == str(outside)
+
+
+def test_the_install_itself_gets_the_cut_down_path(runner, project, tmp_path, monkeypatch):
+    sri = served(monkeypatch, "bs-fixture-benign")
+    fake = FakeNpm(lock_entry=("bs-fixture-benign", "1.0.0", sri))
+    use_npm(monkeypatch, fake)
+    outside = str(tmp_path / "nodejs")
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "node_modules/.bin", outside]))
+    result = install(runner, "bs-fixture-benign@1.0.0", "--execute")
+    assert result.exit_code == 0
+    [(_, kwargs)] = fake.installs
+    assert [v for k, v in kwargs["env"].items() if k.upper() == "PATH"] == [outside]
 
 
 # Finding npm
@@ -304,6 +349,15 @@ def test_the_strongest_shared_algorithm_decides():
     assert installer.same_integrity(sha512_a, f"{sha512_a} {sha1}")
     assert not installer.same_integrity(None, sha512_a)
     assert not installer.same_integrity(compute_sri(b"a", "sha256"), sha512_a)
+
+
+def test_a_weaker_hash_in_the_lockfile_never_confirms_a_stronger_scan():
+    sha512, sha1 = compute_sri(b"a"), compute_sri(b"a", "sha1")
+    # The lockfile and the scan share only the sha1, which matches; the scan verified sha512.
+    assert not installer.same_integrity(sha1, f"{sha512} {sha1}")
+    assert not installer.same_integrity(f"sha512-AAAA {sha1}", f"{sha512} {sha1}")
+    assert installer.same_integrity(f"{sha512} {sha1}", sha512)
+    assert installer.same_integrity(sha1, sha1)
 
 
 @pytest.mark.parametrize(
@@ -634,6 +688,18 @@ def test_an_unverified_package_is_not_installed(runner, project, monkeypatch):
     assert "integrity was not verified" in stage["detail"]
 
 
+def test_a_broken_sha512_beside_a_matching_sha1_is_not_installed(runner, project, monkeypatch):
+    sha1 = compute_sri(build("bs-fixture-benign"), "sha1")
+    served_with_integrity(monkeypatch, f"sha512-not*base64 {sha1}")
+    fake = FakeNpm()
+    use_npm(monkeypatch, fake)
+    result = install(runner, "bs-fixture-benign@1.0.0", "--execute", "--yes-warn")
+    report = json.loads(result.stdout)
+    assert report["package"]["integrity_verified"] is False
+    assert result.exit_code == 5
+    assert fake.installs == []
+
+
 def test_integrity_verified_follows_the_hash_check_not_the_findings(runner, monkeypatch):
     served_with_integrity(monkeypatch, "sha512-not*base64")
     # Even with no finding raised for the unusable hash, the bytes were not verified.
@@ -642,7 +708,17 @@ def test_integrity_verified_follows_the_hash_check_not_the_findings(runner, monk
     assert json.loads(result.stdout)["package"]["integrity_verified"] is False
 
 
-@pytest.mark.parametrize("integrity", [None, "", "sha512-not*base64", "md5-AAAA", "sha512-AAAA"])
+@pytest.mark.parametrize(
+    "integrity",
+    [
+        None,
+        "",
+        "sha512-not*base64",
+        "md5-AAAA",
+        "sha512-AAAA",
+        f"sha512-AAAA {compute_sri(b'x', 'sha1')}",
+    ],
+)
 def test_a_hash_the_lockfile_check_cannot_use_never_reaches_npm(project, monkeypatch, integrity):
     fake = FakeNpm()
     use_npm(monkeypatch, fake)
@@ -855,7 +931,7 @@ def test_an_interrupted_install_is_audited(runner, project, monkeypatch, audit_l
 
 
 def test_an_unwritable_json_out_after_an_install_keeps_the_install_exit_code(
-    runner, project, tmp_path, monkeypatch
+    runner, project, tmp_path, monkeypatch, audit_log
 ):
     sri = served(monkeypatch, "bs-fixture-benign")
     use_npm(monkeypatch, FakeNpm(lock_entry=("bs-fixture-benign", "1.0.0", sri)))
@@ -867,6 +943,8 @@ def test_an_unwritable_json_out_after_an_install_keeps_the_install_exit_code(
     assert result.exit_code == 0
     assert "cannot write" in result.stderr
     assert "Install:   ran npm install" in result.stdout
+    [line] = audit_log.read_text(encoding="ascii").splitlines()
+    assert json.loads(line)["exit_code"] == 0
 
 
 def test_install_notes_are_kept_when_the_scan_note_is_absent(config, tmp_path):
