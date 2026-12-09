@@ -2,7 +2,7 @@
 //
 // Security rule: excerpts, explanations, names, paths and anything else in a report can be
 // written by the author of a malicious package. Every value goes into the page as a text node
-// (el() below never touches innerHTML), and only values from a fixed list become class names or
+// (el() below never parses markup), and only values from a fixed list become class names or
 // data attributes. A report is also never fetched from anywhere: it comes from reports.js or from
 // a file the visitor picks, read locally.
 //
@@ -488,7 +488,7 @@
       part.append(
         el(
           "div",
-          { class: "callout" },
+          { class: "callout unknown" },
           el("strong", {}, "Unknown is not safe. "),
           "The scan did not finish, so this score covers only what was checked.",
           reasons.length ? el("ul", {}, reasons.map((r) => el("li", {}, text(r)))) : null,
@@ -830,34 +830,6 @@
       () => fail("The browser could not read this file. Try picking it again."),
     );
   });
-
-  // Theme
-
-  const toggle = document.getElementById("theme-toggle");
-  const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
-
-  function currentTheme() {
-    return document.documentElement.dataset.theme || (systemDark.matches ? "dark" : "light");
-  }
-
-  function paintToggle() {
-    const dark = currentTheme() === "dark";
-    toggle.setAttribute("aria-pressed", dark ? "true" : "false");
-    toggle.textContent = dark ? "Light theme" : "Dark theme";
-  }
-
-  toggle.addEventListener("click", () => {
-    const next = currentTheme() === "dark" ? "light" : "dark";
-    document.documentElement.dataset.theme = next;
-    try {
-      localStorage.setItem("boomstack-theme", next);
-    } catch {
-      // Not saved; the choice lasts until the page is closed.
-    }
-    paintToggle();
-  });
-  systemDark.addEventListener("change", paintToggle);
-  paintToggle();
 
   // First load: the hero settles in once, then the first package rides the belt. The ride waits
   // for the typefaces, because they move the stations when they arrive.
