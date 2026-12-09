@@ -133,7 +133,8 @@ tail -n 5 ~/.boomstack/events.log
 ```
 
 Each line is a separate JSON event. The log is local to the current user's
-home directory.
+home directory; on Linux and macOS the log and its folder are readable by that
+user only.
 
 Every `scan` and `install npm` appends one event (schema `boomstack.audit/v2`), including
 runs that stop with an error. An event records the package identity and hashes,
@@ -157,9 +158,13 @@ Warn that you confirm at the `Install anyway? [y/N]` prompt (`--yes-warn`
 confirms without asking; in CI the policy decides). It then runs exactly
 `npm install express@5.2.1 --ignore-scripts --save-exact --no-audit --no-fund
 --registry=<scanned registry>`, with `npm_config_ignore_scripts=true` set as
-well, and checks that `package-lock.json` records the version and integrity
-that were scanned. The package's dependencies are installed without being
-scanned (their install scripts do not run either); the report counts them.
+well, and checks that `package-lock.json` (or `npm-shrinkwrap.json`, when the
+project has one) records the version and integrity that were scanned. A
+lockfile that is missing or does not match fails the run with exit 5. For this
+command BOOM STACK overrides the `.npmrc` settings that would install globally,
+do a dry run or skip writing the lockfile. The package's dependencies are
+installed without being scanned (their install scripts do not run either); the
+report counts them.
 
 ## Commands
 
@@ -169,7 +174,7 @@ scanned (their install scripts do not run either); the report counts them.
 | `boomstack scan ... --json` / `--json-out FILE` | Emit the `boomstack.report/v1` JSON report ([contract](docs/report-v1.md), [sample](samples/report-v1.sample.json)) |
 | `boomstack scan ... --ci` | CI mode (also when `CI=true`): a Warn is decided by the policy, Block by default |
 | `boomstack install npm <name[@version]>` | Scan, then show the npm command an install would run (dry run) |
-| `boomstack install npm ... --execute` | Scan, then install that exact version with scripts disabled if the policy allows it (exit 5 if npm fails or the lockfile does not match the scan) |
+| `boomstack install npm ... --execute` | Scan, then install that exact version with scripts disabled if the policy allows it (exit 5 if npm fails, or the lockfile is missing or does not match the scan) |
 | `boomstack install pip <name>` | Show PyPI metadata only; nothing is installed |
 | `--policy FILE` / `--config FILE` | Use your own policy or override the defaults in `src/boomstack/defaults.toml` |
 | `boomstack plugin list` | List the built-in plugins every scan runs |
@@ -180,12 +185,12 @@ scanned (their install scripts do not run either); the report counts them.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Allowed (with `install npm --execute`: installed and the lockfile check passed or was not possible) |
+| 0 | Allowed (with `install npm --execute`: installed and the lockfile check passed) |
 | 1 | Internal error, or an install whose audit event could not be written |
 | 2 | Usage error: bad package name, version range, missing file, invalid policy, no `package.json` |
 | 3 | Warn that was not confirmed |
 | 4 | Blocked by the policy |
-| 5 | npm missing or failed, or the lockfile does not match the scanned package |
+| 5 | npm missing or failed, or the lockfile does not match the scanned package or could not be checked |
 
 ## Development
 

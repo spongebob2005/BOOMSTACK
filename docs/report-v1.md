@@ -28,7 +28,7 @@ section populated).
 | `findings` | array | 6.4; ordered by contribution, descending, ties by signal_id then location |
 | `risk` | object | 6.5 |
 | `decision` | object | 6.6 |
-| `install` | object \| null | 6.7; null for `scan` or when nothing was attempted |
+| `install` | object \| null | 6.7; null for `scan` or when no install was planned (see the implementation notes) |
 | `limitations` | string[] | Plain sentences to show as-is |
 | `exit_code` | integer | Same as the process exit code (6.8) |
 | `duration_ms` | integer | Whole run |
@@ -141,10 +141,11 @@ text above leaves a choice:
   interactive developer session; `confirmed_by_user` is the answer (Enter and anything except `y` or
   `yes` mean no). Without a terminal it is `false` unless `--yes-warn` was given. A confirmed Warn has
   `effective_action: "allow"`; an unconfirmed one exits 3 with `effective_action: "block"`.
-- **The `install` section.** It is null when nothing was planned (a Block, an unconfirmed Warn, or a
-  package whose integrity was not verified). A dry run (`install npm` without `--execute`) has an
-  object with `attempted: false` and the `argv` that `--execute` would run, with `npm` as the program
-  name. Additive fields: `install.detail` (one sentence on what happened) and
+- **The `install` section.** It is null when nothing was planned (a Block, a Warn not confirmed with
+  `--execute`, or a package whose integrity was not verified). A dry run (`install npm` without
+  `--execute`) has an object with `attempted: false` and the `argv` that `--execute` would run, with
+  `npm` as the program name; after a Warn the dry run still exits 3, because an install would need
+  the Warn confirmed. Additive fields: `install.detail` (one sentence on what happened) and
   `install.post_check.detail` (why the check passed, failed or was skipped). `argv[0]` is the full
   path of the npm that ran.
 - **Usage errors produce no report.** An unknown package or version, a version range, an unreadable
@@ -165,8 +166,9 @@ text above leaves a choice:
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
   `audit` is `ok` when the CLI wrote the audit event (its `detail` names the event id) and `failed`
   when it could not; a report built outside the CLI leaves it `skipped`. `install` is `ok` when the
-  lockfile check passed, `warn` when it was skipped, `failed` when npm failed or the check failed,
-  and `skipped` when nothing was installed.
+  lockfile check passed, `failed` when npm failed or the lockfile did not match or could not be read
+  (`post_check.status` is `failed` for a mismatch and `skipped` otherwise), and `skipped` when
+  nothing was installed.
 - **Text safety.** The JSON is written with all non-ASCII characters escaped (`\u....`), so raw
   report text cannot carry terminal control sequences. The terminal view escapes control and
   bidirectional-override characters in everything that comes from a package.
