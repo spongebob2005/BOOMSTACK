@@ -191,7 +191,7 @@ class ModelPrediction:
 
 @dataclass(frozen=True, slots=True)
 class Thresholds:
-    """Band cut-offs on the 0-1 risk index (t1 and t2 are Eq. 2 of the paper)."""
+    """Band cut-offs on the 0-1 risk index; t1 and t2 separate allow, warn and block."""
 
     medium: float
     t1: float
@@ -206,7 +206,7 @@ class Thresholds:
 
 @dataclass(frozen=True, slots=True)
 class RiskComponents:
-    """The terms of Eq. 1: s = Agg(s_rule, s_plugin, s_ml)."""
+    """The terms of the risk index: s = Agg(s_rule, s_plugin, s_ml)."""
 
     s_rule: float
     s_plugin: float

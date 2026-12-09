@@ -60,7 +60,7 @@ action = "allow"
 """
 
 
-# Eq. 2 with the default policy
+# Decisions of the default policy
 
 
 @pytest.mark.parametrize(

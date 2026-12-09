@@ -1,4 +1,4 @@
-"""Eq. 1 of the BoomStack paper with the ML term disabled: s = Agg(s_rule, s_plugin), Agg = max.
+"""Risk index with the machine-learning term disabled: s = Agg(s_rule, s_plugin), Agg = max.
 
     s_g      = max over findings in group g of weight(severity) x confidence
     s_plugin = 1 - prod_g (1 - s_g)          (noisy-OR over groups)

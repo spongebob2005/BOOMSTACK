@@ -2,7 +2,7 @@
 #
 # Rules are checked in order and the first match decides. Rules refer to risk bands and signals,
 # never to raw scores, so changing the band cut-offs in configuration never silently changes what
-# a rule means. With the default cut-offs this is Eq. 2 of the BoomStack paper:
+# a rule means. With the default cut-offs the decision is:
 #   s < t1 -> low or medium -> allow (and log); t1 <= s < t2 -> high -> warn; s >= t2 -> block.
 #
 # Exceptions (none by default) must name an exact package version, the signals they waive, a

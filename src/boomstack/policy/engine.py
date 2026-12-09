@@ -1,4 +1,4 @@
-"""Load a policy file and turn a risk assessment into Allow, Warn or Block (Eq. 2).
+"""Load a policy file and turn a risk assessment into Allow, Warn or Block.
 
 Order of evaluation:
 

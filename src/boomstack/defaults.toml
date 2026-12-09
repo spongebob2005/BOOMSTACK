@@ -24,7 +24,7 @@ max_js_files = 10000        # core-js 3 ships about 3,700 JavaScript files
 max_js_total_mb = 40
 
 [risk]
-# Eq. 1 with the ML term disabled: s = max(s_rule, s_plugin).
+# Risk index with the machine-learning term disabled: s = max(s_rule, s_plugin).
 aggregation = "max"
 
 [risk.severity_weights]
@@ -36,7 +36,7 @@ high = 0.55
 critical = 0.85
 
 [risk.cutoffs]
-# Band cut-offs on the risk index. t1 and t2 are the thresholds of Eq. 2:
+# Band cut-offs on the risk index. t1 and t2 are the decision thresholds:
 # s < t1 allow and log, t1 <= s < t2 warn, s >= t2 block (through the default policy).
 medium = 0.20
 t1 = 0.40
