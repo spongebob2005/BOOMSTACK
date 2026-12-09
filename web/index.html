@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BOOM STACK: a pre-install security gate for npm</title>
+  <meta name="description" content="BOOM STACK checks an npm package before it is installed: exact version, hash check, static analysis, risk score and policy.">
+  <!-- Nothing is loaded from another site except the two typefaces; offline the page uses system fonts.
+       file: is allowed so the page also works when opened straight from disk. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' file:; base-uri 'none'; form-action 'none'">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,700;12..96,800&family=IBM+Plex+Mono:wght@400;500&display=swap">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="theme.js"></script>
+</head>
+<body>
+  <a class="skip" href="#record">Skip to the inspection record</a>
+
+  <p class="vision-bar" role="note">
+    <span class="vision-badge">Product vision, sample data</span>
+    <span>This page shows where BOOM STACK is going. What runs today is the command-line tool.</span>
+  </p>
+
+  <div class="stage">
+    <header class="site">
+      <a class="brand" href="#top" aria-label="BOOM STACK home">
+        <svg class="mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+          <path class="mark-frame" d="M6 26V6h52v20" fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+          <g class="mark-burst" stroke-width="4.5" stroke-linecap="round">
+            <path d="M32 10v8"/><path d="M24 13l5 6"/><path d="M40 13l-5 6"/><path d="M18 21l8 2"/><path d="M46 21l-8 2"/>
+          </g>
+          <rect class="mark-layer-1" x="8" y="30" width="48" height="8" rx="3"/>
+          <rect class="mark-layer-2" x="8" y="42" width="48" height="8" rx="3"/>
+          <rect class="mark-layer-3" x="8" y="54" width="48" height="8" rx="3"/>
+        </svg>
+        <span class="wordmark">BOOM STACK</span>
+      </a>
+      <nav aria-label="Sections">
+        <a href="#record">Inspection record</a>
+        <a href="#today">Today and planned</a>
+        <a href="#commands">Commands</a>
+      </nav>
+      <button class="theme-toggle" type="button" id="theme-toggle" aria-pressed="false">Dark theme</button>
+    </header>
+
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="hero-copy" data-intro>
+        <h1 id="hero-title">Every npm install stops at the gate first.</h1>
+        <p class="lede">
+          BOOM STACK checks a package before it is installed. It fetches the exact version, matches it
+          against the registry's hash and reads it without running a line of it. Then it scores the
+          risk and applies your team's policy, before npm writes anything to disk.
+        </p>
+      </div>
+
+      <div class="lane" aria-labelledby="lane-title">
+        <div class="lane-head" data-intro>
+          <h2 id="lane-title">Send a package through the gate</h2>
+          <div class="samples" role="group" aria-label="Sample packages" id="samples"></div>
+        </div>
+
+        <p class="terminal" aria-label="Command that produced this inspection" data-intro>
+          <span class="prompt" aria-hidden="true">$</span>
+          <code id="hero-command">boomstack scan</code>
+        </p>
+
+        <figure class="track-figure">
+          <div class="track" id="track">
+            <div class="rail" aria-hidden="true"><span class="rail-fill"></span></div>
+            <div class="crate" aria-hidden="true"><span></span><span></span><span></span></div>
+            <ol class="stations" id="stations" aria-label="Inspection stages of the selected package"></ol>
+          </div>
+          <figcaption>
+            <span id="provenance" aria-live="polite"></span>
+            The stations are the report's <code>stages</code>, the paper's Figure 1.
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+  </div>
+
+  <main>
+    <section class="record-section" id="record" aria-labelledby="record-title">
+      <div class="section-head">
+        <h2 id="record-title">Inspection record</h2>
+        <p>
+          The full report for the package above. To read your own, run
+          <code>boomstack scan &lt;package&gt; --json-out report.json</code> and open the file here.
+          It is read in your browser and never uploaded.
+        </p>
+        <label class="file-button">
+          <input type="file" id="report-file" accept=".json,application/json">
+          <span>Open a report file</span>
+        </label>
+      </div>
+      <p class="load-error" id="load-error" role="alert" hidden></p>
+
+      <article class="sheet" id="sheet" aria-live="polite"></article>
+    </section>
+
+    <section class="today" id="today" aria-labelledby="today-title">
+      <h2 id="today-title">Today and planned</h2>
+      <div class="today-grid">
+        <div>
+          <h3>Built for 11 December</h3>
+          <ul class="built">
+            <li>Scan an npm package or a local tarball without installing it</li>
+            <li>Check the download against the registry's integrity hash</li>
+            <li>Install gate: install only after Allow, with install scripts turned off</li>
+            <li>Policy file with rules, exceptions and a CI mode</li>
+            <li>Audit log of every decision</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Planned</h3>
+          <ul class="planned">
+            <li>Scan the whole dependency tree, not only the package you asked for</li>
+            <li>PyPI and Cargo packages</li>
+            <li>Shadow AI: audit calls to AI services from proxy logs</li>
+            <li>A trained machine-learning model next to the rules</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="commands" id="commands" aria-labelledby="commands-title">
+      <h2 id="commands-title">Commands</h2>
+      <div class="commands-grid">
+        <table class="command-table">
+          <caption>What you type, and what it does</caption>
+          <thead><tr><th scope="col">Command</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>boomstack scan &lt;name[@version]&gt;</code></td><td>Downloads and checks a package from npm without installing it</td></tr>
+            <tr><td><code>boomstack scan ./package.tgz</code></td><td>Checks a tarball on your disk; its name and version are its own claim</td></tr>
+            <tr><td><code>boomstack scan … --json-out report.json</code></td><td>Also writes the report this page reads</td></tr>
+            <tr><td><code>boomstack install npm &lt;name&gt;</code></td><td>Checks the package, then installs it only if the policy allows</td></tr>
+            <tr><td><code>… --ci</code></td><td>Nobody can answer a warning in CI, so a warning blocks</td></tr>
+          </tbody>
+        </table>
+
+        <table class="command-table exit-table">
+          <caption>Exit codes, for scripts and CI</caption>
+          <thead><tr><th scope="col">Code</th><th scope="col">Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><code>0</code></td><td>Allowed (and installed, if you asked, with the post-install check passed)</td></tr>
+            <tr><td><code>1</code></td><td>Internal error</td></tr>
+            <tr><td><code>2</code></td><td>Usage error: bad package name, a version range, an invalid policy</td></tr>
+            <tr><td><code>3</code></td><td>Warning not confirmed</td></tr>
+            <tr><td><code>4</code></td><td>Blocked by policy</td></tr>
+            <tr><td><code>5</code></td><td>Install failed, or what was installed is not what was scanned</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>Student project by Group 3, B.E. Information Technology, APCOER Pune.</p>
+    <p>
+      Every report on this page is sample data from harmless test packages or a real public package.
+      Scores use placeholder thresholds that have not been calibrated, so they are not measured probabilities.
+    </p>
+    <p>Animation by <a href="https://animejs.com/">anime.js</a> (MIT licence), bundled in <code>vendor/</code>.</p>
+  </footer>
+
+  <script src="vendor/anime.umd.min.js"></script>
+  <script src="reports.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
