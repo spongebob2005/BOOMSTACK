@@ -1,0 +1,290 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from boomstack.acquisition.unpack import read_archive
+from boomstack.features.npm_extract import extract
+from boomstack.models import PackageIdentity, PluginFinding, Severity
+from boomstack.plugins.base import AnalysisContext, SkipPlugin, make_finding, run_plugins
+from boomstack.plugins.builtin.code_behaviour import CodeBehaviourPlugin
+from boomstack.plugins.builtin.install_hooks import InstallHooksPlugin
+from boomstack.plugins.builtin.metadata_anomaly import MetadataAnomalyPlugin
+from boomstack.plugins.builtin.typosquat import TyposquatPlugin, osa_distance, popular_names
+from boomstack.plugins.registry import builtin_plugins
+from tests.conftest import REGISTRY
+from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest
+
+NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+
+
+def context(config, data=None, *, name="bs-fixture-benign", version="1.0.0", packument=None):
+    contents = read_archive(data or build("bs-fixture-benign"), config.limits)
+    identity = PackageIdentity("npm", name, version, REGISTRY)
+    return AnalysisContext(identity, contents, extract(contents, config.limits), packument, NOW)
+
+
+def signals(findings):
+    return {f.signal_id: f for f in findings}
+
+
+# Runner
+
+
+class _Plugin:
+    version = "0.0.1"
+    summary = "test"
+
+    def __init__(self, plugin_id, mandatory, behaviour):
+        self.id, self.mandatory, self._behaviour = plugin_id, mandatory, behaviour
+
+    def analyse(self, ctx):
+        return self._behaviour(self)
+
+
+def _raise(error):
+    def behaviour(plugin):
+        raise error
+
+    return behaviour
+
+
+def test_a_failing_plugin_is_isolated_and_mandatory_failures_make_the_run_incomplete(config):
+    ok = _Plugin("ok", True, lambda p: [make_finding(p, "x.y", Severity.LOW, 1.0, [], "e")])
+    optional = _Plugin("optional", False, _raise(RuntimeError("boom")))
+    run = run_plugins([optional, ok], context(config))
+    assert run.complete
+    assert [o.status for o in run.outcomes] == ["error", "ok"]
+    assert "RuntimeError: boom" in run.outcomes[0].detail
+    assert [f.signal_id for f in run.findings] == ["x.y"]
+
+    mandatory = _Plugin("mandatory", True, _raise(KeyError("k")))
+    assert not run_plugins([mandatory, ok], context(config)).complete
+
+
+def test_skip_and_foreign_findings(config):
+    skipping = _Plugin("skip", True, _raise(SkipPlugin("nothing to check")))
+    foreign = PluginFinding("someone-else", "1", "finding", "x.y", Severity.LOW, 1.0)
+    impostor = _Plugin("impostor", True, lambda p: [foreign])
+    run = run_plugins([skipping, impostor], context(config))
+    assert [(o.status, o.detail) for o in run.outcomes][0] == ("skipped", "nothing to check")
+    assert run.outcomes[1].status == "error"
+    assert not run.complete
+    assert run.findings == ()
+
+
+def test_builtin_plugins_are_listed_in_order():
+    plugins = builtin_plugins()
+    assert [p.id for p in plugins] == [
+        "install-hooks",
+        "code-behaviour",
+        "typosquat",
+        "metadata-anomaly",
+    ]
+    assert [p.mandatory for p in plugins] == [True, True, False, False]
+
+
+# install-hooks
+
+
+def test_install_hooks_on_the_remote_install_fixture(config):
+    ctx = context(config, build("bs-fixture-install-remote"), name="bs-fixture-install-remote")
+    found = signals(InstallHooksPlugin().analyse(ctx))
+    assert {
+        "hooks.present",
+        "hooks.runs_js",
+        "hooks.network_fetch",
+        "hooks.remote_exec",
+        "hooks.ip_literal",
+    } <= set(found)
+    assert found["hooks.remote_exec"].severity == Severity.CRITICAL
+    assert found["hooks.runs_js"].evidence[0].location == "package/install.js"
+    assert found["hooks.remote_exec"].evidence[0].location == "package/package.json:6"
+    assert all(f.evidence for f in found.values())
+
+
+def test_no_hooks_no_findings(config):
+    assert list(InstallHooksPlugin().analyse(context(config))) == []
+
+
+def test_binding_gyp_is_an_implicit_hook(config):
+    ctx = context(config, build("bs-fixture-native"), name="bs-fixture-native")
+    assert set(signals(InstallHooksPlugin().analyse(ctx))) == {"hooks.implicit_node_gyp"}
+
+
+# code-behaviour
+
+
+def test_install_time_code_is_raised(config):
+    ctx = context(config, build("bs-fixture-new-package"), name="bs-fixture-new-package")
+    found = signals(CodeBehaviourPlugin().analyse(ctx))
+    assert found["net.outbound"].severity == Severity.MEDIUM
+    assert found["net.ip_literal"].severity == Severity.HIGH
+    assert found["env.read"].severity == Severity.LOW
+    assert "install time" in found["net.outbound"].explanation
+
+
+def test_ordinary_code_keeps_base_severities(config):
+    data = make_tgz(
+        [
+            Member("package/package.json", manifest("p")),
+            Member("package/index.js", b"const h = require('https');\nconst e = process.env.X;\n"),
+        ]
+    )
+    found = signals(CodeBehaviourPlugin().analyse(context(config, data, name="p")))
+    assert found["net.outbound"].severity == Severity.LOW
+    assert found["env.read"].severity == Severity.INFO
+
+
+def test_obfuscation_findings_are_per_file(config):
+    data = make_tgz(
+        [
+            Member("package/package.json", manifest("p")),
+            Member("package/a.js", b"var _0x1 = 1;"),
+            Member("package/b.js", b"var _0x2 = 2;"),
+        ]
+    )
+    found = list(CodeBehaviourPlugin().analyse(context(config, data, name="p")))
+    mangling = [f for f in found if f.signal_id == "obf.identifier_mangling"]
+    assert sorted(f.evidence[0].location for f in mangling) == ["package/a.js:1", "package/b.js:1"]
+
+
+def test_parse_problems_are_reported(config):
+    data = make_tgz(
+        [Member("package/package.json", manifest("p")), Member("package/a.js", b"function ( {")]
+    )
+    found = signals(CodeBehaviourPlugin().analyse(context(config, data, name="p")))
+    assert found["code.parse_errors"].severity == Severity.INFO
+
+
+# typosquat
+
+
+@pytest.mark.parametrize(
+    ("name", "signal", "severity", "target"),
+    [
+        ("expresz", "name.edit_distance", Severity.HIGH, "express"),
+        ("exrpess", "name.edit_distance", Severity.HIGH, "express"),  # transposition
+        ("lodash_es", "name.separator_swap", Severity.HIGH, "lodash-es"),
+        ("typescrpt", "name.edit_distance", Severity.HIGH, "typescript"),
+    ],
+)
+def test_typosquat_signals(config, name, signal, severity, target):
+    (finding,) = TyposquatPlugin().analyse(context(config, name=name))
+    assert (finding.signal_id, finding.severity) == (signal, severity)
+    assert target in finding.evidence[0].excerpt
+
+
+def test_distance_two_and_length_gates(config):
+    plugin = TyposquatPlugin(["abcdefgh", "abcd", "abc"])
+    (finding,) = plugin.analyse(context(config, name="abxdefgy"))
+    assert (finding.severity, finding.confidence) == (Severity.MEDIUM, 0.7)
+    assert list(plugin.analyse(context(config, name="abxd"))) != []  # 1 edit, 4 characters
+    assert list(plugin.analyse(context(config, name="abx"))) == []  # 3 characters: too short
+    assert list(plugin.analyse(context(config, name="abxy"))) == []  # 2 edits, too short
+
+
+def test_popular_names_themselves_are_not_reported(config):
+    assert "express" in popular_names()
+    assert list(TyposquatPlugin().analyse(context(config, name="express"))) == []
+
+
+def test_unknown_names_are_skipped(config):
+    with pytest.raises(SkipPlugin):
+        list(TyposquatPlugin().analyse(context(config, name="unknown")))
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "distance"),
+    [("express", "express", 0), ("express", "expresz", 1), ("ab", "ba", 1), ("abc", "xyz", 3)],
+)
+def test_osa_distance(a, b, distance):
+    assert osa_distance(a, b, 3) == distance
+
+
+# metadata-anomaly
+
+
+def iso(days_ago):
+    return (NOW - timedelta(days=days_ago)).isoformat().replace("+00:00", "Z")
+
+
+def packument(**overrides):
+    doc = {
+        "name": "p",
+        "time": {"created": iso(400), "1.0.0": iso(400), "1.1.0": iso(200), "2.0.0": iso(100)},
+        "maintainers": [{"name": "alice"}, {"name": "bob"}],
+        "versions": {
+            "1.0.0": {"_npmUser": {"name": "alice"}, "repository": "github:x/p"},
+            "1.1.0": {"_npmUser": {"name": "alice"}, "repository": "github:x/p"},
+            "2.0.0": {
+                "_npmUser": {"name": "alice"},
+                "repository": "github:x/p",
+                "maintainers": [{"name": "alice"}, {"name": "bob"}],
+            },
+        },
+    }
+    doc.update(overrides)
+    return doc
+
+
+def meta(config, doc, version="2.0.0"):
+    return signals(
+        MetadataAnomalyPlugin().analyse(context(config, name="p", version=version, packument=doc))
+    )
+
+
+def test_an_established_package_has_no_metadata_findings(config):
+    assert meta(config, packument()) == {}
+
+
+def test_new_package_with_few_versions_and_no_repository(config):
+    doc = {
+        "name": "p",
+        "time": {"created": iso(2), "1.0.0": iso(1)},
+        "maintainers": [{"name": "mallory"}],
+        "versions": {"1.0.0": {"_npmUser": {"name": "mallory"}}},
+    }
+    found = meta(config, doc, version="1.0.0")
+    assert set(found) == {
+        "meta.new_package",
+        "meta.new_version_recent",
+        "meta.few_versions",
+        "meta.no_repository",
+        "meta.single_maintainer",
+    }
+    assert found["meta.new_package"].severity == Severity.MEDIUM
+
+
+@pytest.mark.parametrize(("listed", "severity"), [(True, Severity.LOW), (False, Severity.MEDIUM)])
+def test_publisher_change(config, listed, severity):
+    doc = packument()
+    entry = doc["versions"]["2.0.0"]
+    entry["_npmUser"] = {"name": "bob" if listed else "mallory"}
+    found = meta(config, doc)
+    assert found["meta.publisher_change"].severity == severity
+
+
+def test_version_jump(config):
+    doc = packument()
+    doc["versions"]["99.0.0"] = dict(doc["versions"]["2.0.0"])
+    doc["time"]["99.0.0"] = iso(50)
+    assert "meta.version_jump" in meta(config, doc, version="99.0.0")
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"time": "yesterday"},
+        {"time": {"created": "not a date", "2.0.0": 5}},
+        {"versions": ["2.0.0"]},
+        {"maintainers": "alice"},
+        {"time": {"created": "2026-12-01"}},  # no timezone: not compared with an aware clock
+    ],
+)
+def test_malformed_metadata_turns_checks_off_without_crashing(config, broken):
+    meta(config, packument(**broken))
+
+
+def test_local_tarballs_have_no_history(config):
+    with pytest.raises(SkipPlugin):
+        list(MetadataAnomalyPlugin().analyse(context(config)))
