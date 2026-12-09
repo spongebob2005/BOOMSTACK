@@ -1,0 +1,231 @@
+import pytest
+
+from boomstack.features.js_ast import (
+    MAX_OBSERVATIONS_PER_KIND,
+    analyse_js,
+    hides_text_in_escapes,
+    normalise_module,
+)
+from boomstack.features.patterns import is_base64_payload, public_ipv4_literals
+from boomstack.features.schema import (
+    KIND_BASE64_LITERAL,
+    KIND_BASE64_STRING,
+    KIND_BUFFER,
+    KIND_BYTE_STRING,
+    KIND_DYNAMIC_FUNCTION,
+    KIND_ENV,
+    KIND_EVAL,
+    KIND_IP,
+    KIND_MANGLED,
+    KIND_MODULE,
+    KIND_OS_CALL,
+    KIND_SENSITIVE_PATH,
+    KIND_URL,
+)
+
+PAYLOAD = "Y29uc29sZS5sb2coImJvb21zdGFjayBmaXh0dXJlOiBoYXJtbGVzcyIp"  # console.log(...)
+
+
+def kinds(source, use_tree=True):
+    return {o.kind for o in analyse_js("package/a.js", source, use_tree=use_tree).observations}
+
+
+def modules(source, use_tree=True):
+    result = analyse_js("package/a.js", source, use_tree=use_tree)
+    return {o.detail for o in result.observations if o.kind == KIND_MODULE}
+
+
+@pytest.mark.parametrize("use_tree", [True, False])
+def test_module_loading_forms(use_tree):
+    source = (
+        "const a = require('node:https');\n"
+        'import b from "axios/lib/x";\n'
+        "const c = await import('child_process');\n"
+        "export * from '@scope/pkg/sub';\n"
+    )
+    assert {"https", "axios", "child_process", "@scope/pkg"} <= modules(source, use_tree)
+
+
+def test_comments_and_strings_are_not_code():
+    source = (
+        "// require('child_process'); eval(x)\n"
+        "/* process.env.SECRET; new Function('x') */\n"
+        "const doc = \"require('net')\";\n"
+    )
+    assert kinds(source) == set()
+
+
+@pytest.mark.parametrize(
+    ("source", "kind"),
+    [
+        ("x = process.env.HOME;", KIND_ENV),
+        ("x = process['env'];", KIND_ENV),
+        ("eval(code);", KIND_EVAL),
+        ("const f = new Function('a', body);", KIND_DYNAMIC_FUNCTION),
+        ("const f = Function(body);", KIND_DYNAMIC_FUNCTION),
+        ("vm.runInThisContext(code);", KIND_DYNAMIC_FUNCTION),
+        ("new vm.Script(code);", KIND_DYNAMIC_FUNCTION),
+        ("Buffer.from(x, 'hex');", KIND_BUFFER),
+        ("var _0x4f2a = 1;", KIND_MANGLED),
+        ("s = '\\x63\\x6f\\x6e\\x73';", KIND_BYTE_STRING),
+        ("t = 'base64';", KIND_BASE64_LITERAL),
+        (f"p = '{PAYLOAD}';", KIND_BASE64_STRING),
+        ("h = 'http://192.0.2.1/c';", KIND_IP),
+        ("u = `https://example.test/${p}`;", KIND_URL),
+        ("p = '/home/u/.ssh/id_rsa';", KIND_SENSITIVE_PATH),
+    ],
+)
+def test_each_observation_fires(source, kind):
+    assert kind in kinds(source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "var root = Function('return this')();",  # the global-object idiom
+        "_.runInContext();",  # lodash's own method, not node:vm
+        "x = { '\\xc0': 'A', '\\xc1': 'A', '\\xc2': 'A', '\\xc3': 'A' };",  # accent table
+        "r = '\\x00-\\x2f\\x3a-\\x40';",  # regex range of control characters
+        "h = 'ab12cd34ef56ab12cd34ef56ab12cd34';",  # hex digest, not a payload
+        "ip = '10.0.0.1' + '127.0.0.1' + '192.168.1.1';",  # private and loopback
+        "v = '1.2.3';",
+    ],
+)
+def test_near_misses_do_not_fire(source):
+    assert (
+        kinds(source) & {KIND_DYNAMIC_FUNCTION, KIND_BYTE_STRING, KIND_BASE64_STRING, KIND_IP}
+        == set()
+    )
+
+
+def test_os_calls_count_only_where_the_os_module_is_loaded():
+    assert KIND_OS_CALL not in kinds("os.hostname();")  # minified code: just a variable
+    assert KIND_OS_CALL in kinds("const os = require('os');\nos.hostname();")
+
+
+def test_observations_keep_line_numbers_and_excerpts():
+    result = analyse_js("package/a.js", "\n\nconst cp = require('child_process');\n")
+    (observation,) = result.observations
+    assert observation.location == "package/a.js:3"
+    assert "child_process" in observation.excerpt
+
+
+def test_relative_requires_are_collected_for_reachability():
+    result = analyse_js("package/a.js", "require('./b'); import c from '../c.js';")
+    assert result.relative_requires == ["./b", "../c.js"]
+
+
+def test_syntax_errors_do_not_stop_the_analysis():
+    result = analyse_js("package/a.js", "function ( {\nrequire('child_process');\n")
+    assert result.had_errors
+    assert result.method == "ast"
+
+
+def test_deeply_nested_code_does_not_hit_the_recursion_limit():
+    source = "x = " + "[" * 50_000 + "]" * 50_000 + "; eval(y);"
+    assert KIND_EVAL in kinds(source)
+
+
+def test_observations_per_kind_are_capped():
+    source = "\n".join(f"eval(a{i});" for i in range(50))
+    result = analyse_js("package/a.js", source)
+    assert sum(o.kind == KIND_EVAL for o in result.observations) == MAX_OBSERVATIONS_PER_KIND
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("node:fs", "fs"), ("fs/promises", "fs/promises"), ("a/b/c", "a"), ("@s/p/q", "@s/p")],
+)
+def test_module_names_are_normalised(name, expected):
+    assert normalise_module(name) == expected
+
+
+def test_pattern_helpers():
+    assert is_base64_payload(PAYLOAD)
+    assert not is_base64_payload("short")
+    assert not is_base64_payload("A" * 40 + "!")
+    assert public_ipv4_literals("a 192.0.2.1 b 8.8.8.8 c 10.1.2.3 d 999.1.1.1") == [
+        "192.0.2.1",
+        "8.8.8.8",
+    ]
+    assert hides_text_in_escapes("\\x61\\x62\\x63\\x64")
+    assert not hides_text_in_escapes("\\x00\\x01\\x02\\x03\\x04")
+
+
+@pytest.mark.parametrize("use_tree", [True, False])
+@pytest.mark.parametrize(
+    "source",
+    [
+        "require(`child_process`)",
+        r"require('child\x5fprocess')",
+        "require('child" + chr(92) + "u005fprocess')",
+        r"require('child\u{5f}process')",
+        r'require("node:child\x5fprocess")',
+    ],
+)
+def test_module_names_are_compared_as_javascript_evaluates_them(source, use_tree):
+    # An escape or a template literal must not hide which module is loaded.
+    assert "child_process" in modules(source, use_tree)
+
+
+@pytest.mark.parametrize("use_tree", [True, False])
+def test_relative_requires_in_templates_are_followed(use_tree):
+    result = analyse_js("package/a.js", "require(`./lib/payload`)", use_tree=use_tree)
+    assert "./lib/payload" in result.relative_requires
+
+
+@pytest.mark.parametrize("use_tree", [True, False])
+def test_templates_with_substitutions_are_not_constant_names(use_tree):
+    assert modules("require(`child_${x}process`)", use_tree) == set()
+
+
+@pytest.mark.parametrize("escape", [r"\x", r"\u{FFFFFFFFFF}", r"\u12", "\\"])
+def test_malformed_escapes_in_module_names_do_not_raise(escape):
+    for use_tree in (True, False):
+        analyse_js("package/a.js", f"require('a{escape}b')", use_tree=use_tree)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "const load = new Function('specifier', 'return import(specifier)');",
+        "const g = Function('return this')();",
+        "vm.runInThisContext('1 + 1');",
+    ],
+)
+def test_constant_compiled_code_is_not_dynamic(source):
+    # The code is a constant string in the file, so nothing is hidden: it is analysed in place.
+    assert KIND_DYNAMIC_FUNCTION not in kinds(source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "new Function(\"require('child_process').exec('id')\")();",
+        "vm.runInThisContext(\"require('child_process')\");",
+        "[].constructor.constructor(\"require('child_process')\")();",
+    ],
+)
+def test_constant_compiled_code_is_analysed_in_place(source):
+    result = analyse_js("package/a.js", source)
+    (module,) = [o for o in result.observations if o.kind == KIND_MODULE]
+    assert (module.detail, module.line) == ("child_process", 1)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "new Function(atob(payload))();",
+        "vm.runInThisContext(fs.readFileSync(f, 'utf8'));",
+        "new Function('a', 'b' + c);",
+    ],
+)
+def test_computed_compiled_code_is_dynamic(source):
+    assert KIND_DYNAMIC_FUNCTION in kinds(source)
+
+
+def test_constant_code_nested_without_end_is_reported_as_dynamic():
+    source = "x"
+    for _ in range(6):
+        source = "Function(" + repr(source) + ")()"
+    assert KIND_DYNAMIC_FUNCTION in kinds(source)

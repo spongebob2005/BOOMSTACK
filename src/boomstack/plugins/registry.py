@@ -1,0 +1,18 @@
+"""The built-in plugins, in the order they run and are listed."""
+
+from __future__ import annotations
+
+from .base import Plugin
+from .builtin.code_behaviour import CodeBehaviourPlugin
+from .builtin.install_hooks import InstallHooksPlugin
+from .builtin.metadata_anomaly import MetadataAnomalyPlugin
+from .builtin.typosquat import TyposquatPlugin
+
+
+def builtin_plugins() -> list[Plugin]:
+    return [
+        InstallHooksPlugin(),
+        CodeBehaviourPlugin(),
+        TyposquatPlugin(),
+        MetadataAnomalyPlugin(),
+    ]

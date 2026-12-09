@@ -7,6 +7,7 @@ the test even when the input is nonsense.
 
 import gzip
 import json
+from datetime import UTC, datetime
 
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
@@ -23,10 +24,19 @@ from boomstack.ecosystems.npm.registry import (
     resolve,
 )
 from boomstack.ecosystems.npm.spec import parse_spec
+from boomstack.features.js_ast import analyse_js
+from boomstack.features.npm_extract import extract
+from boomstack.features.scripts import analyse_scripts
+from boomstack.models import PackageIdentity
+from boomstack.plugins.base import AnalysisContext, run_plugins
+from boomstack.plugins.builtin.metadata_anomaly import MetadataAnomalyPlugin
+from boomstack.plugins.registry import builtin_plugins
+from boomstack.policy.engine import PolicyError, load_policy
 from tests.conftest import REGISTRY, FakeFetcher
-from tests.fixtures.build_fixtures import build
+from tests.fixtures.build_fixtures import Member, build, make_tgz
 
 CONFIG = load_config()
+NOW = datetime(2026, 12, 9, tzinfo=UTC)
 BENIGN_TAR = gzip.decompress(build("bs-fixture-benign"))
 FUZZ = settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 
@@ -133,3 +143,96 @@ def test_acquisition_ends_in_a_result_or_a_usage_error(doc, raw):
     # Nothing here serves a tarball that matches, so no scan can be complete.
     assert not result.complete
     assert result.findings
+
+
+# Analysis: package text and registry history are attacker-controlled too.
+
+
+@FUZZ
+@given(source=st.text(max_size=400))
+def test_javascript_analyser_never_raises(source):
+    for use_tree in (True, False):
+        result = analyse_js("package/a.js", source, use_tree=use_tree)
+        assert all(o.path == "package/a.js" for o in result.observations)
+
+
+@FUZZ
+@given(manifest=json_values, text=st.text(max_size=200))
+def test_script_analyser_never_raises(manifest, text):
+    if isinstance(manifest, dict):
+        files = {"package/a.js": "1;"}
+        analyse_scripts(manifest, text, "package/package.json", "package", files, True)
+
+
+# Commands built from the words that steer hook following, so the fuzzer reaches the resolver,
+# the shell and npm branches and the nesting limits rather than only unmatched text.
+_SHELL_WORDS = st.sampled_from(
+    ["node", "sh", "-c", "cmd", "/c", "npm", "run", "yarn", "a", "b", "x.sh", "x.js", "./x.sh"]
+    + ["../x.js", "/etc/x", "C:/x", "&&", "|", ";", "'", '"', "(", "`", "-e", "bin/run", "\\"]
+    + ["<", "<<", "<<<", "EOF", ">", "2>&1", "-r", "--require", "--run", "--", "-", "cat", "echo"]
+    + ["source", ".", "python3", "-m", "powershell", "-File", "-Command", "npx", "install"]
+    + ["curl", "https://example.test/x", "require('./a')", "\n"]
+)
+_COMMANDS = st.lists(_SHELL_WORDS | st.text(max_size=8), max_size=30).map(" ".join)
+
+
+@FUZZ
+@given(
+    scripts=st.dictionaries(
+        st.sampled_from(["preinstall", "install", "postinstall", "a", "b"]), _COMMANDS
+    ),
+    files=st.dictionaries(
+        st.sampled_from(["package/x.sh", "package/x.js", "package/bin/run", "package/a"]),
+        st.none() | _COMMANDS.map(lambda c: c.replace(" ; ", "\n")),
+    ),
+)
+def test_hook_following_never_raises_and_stays_in_the_package(scripts, files):
+    manifest = {"name": "p", "version": "1.0.0", "scripts": scripts}
+    observations = analyse_scripts(manifest, "{}", "package/package.json", "package", files, False)
+    for o in observations:
+        assert o.in_script
+        if o.kind in ("script.runs_js", "script.runs_file"):
+            assert files.get(o.path) is not None  # only files whose text was read are followed
+
+
+@FUZZ
+@given(
+    scripts=st.dictionaries(
+        st.sampled_from(["preinstall", "install", "postinstall", "test"]), st.text(max_size=120)
+    ),
+    code=st.text(max_size=300),
+)
+def test_scan_of_arbitrary_package_text_ends_in_a_decision(scripts, code):
+    data = make_tgz(
+        [
+            Member("package/package.json", json.dumps({"name": "p", "scripts": scripts}).encode()),
+            Member("package/index.js", code.encode("utf-8", "surrogatepass")),
+        ]
+    )
+    contents = read_archive(data, CONFIG.limits)
+    identity = PackageIdentity("npm", "p", "1.0.0", REGISTRY)
+    context = AnalysisContext(identity, contents, extract(contents, CONFIG.limits), None, NOW)
+    run = run_plugins(builtin_plugins(), context)
+    assert all(o.status != "error" for o in run.outcomes), run.outcomes
+
+
+@FUZZ
+@given(doc=packument_like() | json_values, version=st.sampled_from(["1.0.0", "2.0.0", "x"]))
+def test_metadata_plugin_never_fails_on_arbitrary_history(doc, version):
+    if not isinstance(doc, dict):
+        return
+    contents = read_archive(build("bs-fixture-benign"), CONFIG.limits)
+    identity = PackageIdentity("npm", "express", version, REGISTRY)
+    context = AnalysisContext(identity, contents, extract(contents, CONFIG.limits), doc, NOW)
+    list(MetadataAnomalyPlugin().analyse(context))
+
+
+@FUZZ
+@given(text=st.text(max_size=300))
+def test_policy_loader_only_raises_policy_errors(text, tmp_path_factory):
+    path = tmp_path_factory.mktemp("policy") / "policy.toml"
+    path.write_text(text, encoding="utf-8", errors="surrogatepass")
+    try:
+        load_policy(path)
+    except PolicyError:
+        return

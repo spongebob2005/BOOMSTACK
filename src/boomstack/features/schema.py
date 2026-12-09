@@ -1,0 +1,128 @@
+"""The feature schema, and the observations features are built from.
+
+Feature keys follow the 22 behaviour features of MalPacDetector (Wang et al., "MalPacDetector: An
+LLM-Based Malicious NPM Package Detector", IEEE TIFS 20, 2025, Table III) verbatim, including the
+original spelling of ``containSuspicousString``, so results can be compared with the paper. The
+definitions are re-implemented here from the paper's descriptions. Keys BoomStack adds are listed
+separately.
+
+The schema is a draft: it is frozen only when a trained model depends on it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+FEATURE_SCHEMA_ID = "npm-features-v1"
+EXTRACTOR_VERSION = "0.1.0"
+
+MALPACDETECTOR_KEYS: tuple[str, ...] = (
+    "hasInstallScript",
+    "useFileSystem",
+    "useFileSystemInScript",
+    "containSuspicousString",
+    "includeIP",
+    "includeDomain",
+    "includeDomainInScript",
+    "useNetwork",
+    "useNetworkInScript",
+    "useProcess",
+    "useProcessInScript",
+    "useProcessEnv",
+    "useProcessEnvInScript",
+    "useOperatingSystem",
+    "useEval",
+    "includeObfuscatedCode",
+    "includeBase64String",
+    "includeBase64StringInScript",
+    "includeByteString",
+    "useBase64Conversion",
+    "useBase64ConversionInScript",
+    "useBuffer",
+    "useEncryptAndEncode",
+)
+
+BOOMSTACK_KEYS: tuple[str, ...] = (
+    "hasImplicitInstallScript",  # root binding.gyp: npm runs node-gyp rebuild at install time
+    "scriptRemoteExec",  # an install hook downloads and runs code
+    "scriptInlineNode",  # an install hook runs inline code (node -e)
+    "scriptReadsSecrets",  # an install hook reads tokens or dumps the environment
+    "useDynamicFunction",  # new Function(...) or vm.runIn*(...)
+)
+
+FEATURE_KEYS: tuple[str, ...] = MALPACDETECTOR_KEYS + BOOMSTACK_KEYS
+
+# includeDomain is numeric in the paper (a domain-type code). Without a domain reputation list,
+# every domain found is "other".
+DOMAIN_OTHER = 3
+
+
+@dataclass(frozen=True, slots=True)
+class Observation:
+    """One thing seen in one place. Features and plugin findings are both built from these."""
+
+    kind: str  # see the KIND_* constants
+    path: str  # archive path, e.g. "package/install.js"
+    line: int  # 1-based; 0 when unknown
+    excerpt: str  # untrusted source text, rendered as text only
+    in_script: bool = False  # the file is run by an install hook, directly or through require
+    detail: str = ""  # module name, hook name or matched pattern
+
+    @property
+    def location(self) -> str:
+        return f"{self.path}:{self.line}" if self.line else self.path
+
+
+# JavaScript observations
+KIND_MODULE = "js.module"  # detail = normalised module name
+KIND_ENV = "js.process_env"
+KIND_OS_CALL = "js.os_call"
+KIND_EVAL = "js.eval"
+KIND_DYNAMIC_FUNCTION = "js.dynamic_function"
+KIND_BUFFER = "js.buffer"
+KIND_MANGLED = "js.mangled_identifier"
+KIND_BYTE_STRING = "js.byte_string"
+KIND_BASE64_STRING = "js.base64_string"
+KIND_BASE64_LITERAL = "js.base64_literal"  # the string 'base64', as in Buffer.from(x, 'base64')
+KIND_IP = "js.ip_literal"
+KIND_URL = "js.url"
+KIND_SENSITIVE_PATH = "js.sensitive_path"
+
+# Install-script observations; detail = hook name
+KIND_HOOK = "script.hook"
+KIND_SCRIPT_NETWORK = "script.network"
+KIND_SCRIPT_REMOTE_EXEC = "script.remote_exec"
+KIND_SCRIPT_INLINE = "script.inline_eval"
+KIND_SCRIPT_ENCODED = "script.encoded"
+KIND_SCRIPT_SENSITIVE_PATH = "script.sensitive_path"
+KIND_SCRIPT_SECRETS = "script.secrets"
+KIND_SCRIPT_IP = "script.ip_literal"
+KIND_SCRIPT_URL = "script.url"
+KIND_SCRIPT_RUNS_JS = "script.runs_js"  # path = the JS file run
+KIND_SCRIPT_RUNS_FILE = "script.runs_file"  # path = a shell or other script file run
+KIND_SCRIPT_RUNS_UNREADABLE = "script.runs_unreadable"  # detail = package file not read
+KIND_SCRIPT_RUNS_EXTERNAL = "script.runs_external"  # detail = path outside the package
+KIND_IMPLICIT_GYP = "script.implicit_node_gyp"
+
+NETWORK_MODULES = frozenset(
+    {
+        "http",
+        "https",
+        "http2",
+        "net",
+        "tls",
+        "dgram",
+        "dns",
+        "nodemailer",
+        "axios",
+        "request",
+        "node-fetch",
+        "got",
+        "undici",
+        "ws",
+    }
+)
+PROCESS_MODULES = frozenset({"child_process"})
+FILE_SYSTEM_MODULES = frozenset({"fs", "fs/promises", "path", "promise-fs"})
+CRYPTO_MODULES = frozenset({"crypto", "zlib"})
+BASE64_MODULES = frozenset({"base64-js"})

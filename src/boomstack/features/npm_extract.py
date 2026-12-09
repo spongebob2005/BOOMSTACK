@@ -1,0 +1,308 @@
+"""Build the feature set for one npm package from its archive contents.
+
+Every JavaScript file in the archive is analysed, bundled ``node_modules`` included, because npm
+installs bundled dependencies too, and runs their install scripts. When a path appears more than
+once in the archive, every copy is analysed: which copy an installer keeps is not something a
+scanner should bet on.
+
+A file counts as install-time code ("in script") when an install hook runs it with ``node``
+(directly, through ``npm run`` or from a shell script the hook runs), or when such a file reaches
+it through relative ``require``/``import`` calls. This follows the paper's InScript features,
+extended through local requires because a hook that runs a small loader which requires the payload
+is the common shape.
+"""
+
+from __future__ import annotations
+
+import posixpath
+import re
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from ..config import Limits
+from ..models import ArchiveContents, Evidence, FeatureSet, FeatureValue
+from ..untrusted import parse_json
+from .js_ast import FileAnalysis, analyse_js
+from .package_files import PackageFiles, installed_path
+from .schema import (
+    BASE64_MODULES,
+    CRYPTO_MODULES,
+    DOMAIN_OTHER,
+    EXTRACTOR_VERSION,
+    FEATURE_KEYS,
+    FEATURE_SCHEMA_ID,
+    FILE_SYSTEM_MODULES,
+    KIND_BASE64_LITERAL,
+    KIND_BASE64_STRING,
+    KIND_BUFFER,
+    KIND_BYTE_STRING,
+    KIND_DYNAMIC_FUNCTION,
+    KIND_ENV,
+    KIND_EVAL,
+    KIND_HOOK,
+    KIND_IMPLICIT_GYP,
+    KIND_IP,
+    KIND_MANGLED,
+    KIND_MODULE,
+    KIND_OS_CALL,
+    KIND_SCRIPT_INLINE,
+    KIND_SCRIPT_IP,
+    KIND_SCRIPT_NETWORK,
+    KIND_SCRIPT_REMOTE_EXEC,
+    KIND_SCRIPT_RUNS_JS,
+    KIND_SCRIPT_RUNS_UNREADABLE,
+    KIND_SCRIPT_SECRETS,
+    KIND_SCRIPT_SENSITIVE_PATH,
+    KIND_SCRIPT_URL,
+    KIND_SENSITIVE_PATH,
+    KIND_URL,
+    NETWORK_MODULES,
+    PROCESS_MODULES,
+    Observation,
+)
+from .scripts import analyse_scripts
+
+JS_SUFFIXES = (".js", ".cjs", ".mjs")
+_BUNDLED_MANIFEST_RE = re.compile(r"^([^/]+)/(?:node_modules/(?:@[^/]+/)?[^/]+/)+package\.json$")
+_MAX_EVIDENCE_PER_FEATURE = 5
+
+
+@dataclass(frozen=True, slots=True)
+class Extraction:
+    features: FeatureSet
+    observations: tuple[Observation, ...]
+    script_files: frozenset[str]  # archive paths of install-time JavaScript
+    manifest: Mapping[str, Any] | None  # the package.json an installer keeps (last copy)
+    parse_errors: tuple[str, ...] = ()  # parsed with a tree that contained syntax errors
+    regex_only: tuple[str, ...] = ()  # too large or not parseable: regex pass only
+    js_files_analysed: int = 0
+    files_without_text: tuple[str, ...] = field(default=())  # JS that was not read (limits)
+
+
+def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
+    root = contents.root
+    files = PackageFiles.from_entries(root, contents.files)
+    manifest_path = f"{root}/package.json"
+
+    script_observations: list[Observation] = []
+    manifest: Mapping[str, Any] | None = None
+    for entry in contents.files:
+        if entry.kind != "file" or entry.text is None or "/" not in entry.path:
+            continue
+        installed = installed_path(root, entry.path)
+        package_root = _package_root(installed, root)
+        if package_root is None:
+            continue
+        try:
+            parsed = parse_json(entry.text)
+        except ValueError:
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        if installed == manifest_path:
+            manifest = parsed  # the last readable copy, as an installer would keep it
+        has_gyp = files.lookup(f"{package_root}/binding.gyp") is not None
+        script_observations.extend(
+            analyse_scripts(parsed, entry.text, entry.path, package_root, files, has_gyp)
+        )
+
+    graph = _CodeGraph(files, limits.max_file_mb * 1024 * 1024)
+    # Every JavaScript file is analysed, and so is any other file a hook runs with node: node runs
+    # it as JavaScript whatever its extension. A .js file with executable magic bytes is still
+    # analysed as text; the archive reader reports the disguise separately.
+    for entry in contents.files:
+        if entry.kind == "file" and "/" in entry.path and entry.path.endswith(JS_SUFFIXES):
+            graph.analyse(installed_path(root, entry.path))
+    entry_points = {
+        installed_path(root, o.path) for o in script_observations if o.kind == KIND_SCRIPT_RUNS_JS
+    }
+    for path in sorted(entry_points):
+        graph.analyse(path)
+    graph.follow_requires()
+    reached, unscanned = graph.reachable(entry_points)
+
+    script_files = {copy.path for path in reached for copy in files.copies(path)}
+    observations = list(script_observations)
+    observations.extend(unscanned)
+    for analysis in graph.analyses:
+        in_script = analysis.path in script_files
+        for o in analysis.observations:
+            observations.append(Observation(o.kind, o.path, o.line, o.excerpt, in_script, o.detail))
+
+    analyses = graph.analyses
+    return Extraction(
+        features=_feature_set(observations),
+        observations=tuple(observations),
+        script_files=frozenset(script_files),
+        manifest=manifest,
+        parse_errors=tuple(a.path for a in analyses if a.had_errors),
+        regex_only=tuple(a.path for a in analyses if a.method == "regex"),
+        js_files_analysed=len(analyses),
+        files_without_text=tuple(graph.unread),
+    )
+
+
+def _package_root(path: str, root: str) -> str | None:
+    """Folder of an installable package.json: the root one, or a bundled dependency's.
+
+    npm runs the install scripts of bundled dependencies too, so their manifests are analysed
+    with the same rules. Other package.json files (test fixtures, examples) are never installed.
+    """
+    if path == f"{root}/package.json":
+        return root
+    match = _BUNDLED_MANIFEST_RE.match(path)
+    if match is None or match.group(1) != root:
+        return None
+    return path.removesuffix("/package.json")
+
+
+class _CodeGraph:
+    """JavaScript files, analysed once per installed path, and what each one loads.
+
+    A file loaded by analysed code is analysed too, whatever its name: require('./payload') runs
+    an extensionless file, and require('helper') runs a bundled dependency. JSON files are data
+    to Node and are not followed.
+    """
+
+    def __init__(self, files: PackageFiles, max_tree_bytes: int) -> None:
+        self.files = files
+        self.max_tree_bytes = max_tree_bytes
+        self.analyses: list[FileAnalysis] = []
+        self.unread: list[str] = []
+        self._by_path: dict[str, list[FileAnalysis]] = {}
+        self._edges: dict[str, set[str]] = {}
+
+    def analyse(self, path: str) -> None:
+        if path in self._by_path:
+            return
+        found: list[FileAnalysis] = []
+        self._by_path[path] = found
+        for copy in self.files.copies(path):
+            if copy.text is None:
+                self.unread.append(copy.path)
+                continue
+            use_tree = len(copy.text.encode("utf-8", "replace")) <= self.max_tree_bytes
+            analysis = analyse_js(copy.path, copy.text, use_tree=use_tree)
+            found.append(analysis)
+            self.analyses.append(analysis)
+
+    def follow_requires(self) -> None:
+        pending = list(self._by_path)
+        while pending:
+            path = pending.pop()
+            folder = posixpath.dirname(path)
+            targets = self._edges.setdefault(path, set())
+            for analysis in self._by_path.get(path, ()):
+                for specifier in analysis.relative_requires:
+                    normal = specifier.replace("\\", "/")
+                    folder_only = normal in (".", "..") or normal.endswith("/")
+                    target = self.files.resolve(
+                        self.files.inside(folder, specifier), folder_only=folder_only
+                    )
+                    if target:
+                        targets.add(target)
+                for specifier in analysis.package_requires:
+                    target = self.files.resolve_package(folder, specifier)
+                    if target:
+                        targets.add(target)
+            for target in targets:
+                if target not in self._by_path and not target.endswith(".json"):
+                    self.analyse(target)
+                    pending.append(target)
+
+    def reachable(self, entry_points: Iterable[str]) -> tuple[set[str], list[Observation]]:
+        """Installed paths install-time code reaches, and what it loads but could not be read."""
+        reached: set[str] = set()
+        unscanned: list[Observation] = []
+        pending = sorted(entry_points)
+        while pending:
+            path = pending.pop()
+            if path in reached:
+                continue
+            reached.add(path)
+            for target in sorted(self._edges.get(path, ())):
+                if target.endswith(".json"):
+                    continue
+                if not self.files.readable(target):
+                    source = self.files.copies(path)[0].path if self.files.copies(path) else path
+                    unscanned.append(
+                        Observation(
+                            KIND_SCRIPT_RUNS_UNREADABLE, source, 0, f"loads {target}", True, target
+                        )
+                    )
+                elif target not in reached:
+                    pending.append(target)
+        return reached, unscanned
+
+
+Predicate = Callable[[Observation], bool]
+
+
+def _module_in(names: frozenset[str]) -> Predicate:
+    return lambda o: o.kind == KIND_MODULE and o.detail in names
+
+
+def _kind_is(*kinds: str) -> Predicate:
+    return lambda o: o.kind in kinds
+
+
+def _in_script(predicate: Predicate) -> Predicate:
+    return lambda o: o.in_script and predicate(o)
+
+
+def _either(*predicates: Predicate) -> Predicate:
+    return lambda o: any(p(o) for p in predicates)
+
+
+_NETWORK = _module_in(NETWORK_MODULES)
+_BASE64_CONVERSION = _either(_module_in(BASE64_MODULES), _kind_is(KIND_BASE64_LITERAL))
+
+# How each feature is computed from observations. "InScript" variants count only install-time
+# code; shell observations from install hooks count as install-time by definition.
+FEATURE_RULES: Mapping[str, Predicate] = {
+    "hasInstallScript": _kind_is(KIND_HOOK),
+    "hasImplicitInstallScript": _kind_is(KIND_IMPLICIT_GYP),
+    "useFileSystem": _module_in(FILE_SYSTEM_MODULES),
+    "useFileSystemInScript": _in_script(_module_in(FILE_SYSTEM_MODULES)),
+    "containSuspicousString": _kind_is(KIND_SENSITIVE_PATH, KIND_SCRIPT_SENSITIVE_PATH),
+    "includeIP": _kind_is(KIND_IP, KIND_SCRIPT_IP),
+    "includeDomain": _kind_is(KIND_URL, KIND_SCRIPT_URL),
+    "includeDomainInScript": _either(_kind_is(KIND_SCRIPT_URL), _in_script(_kind_is(KIND_URL))),
+    "useNetwork": _NETWORK,
+    "useNetworkInScript": _either(_kind_is(KIND_SCRIPT_NETWORK), _in_script(_NETWORK)),
+    "useProcess": _module_in(PROCESS_MODULES),
+    "useProcessInScript": _in_script(_module_in(PROCESS_MODULES)),
+    "useProcessEnv": _kind_is(KIND_ENV),
+    "useProcessEnvInScript": _either(_kind_is(KIND_SCRIPT_SECRETS), _in_script(_kind_is(KIND_ENV))),
+    "useOperatingSystem": _kind_is(KIND_OS_CALL),
+    "useEval": _kind_is(KIND_EVAL),
+    "includeObfuscatedCode": _kind_is(KIND_MANGLED),
+    "includeBase64String": _kind_is(KIND_BASE64_STRING),
+    "includeBase64StringInScript": _in_script(_kind_is(KIND_BASE64_STRING)),
+    "includeByteString": _kind_is(KIND_BYTE_STRING),
+    "useBase64Conversion": _BASE64_CONVERSION,
+    "useBase64ConversionInScript": _in_script(_BASE64_CONVERSION),
+    "useBuffer": _kind_is(KIND_BUFFER),
+    "useEncryptAndEncode": _module_in(CRYPTO_MODULES),
+    "scriptRemoteExec": _kind_is(KIND_SCRIPT_REMOTE_EXEC),
+    "scriptInlineNode": _kind_is(KIND_SCRIPT_INLINE),
+    "scriptReadsSecrets": _kind_is(KIND_SCRIPT_SECRETS),
+    "useDynamicFunction": _kind_is(KIND_DYNAMIC_FUNCTION),
+}
+
+
+def _feature_set(observations: list[Observation]) -> FeatureSet:
+    values = {}
+    for key in FEATURE_KEYS:
+        matched = [o for o in observations if FEATURE_RULES[key](o)]
+        evidence = tuple(
+            Evidence("file", o.location, o.excerpt) for o in matched[:_MAX_EVIDENCE_PER_FEATURE]
+        )
+        if key in ("includeDomain", "includeDomainInScript"):
+            value: bool | int = DOMAIN_OTHER if matched else 0
+        else:
+            value = bool(matched)
+        in_script = any(o.in_script for o in matched)
+        values[key] = FeatureValue(key, value, evidence, in_script)
+    return FeatureSet(FEATURE_SCHEMA_ID, EXTRACTOR_VERSION, values)
