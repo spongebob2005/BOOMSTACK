@@ -24,7 +24,7 @@ section populated).
 | `package` | object \| null | null only if resolution failed (6.2) |
 | `stages` | array | Ordered pipeline stages (6.3); always all ids, in order |
 | `features` | object \| null | `{ schema, extractor_version, values: { key: bool \| int } }` |
-| `plugins` | array | `{ id, version, mandatory, status, duration_ms, error: string \| null }` |
+| `plugins` | array | `{ id, version, mandatory, status, duration_ms, error: string \| null }`; status `"finding" \| "no_finding" \| "skipped" \| "error"` |
 | `findings` | array | 6.4; ordered by contribution, descending, ties by signal_id then location |
 | `risk` | object | 6.5 |
 | `decision` | object | 6.6 |
@@ -104,6 +104,9 @@ interactive session, null otherwise), `effective_action` (what happened after Wa
 - `evidence[].excerpt`, `explanation` built from package data, `package.name`, and anything else derived from
   the package can be attacker-controlled. **Insert it as text (`textContent`), never as HTML (`innerHTML`)**,
   or the landing page has an XSS hole when it displays a malicious package's report.
+- Label the thresholds as placeholders. `thresholds.calibrated` is false; never present a score as a
+  measured probability or accuracy.
+- Never show unknown as safe. An incomplete scan has band `unknown`, which gets its own colour.
 
 ## 7. Web tokens for the landing page (proposal; brand colours taken from the README badges)
 
@@ -146,6 +149,8 @@ with the install flow. How `scan` fills the contract where the text above leaves
   `counted` and the keys of `risk.family_scores` follow the group.
 - **`in_script`** is true for every `hooks.*` finding (a hook runs at install by definition), and for
   other findings whose file is run by a hook or reached from one through local requires.
+- **Stage labels** are Interception, Resolution, Acquisition, Integrity, Features, Plugins, Rule
+  engine, ML model, Risk scoring, Policy, Install gate and Audit log.
 - **Stages.** Reading the archive is part of `acquisition`. `rules` is timed together with `risk`, so
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
   `audit` is `skipped` until audit logging exists.

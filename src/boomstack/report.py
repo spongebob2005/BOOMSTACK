@@ -24,8 +24,9 @@ from typing import Any
 from . import __version__
 from .config import Config
 from .models import Action, PluginFinding, StageResult, StageStatus
+from .plugins.base import PluginOutcome
 from .policy.engine import Policy
-from .risk.engine import ML_DISABLED_REASON, contribution, risk_group
+from .risk.engine import contribution, risk_group
 from .risk.rules import evidence_files, fired_rules
 from .scan import ScanRun
 
@@ -39,11 +40,11 @@ STAGES: tuple[tuple[str, str], ...] = (
     ("integrity", "Integrity"),
     ("features", "Features"),
     ("plugins", "Plugins"),
-    ("rules", "Rules"),
+    ("rules", "Rule engine"),
     ("ml", "ML model"),
-    ("risk", "Risk score"),
+    ("risk", "Risk scoring"),
     ("policy", "Policy"),
-    ("install", "Install"),
+    ("install", "Install gate"),
     ("audit", "Audit log"),
 )
 STAGE_IDS: tuple[str, ...] = tuple(stage_id for stage_id, _ in STAGES)
@@ -65,6 +66,7 @@ EXIT_MEANINGS = {
 }
 
 _NOT_RUN = "not run: an earlier stage stopped the scan"
+ML_REASON = "no trained model in this build"
 _STATUS_ORDER: tuple[StageStatus, ...] = ("disabled", "skipped", "ok", "warn", "failed")
 _SHA1_HEX_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
 _IDENTITY_DOUBTS = frozenset({"integrity.mismatch", "integrity.missing"})
@@ -224,11 +226,16 @@ def _stages(run: ScanRun) -> list[dict[str, Any]]:
     else:
         stages.append(_from_acquisition("resolution", recorded.get("resolution", [])))
     # Reading the archive belongs to acquisition: it is how the package becomes readable.
-    stages.append(
-        _from_acquisition(
-            "acquisition", recorded.get("acquisition", []) + recorded.get("unpack", [])
-        )
+    acquisition = _from_acquisition(
+        "acquisition", recorded.get("acquisition", []) + recorded.get("unpack", [])
     )
+    contents = run.acquisition.contents
+    if contents is not None:
+        downloaded = "; ".join(r.detail for r in recorded.get("acquisition", []) if r.detail)
+        files = _plural(sum(1 for f in contents.files if f.kind == "file"), "file", "files")
+        read = f"{files} read in memory, nothing written to disk"
+        acquisition["detail"] = f"{downloaded}; {read}" if downloaded else read
+    stages.append(acquisition)
     stages.append(_from_acquisition("integrity", recorded.get("integrity", [])))
 
     extraction = evaluation.extraction
@@ -274,7 +281,7 @@ def _stages(run: ScanRun) -> list[dict[str, Any]]:
             f"{len(fired)} fired: {', '.join(fired)}" if fired else "none fired",
         )
     )
-    stages.append(_stage("ml", "disabled", 0, ML_DISABLED_REASON))
+    stages.append(_stage("ml", "disabled", 0, ML_REASON))
     stages.append(
         _stage(
             "risk",
@@ -309,6 +316,13 @@ def _features(run: ScanRun) -> dict[str, Any] | None:
     }
 
 
+def _plugin_status(outcome: PluginOutcome) -> str:
+    """``finding``, ``no_finding``, ``skipped`` or ``error``, the plugin statuses of the models."""
+    if outcome.status == "ok":
+        return "finding" if outcome.findings else "no_finding"
+    return outcome.status
+
+
 def _plugins(run: ScanRun) -> list[dict[str, Any]]:
     plugin_run = run.evaluation.plugin_run
     if plugin_run is None:
@@ -318,7 +332,7 @@ def _plugins(run: ScanRun) -> list[dict[str, Any]]:
             "id": o.id,
             "version": o.version,
             "mandatory": o.mandatory,
-            "status": o.status,
+            "status": _plugin_status(o),
             "duration_ms": o.duration_ms,
             "error": o.detail if o.status == "error" else None,
         }
@@ -425,7 +439,7 @@ def _risk(run: ScanRun, config: Config) -> dict[str, Any]:
             "s_ml": None if components.s_ml is None else _num(components.s_ml),
         },
         "aggregation": assessment.aggregation,
-        "ml": {"enabled": False, "reason": ML_DISABLED_REASON},
+        "ml": {"enabled": False, "reason": ML_REASON},
         "family_scores": dict(assessment.family_scores),
         "rules_fired": [{"id": h.rule_id, "score": h.score, "description": h.reason} for h in hits],
         "thresholds": {

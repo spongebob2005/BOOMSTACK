@@ -45,7 +45,7 @@
       "label": "Acquisition",
       "status": "ok",
       "duration_ms": 0,
-      "detail": "367 bytes downloaded; 2 entries"
+      "detail": "367 bytes downloaded; 2 files read in memory, nothing written to disk"
     },
     {
       "id": "integrity",
@@ -70,7 +70,7 @@
     },
     {
       "id": "rules",
-      "label": "Rules",
+      "label": "Rule engine",
       "status": "ok",
       "duration_ms": 0,
       "detail": "3 fired: install_hook_remote_exec, install_hook_runs_obfuscated_js, encoded_eval_same_file"
@@ -80,11 +80,11 @@
       "label": "ML model",
       "status": "disabled",
       "duration_ms": 0,
-      "detail": "s_ml disabled: no trained model in this build"
+      "detail": "no trained model in this build"
     },
     {
       "id": "risk",
-      "label": "Risk score",
+      "label": "Risk scoring",
       "status": "ok",
       "duration_ms": 0,
       "detail": "score 1.00, band critical"
@@ -98,7 +98,7 @@
     },
     {
       "id": "install",
-      "label": "Install",
+      "label": "Install gate",
       "status": "skipped",
       "duration_ms": 0,
       "detail": "scan does not install"
@@ -150,7 +150,7 @@
       "id": "install-hooks",
       "version": "0.1.0",
       "mandatory": true,
-      "status": "ok",
+      "status": "finding",
       "duration_ms": 0,
       "error": null
     },
@@ -158,7 +158,7 @@
       "id": "code-behaviour",
       "version": "0.1.0",
       "mandatory": true,
-      "status": "ok",
+      "status": "finding",
       "duration_ms": 0,
       "error": null
     },
@@ -166,7 +166,7 @@
       "id": "typosquat",
       "version": "0.1.0",
       "mandatory": false,
-      "status": "ok",
+      "status": "no_finding",
       "duration_ms": 0,
       "error": null
     },
@@ -174,7 +174,7 @@
       "id": "metadata-anomaly",
       "version": "0.1.0",
       "mandatory": false,
-      "status": "ok",
+      "status": "finding",
       "duration_ms": 0,
       "error": null
     }
@@ -429,7 +429,7 @@
     "aggregation": "max(s_rule, s_plugin)",
     "ml": {
       "enabled": false,
-      "reason": "s_ml disabled: no trained model in this build"
+      "reason": "no trained model in this build"
     },
     "family_scores": {
       "code": 0.55,

@@ -106,6 +106,9 @@ def assert_contract(report):
     assert stages["install"]["status"] == "skipped"
     if report["package"] is not None:
         assert set(report["package"]) == PACKAGE_KEYS
+    statuses = {"finding", "no_finding", "skipped", "error"}
+    assert all(p["status"] in statuses for p in report["plugins"])
+    assert all((p["error"] is None) == (p["status"] != "error") for p in report["plugins"])
 
     findings = report["findings"]
     assert [f["id"] for f in findings] == [f"f{n}" for n in range(1, len(findings) + 1)]
@@ -205,6 +208,14 @@ def test_registry_scan_is_verified(config):
     report = registry_report(config, "bs-fixture-benign", fetcher)
     assert_contract(report)
     assert report["target"] == {"kind": "registry", "spec": "bs-fixture-benign", "path": None}
+    assert report["plugins"][0] | {"duration_ms": 0} == {
+        "id": "install-hooks",
+        "version": "0.1.0",
+        "mandatory": True,
+        "status": "no_finding",
+        "duration_ms": 0,
+        "error": None,
+    }
     package = report["package"]
     assert package["version"] == "1.0.0"
     assert package["registry"] == REGISTRY
