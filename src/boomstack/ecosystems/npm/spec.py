@@ -1,0 +1,122 @@
+"""Parse and validate npm package specs.
+
+Only registry specs are accepted: ``name``, ``name@<exact version>`` or ``name@<dist-tag>``, with an
+optional ``@scope/``. Version ranges are refused rather than resolved: re-implementing npm's range
+resolution would mean scanning a version npm might not pick, so the user must name an exact version
+or a tag that the registry resolves to one.
+
+The same validators guard the npm command line built by the installer. On Windows, npm is a
+``.cmd`` file and its arguments pass through the ``cmd.exe`` parser, so the character sets here are
+deliberately narrower than npm's own rules: nothing ``cmd.exe`` treats specially can get through.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+# npm's limit for package names, scope included.
+MAX_NAME_LENGTH = 214
+
+# Legacy packages may contain uppercase letters, so they are accepted; npm also forbids a leading
+# dot or underscore. "~" is the only extra character npm ever allowed and is literal for cmd.exe.
+_NAME_PART = r"[A-Za-z0-9~-][A-Za-z0-9._~-]*"
+_NAME_RE = re.compile(rf"^(?:@{_NAME_PART}/)?{_NAME_PART}$")
+
+# Strict Semantic Versioning 2.0.0 (the regex published at semver.org).
+_SEMVER_RE = re.compile(
+    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
+    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$"
+)
+
+_TAG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}$")
+# Tags that npm would read as a version range ("x", "x.1", "v1", "v1.2").
+_RANGE_LIKE_TAG_RE = re.compile(r"^(?:[xX](?:\..*)?|[vV]\d.*)$")
+_RANGE_CHARS = set("^~<>=*| ")
+
+_NON_REGISTRY_PREFIXES = ("file:", "git+", "git:", "github:", "http:", "https:", "npm:", "link:")
+
+
+class SpecError(ValueError):
+    """The spec cannot be scanned. ``kind`` says why, for the CLI message and exit code."""
+
+    def __init__(self, message: str, kind: Literal["invalid", "range", "unsupported"]):
+        super().__init__(message)
+        self.kind = kind
+
+
+@dataclass(frozen=True, slots=True)
+class PackageSpec:
+    name: str
+    selector: str  # exact version or dist-tag
+    kind: Literal["version", "tag"]
+
+    def __str__(self) -> str:
+        return f"{self.name}@{self.selector}"
+
+
+def is_valid_name(name: str) -> bool:
+    return len(name) <= MAX_NAME_LENGTH and bool(_NAME_RE.match(name))
+
+
+def is_exact_version(version: str) -> bool:
+    return bool(_SEMVER_RE.match(version))
+
+
+def validate_name(name: str) -> str:
+    if not is_valid_name(name):
+        raise SpecError(f"not a valid npm package name: {name!r}", "invalid")
+    return name
+
+
+def validate_version(version: str) -> str:
+    if not is_exact_version(version):
+        raise SpecError(f"not an exact version: {version!r}", "invalid")
+    return version
+
+
+def parse_spec(text: str) -> PackageSpec:
+    """Parse ``[@scope/]name[@version-or-tag]``; a missing selector means the ``latest`` tag."""
+    spec = text.strip()
+    if not spec:
+        raise SpecError("empty package spec", "invalid")
+    lowered = spec.lower()
+    if lowered.startswith(_NON_REGISTRY_PREFIXES) or lowered.endswith((".tgz", ".tar.gz")):
+        raise SpecError(
+            f"only registry packages can be installed: {spec!r} (scan a local tarball by its path)",
+            "unsupported",
+        )
+
+    # The name/selector separator is the first "@" after the scope's leading "@".
+    at = spec.find("@", 1)
+    name, selector = (spec, "") if at == -1 else (spec[:at], spec[at + 1 :])
+
+    if not spec.startswith("@") and "/" in name:
+        raise SpecError(
+            f"only registry packages can be installed: {spec!r} looks like a git shorthand",
+            "unsupported",
+        )
+    validate_name(name)
+
+    if at != -1 and not selector:
+        raise SpecError(f"missing version or tag after '@' in {spec!r}", "invalid")
+    if not selector:
+        return PackageSpec(name, "latest", "tag")
+    if is_exact_version(selector):
+        return PackageSpec(name, selector, "version")
+    if _TAG_RE.match(selector) and not _RANGE_LIKE_TAG_RE.match(selector):
+        return PackageSpec(name, selector, "tag")
+    if _RANGE_CHARS & set(selector) or selector[0].isdigit() or _RANGE_LIKE_TAG_RE.match(selector):
+        raise SpecError(
+            f"version ranges are not resolved: {selector!r}. Give an exact version "
+            f"(for example {name}@1.2.3) or a dist-tag such as {name}@latest",
+            "range",
+        )
+    raise SpecError(f"not a valid version or dist-tag: {selector!r}", "invalid")
+
+
+def encode_name(name: str) -> str:
+    """Encode a name for a registry URL path: ``@scope/name`` becomes ``@scope%2Fname``."""
+    return validate_name(name).replace("/", "%2F")

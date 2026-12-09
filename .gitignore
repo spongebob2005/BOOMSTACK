@@ -13,3 +13,6 @@ BOOM STACK Logo-png/
 # Node & Secrets
 node_modules/
 .env
+
+# Locally built demo fixtures and scratch projects
+demo/
