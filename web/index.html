@@ -83,24 +83,6 @@
   </div>
 
   <main id="main">
-    <section class="record-section" id="record" aria-labelledby="record-title">
-      <div class="section-head">
-        <h2 id="record-title">Inspection record</h2>
-        <p>
-          The full report for the package above. To read your own, run
-          <code>boomstack scan &lt;package&gt; --json-out report.json</code> and open the file here.
-          It is read in your browser and never uploaded.
-        </p>
-        <label class="file-button">
-          <input type="file" id="report-file" accept=".json,application/json">
-          <span>Open a report file</span>
-        </label>
-      </div>
-      <p class="load-error" id="load-error" role="alert" hidden></p>
-
-      <article class="sheet" id="sheet" aria-live="polite"></article>
-    </section>
-
   </main>
 
   <footer class="site-footer">
@@ -119,6 +101,7 @@
   <script src="js/common.js"></script>
   <script src="vendor/anime.umd.min.js"></script>
   <script src="reports.js"></script>
-  <script src="app.js"></script>
+  <script src="js/report-view.js"></script>
+  <script src="js/home.js"></script>
 </body>
 </html>
