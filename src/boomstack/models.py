@@ -26,7 +26,7 @@ Mode = Literal["developer", "ci"]
 FindingStatus = Literal["finding", "no_finding", "error", "timeout", "skipped"]
 EvidenceKind = Literal["file", "manifest_field", "metadata", "url"]
 ArchiveEntryKind = Literal["file", "dir", "symlink", "hardlink", "special"]
-StageStatus = Literal["ok", "failed", "skipped"]
+StageStatus = Literal["ok", "warn", "failed", "skipped", "disabled"]
 
 # Lowercase "family.name", e.g. "hooks.remote_exec"; both parts must be non-empty.
 _SIGNAL_ID_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$")
@@ -151,6 +151,13 @@ class ArchiveContents:
     files: tuple[ArchiveFile, ...]
     findings: tuple[PluginFinding, ...] = ()  # problems met while reading the archive
     complete: bool = True  # False if a cap stopped reading before the end
+
+    def get(self, path: str) -> ArchiveFile | None:
+        """Return the entry for ``path``; if it repeats, the last one, which extraction keeps."""
+        for entry in reversed(self.files):
+            if entry.path == path:
+                return entry
+        return None
 
 
 @dataclass(frozen=True, slots=True)

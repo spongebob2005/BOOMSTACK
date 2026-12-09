@@ -1,0 +1,155 @@
+import dataclasses
+import gzip
+
+import pytest
+
+from boomstack.acquisition.unpack import is_unsafe_path, normalise_name, read_archive
+from boomstack.models import Severity
+from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest
+
+MANIFEST = Member("package/package.json", manifest("demo"))
+
+
+def signals(contents):
+    return [f.signal_id for f in contents.findings]
+
+
+def test_benign_package_is_read_completely(config):
+    contents = read_archive(build("bs-fixture-benign"), config.limits)
+    assert contents.complete
+    assert contents.root == "package"
+    assert signals(contents) == []
+    index = contents.get("package/index.js")
+    assert "require('path')" in index.text
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "package/../../evil.js",
+        "../evil.js",
+        "/etc/passwd",
+        "C:/Windows/evil.js",
+        "c:evil.js",
+        "package\\..\\..\\evil.js",
+    ],
+)
+def test_path_traversal_is_critical_and_never_read(config, name):
+    contents = read_archive(make_tgz([MANIFEST, Member(name, b"secret")]), config.limits)
+    finding = next(f for f in contents.findings if f.signal_id == "archive.path_traversal")
+    assert finding.severity == Severity.CRITICAL
+    assert all(entry.text != "secret" for entry in contents.files)
+
+
+@pytest.mark.parametrize(
+    ("member", "signal", "severity"),
+    [
+        (
+            Member("package/link", kind="symlink", linkname="/etc/passwd"),
+            "archive.link",
+            Severity.MEDIUM,
+        ),
+        (
+            Member("package/hard", kind="hardlink", linkname="package/package.json"),
+            "archive.link",
+            Severity.MEDIUM,
+        ),
+        (Member("package/pipe", kind="fifo"), "archive.special_file", Severity.HIGH),
+        (Member("package/dev", kind="chardev"), "archive.special_file", Severity.HIGH),
+    ],
+)
+def test_links_and_special_files_are_findings(config, member, signal, severity):
+    contents = read_archive(make_tgz([MANIFEST, member]), config.limits)
+    finding = next(f for f in contents.findings if f.signal_id == signal)
+    assert finding.severity == severity
+
+
+def test_member_count_cap(config):
+    limits = dataclasses.replace(config.limits, max_members=3)
+    members = [MANIFEST] + [Member(f"package/f{i}.txt", b"x") for i in range(5)]
+    contents = read_archive(make_tgz(members), limits)
+    assert "archive.limit_exceeded" in signals(contents)
+    assert not contents.complete
+
+
+def test_declared_size_cap_stops_on_the_header(config):
+    contents = read_archive(build("bs-fixture-bomb"), config.limits)
+    assert "archive.limit_exceeded" in signals(contents)
+    assert not contents.complete
+
+
+def test_compression_ratio_cap(config):
+    limits = dataclasses.replace(config.limits, max_compression_ratio=2)
+    big = Member("package/zeros.txt", b"\0" * (11 * 1024 * 1024))
+    contents = read_archive(make_tgz([MANIFEST, big, Member("package/after.txt", b"x")]), limits)
+    assert "archive.limit_exceeded" in signals(contents)
+
+
+def test_analysis_budget_marks_the_scan_incomplete(config):
+    limits = dataclasses.replace(config.limits, max_js_files=1)
+    members = [MANIFEST, Member("package/a.js", b"1"), Member("package/b.js", b"2")]
+    contents = read_archive(make_tgz(members), limits)
+    assert "analysis.truncated" in signals(contents)
+    assert not contents.complete
+    assert contents.get("package/b.js").text is None
+
+
+def test_duplicate_entries_resolve_to_the_last_copy(config):
+    members = [MANIFEST, Member("package/index.js", b"good"), Member("package/index.js", b"evil")]
+    contents = read_archive(make_tgz(members), config.limits)
+    assert "archive.duplicate_entry" in signals(contents)
+    assert contents.get("package/index.js").text == "evil"
+
+
+def test_multiple_roots(config):
+    members = [MANIFEST, Member("other/index.js", b"x")]
+    assert "archive.multiple_roots" in signals(read_archive(make_tgz(members), config.limits))
+
+
+@pytest.mark.parametrize(
+    ("members", "signal"),
+    [
+        ([Member("package/index.js", b"x")], "manifest.missing"),
+        ([Member("package/package.json", b"{not json")], "manifest.invalid"),
+        ([Member("package/package.json", b"[1]")], "manifest.invalid"),
+    ],
+)
+def test_missing_or_invalid_manifest_is_incomplete(config, members, signal):
+    contents = read_archive(make_tgz(members), config.limits)
+    assert signal in signals(contents)
+    assert not contents.complete
+
+
+@pytest.mark.parametrize(
+    ("name", "data"),
+    [
+        ("package/addon.node", b"anything"),
+        ("package/run.js", b"\x7fELF\x02\x01"),
+        ("package/tool", b"MZ\x90\x00"),
+    ],
+)
+def test_binaries_are_detected(config, name, data):
+    contents = read_archive(make_tgz([MANIFEST, Member(name, data)]), config.limits)
+    assert contents.get(name).is_binary
+    assert "archive.binary_file" in signals(contents)
+
+
+def test_not_an_archive(config):
+    for data in (b"plain text", gzip.compress(b"not a tar" * 100), b""):
+        contents = read_archive(data, config.limits)
+        assert not contents.complete
+        assert "archive.invalid" in signals(contents)
+
+
+def test_invalid_utf8_is_decoded_with_replacement(config):
+    members = [MANIFEST, Member("package/index.js", b"var s = '\xff\xfe';")]
+    text = read_archive(make_tgz(members), config.limits).get("package/index.js").text
+    assert "\ufffd" in text
+
+
+def test_name_helpers():
+    assert normalise_name(".\\pkg\\a.js") == "pkg/a.js"
+    assert normalise_name("././package/x") == "package/x"
+    assert is_unsafe_path("")
+    assert is_unsafe_path("a/\x00b")
+    assert not is_unsafe_path("package/..data/x.js")
