@@ -14,14 +14,18 @@ project, plus ``npm --version``. Three things keep that command from doing anyth
   ``.npmrc``, and the variable also reaches the nested ``npm install`` that npm runs to prepare
   a git dependency, which does not see the command-line flag.
 * npm is looked up only in absolute PATH folders outside the project, never in the current
-  folder, so a project cannot supply its own ``npm.cmd``. On Windows, ``npm.cmd`` runs
-  ``node`` by name when no ``node.exe`` sits beside it, and ``cmd.exe`` would look for that in
-  the current folder first; ``NoDefaultCurrentDirectoryInExePath`` turns that search off.
+  folder, so a project cannot supply its own ``npm.cmd``, directly or through a link. On
+  Windows, ``npm.cmd`` runs ``node`` by name when no ``node.exe`` sits beside it, and
+  ``cmd.exe`` would look for that in the current folder first;
+  ``NoDefaultCurrentDirectoryInExePath`` turns that search off.
 
 npm downloads the package again rather than using the bytes BoomStack scanned, so after it exits
 the lockfile is checked: its entry for the package must have the scanned version and integrity.
-A difference is an integrity alarm. npm also installs the package's dependencies, which were not
-scanned (their scripts are disabled too); they are counted so the report can say so.
+A difference, or a lockfile that cannot be checked, fails the install. The settings that would
+make npm install somewhere else or skip writing the lockfile are pinned in npm's environment, so
+the check never reads a lockfile this run did not write. npm also installs the package's
+dependencies, which were not scanned (their scripts are disabled too); they are counted so the
+report can say so.
 """
 
 from __future__ import annotations
@@ -50,6 +54,8 @@ from .untrusted import parse_json
 
 MANIFEST = "package.json"
 LOCKFILE = "package-lock.json"
+# npm writes this one instead of package-lock.json when a project has it.
+SHRINKWRAP = "npm-shrinkwrap.json"
 
 # Far larger than any real lockfile, and still a bound on what is read into memory.
 _MAX_LOCKFILE_BYTES = 64 * 1024 * 1024
@@ -63,6 +69,20 @@ _SAFE_ARGUMENT_RE = re.compile(r"^[A-Za-z0-9@/._~:=+-]+$")
 # reads the rest as operators even then, so a path containing any of these is refused.
 _UNSAFE_PATH_CHARACTERS = frozenset('%!^"&|<>\r\n')
 _STRONGEST_FIRST = ("sha512", "sha384", "sha256", "sha1")
+
+# npm settings a project or user .npmrc could use to run scripts, install somewhere other than
+# this project (``location=global`` turns on ``global``), or leave the lockfile unwritten, so
+# that the check would read a lockfile from an earlier run. npm's environment outranks every
+# .npmrc; only the command line outranks the environment.
+_PINNED_SETTINGS = {
+    "ignore_scripts": "true",
+    "global": "false",
+    "location": "user",
+    "dry_run": "false",
+    "save": "true",
+    "package_lock": "true",
+    "package_lock_only": "false",
+}
 
 
 class InstallError(Exception):
@@ -99,13 +119,21 @@ def find_npm(project: Path, environ: Mapping[str, str]) -> Path:
             resolved = folder.resolve()
         except OSError:
             continue
-        if resolved == project or resolved.is_relative_to(project):
+        if _inside(resolved, project):
             continue
         for name in names:
             candidate = folder / name
             if not candidate.is_file():
                 continue
             if os.name != "nt" and not os.access(candidate, os.X_OK):
+                continue
+            try:
+                # The folder is outside the project, but npm in it can still be a link to a
+                # file inside the project.
+                target = candidate.resolve()
+            except OSError:
+                continue
+            if _inside(target, project):
                 continue
             if os.name == "nt" and _UNSAFE_PATH_CHARACTERS & set(str(candidate)):
                 raise InstallError(
@@ -114,6 +142,10 @@ def find_npm(project: Path, environ: Mapping[str, str]) -> Path:
                 )
             return candidate
     raise InstallError("npm was not found on PATH; install Node.js and npm first", "npm")
+
+
+def _inside(path: Path, project: Path) -> bool:
+    return path == project or path.is_relative_to(project)
 
 
 def install_argv(npm: str, name: str, version: str, registry: str) -> list[str]:
@@ -147,11 +179,12 @@ def install_argv(npm: str, name: str, version: str, registry: str) -> list[str]:
 
 def npm_environment(environ: Mapping[str, str]) -> dict[str, str]:
     env = dict(environ)
-    # Variable names are case-insensitive on Windows, so any spelling of this one is removed
+    pinned = {f"npm_config_{name}": value for name, value in _PINNED_SETTINGS.items()}
+    # npm reads these names case-insensitively, so every spelling of a pinned one is removed
     # before the value BoomStack needs is set.
-    for key in [k for k in env if k.lower() == "npm_config_ignore_scripts"]:
+    for key in [k for k in env if k.lower() in pinned]:
         del env[key]
-    env["npm_config_ignore_scripts"] = "true"
+    env.update(pinned)
     if os.name == "nt":
         env["NoDefaultCurrentDirectoryInExePath"] = "1"
     return env
@@ -215,24 +248,29 @@ def run_npm(
     return 0, "npm install finished"
 
 
+def lockfile_name(project: Path) -> str:
+    """The lockfile npm reads and writes in this project."""
+    return SHRINKWRAP if (project / SHRINKWRAP).is_file() else LOCKFILE
+
+
 def read_lockfile(project: Path) -> tuple[dict[str, Any] | None, str]:
     """The lockfile, or None and the reason it cannot be used."""
-    path = project / LOCKFILE
+    name = lockfile_name(project)
     try:
-        with path.open("rb") as stream:
+        with (project / name).open("rb") as stream:
             raw = stream.read(_MAX_LOCKFILE_BYTES + 1)
     except FileNotFoundError:
-        return None, f"there is no {LOCKFILE}"
+        return None, f"there is no {name}"
     except OSError as exc:
-        return None, f"{LOCKFILE} could not be read: {exc.strerror or type(exc).__name__}"
+        return None, f"{name} could not be read: {exc.strerror or type(exc).__name__}"
     if len(raw) > _MAX_LOCKFILE_BYTES:
-        return None, f"{LOCKFILE} is larger than {_MAX_LOCKFILE_BYTES // (1024 * 1024)} MB"
+        return None, f"{name} is larger than {_MAX_LOCKFILE_BYTES // (1024 * 1024)} MB"
     try:
         data = parse_json(raw)
     except ValueError:
-        return None, f"{LOCKFILE} is not valid JSON"
+        return None, f"{name} is not valid JSON"
     if not isinstance(data, dict) or not isinstance(data.get("packages"), dict):
-        return None, f"{LOCKFILE} has no packages map (lockfile version 2 or later is needed)"
+        return None, f"{name} has no packages map (lockfile version 2 or later is needed)"
     return data, ""
 
 
@@ -254,13 +292,19 @@ def same_integrity(locked: str | None, scanned: str | None) -> bool:
 
 
 def post_check(
-    lock: dict[str, Any] | None, reason: str, name: str, version: str, integrity: str | None
+    lock: dict[str, Any] | None,
+    reason: str,
+    name: str,
+    version: str,
+    integrity: str | None,
+    *,
+    lockfile: str = LOCKFILE,
 ) -> PostCheck:
     if lock is None:
         return PostCheck("skipped", detail=f"post-check skipped: {reason}")
     entry = lock["packages"].get(f"node_modules/{name}")
     if not isinstance(entry, dict):
-        return PostCheck("failed", detail=f"{LOCKFILE} has no entry for {name}")
+        return PostCheck("failed", detail=f"{lockfile} has no entry for {name}")
     locked_version = _lock_value(entry.get("version"))
     locked_integrity = _lock_value(entry.get("integrity"))
     if locked_version != version:
@@ -268,20 +312,21 @@ def post_check(
             "failed",
             locked_version,
             locked_integrity,
-            f"{LOCKFILE} has {name}@{locked_version}, not the scanned {version}",
+            f"{lockfile} has {name}@{locked_version}, not the scanned {version}",
         )
     if not same_integrity(locked_integrity, integrity):
         return PostCheck(
             "failed",
             locked_version,
             locked_integrity,
-            f"the integrity npm recorded for {name}@{version} is not the one BoomStack scanned",
+            f"the integrity {lockfile} records for {name}@{version} is not the one BoomStack "
+            "scanned",
         )
     return PostCheck(
         "passed",
         locked_version,
         locked_integrity,
-        f"{LOCKFILE} has {name}@{version} with the scanned integrity",
+        f"{lockfile} has {name}@{version} with the scanned integrity",
     )
 
 
@@ -330,11 +375,19 @@ def install(request: Request, npm: Path, environ: Mapping[str, str]) -> InstallE
             detail=detail,
         )
     after, reason = read_lockfile(request.project)
+    check = post_check(
+        after,
+        reason,
+        request.name,
+        request.version,
+        request.integrity,
+        lockfile=lockfile_name(request.project),
+    )
     return InstallExecution(
         attempted=True,
         argv=tuple(argv),
         exit_code=0,
-        post_check=post_check(after, reason, request.name, request.version, request.integrity),
+        post_check=check,
         unscanned_packages=unscanned_packages(before, after, request.name),
         npm_version=version,
         detail=detail,
@@ -352,6 +405,17 @@ class Outcome:
     stage_status: StageStatus
     stage_detail: str
     notes: tuple[str, ...]  # limitations that describe what was or was not installed
+
+
+def installable(package: Mapping[str, Any] | None) -> bool:
+    """True if the scan verified the package against a registry hash the lockfile check can use.
+
+    The second condition does not trust the report's flag alone: without a hash this module can
+    parse, the lockfile check could never pass, so npm is not run at all.
+    """
+    if package is None or not package.get("integrity_verified"):
+        return False
+    return bool(parse_sri(package.get("integrity") or ""))
 
 
 def gate(
@@ -375,15 +439,8 @@ def gate(
     # including a value this version does not know, is treated as a Block.
     if action not in ("allow", "warn"):
         return _not_installed(EXIT_BLOCKED, confirmed, "the policy blocked the package")
-    if action == "warn" and not execute:
-        return _not_installed(
-            EXIT_WARN_NOT_CONFIRMED,
-            confirmed,
-            "this was a dry run, and an install would need the Warn confirmed",
-        )
-    if action == "warn" and not confirmed:
-        return _not_installed(EXIT_WARN_NOT_CONFIRMED, confirmed, "the Warn was not confirmed")
-    if package is None or not package.get("integrity_verified"):
+    # Checked before the Warn, so nobody confirms a package that could not be installed anyway.
+    if not installable(package):
         return _not_installed(
             EXIT_INSTALL_FAILED,
             confirmed,
@@ -401,11 +458,23 @@ def gate(
     )
     if not execute:
         argv = install_argv("npm", request.name, request.version, request.registry)
+        dry_run = InstallExecution(attempted=False, argv=tuple(argv), detail="dry run")
+        if action == "warn":
+            reason = "this was a dry run, and an install would need the Warn confirmed"
+            return Outcome(
+                "block",
+                confirmed,
+                EXIT_WARN_NOT_CONFIRMED,
+                dry_run,
+                "skipped",
+                f"not installed: {reason}",
+                (f"Nothing was installed: {reason}.",),
+            )
         return Outcome(
             "allow",
             confirmed,
             EXIT_ALLOWED,
-            InstallExecution(attempted=False, argv=tuple(argv), detail="dry run"),
+            dry_run,
             "skipped",
             "dry run: re-run with --execute to install with scripts disabled",
             (
@@ -413,6 +482,8 @@ def gate(
                 "with scripts disabled.",
             ),
         )
+    if action == "warn" and not confirmed:
+        return _not_installed(EXIT_WARN_NOT_CONFIRMED, confirmed, "the Warn was not confirmed")
     if npm is None:
         raise InstallError("npm was not found on PATH; install Node.js and npm first", "npm")
 
@@ -428,17 +499,20 @@ def gate(
             (f"The install did not complete: {execution.detail}.",),
         )
     check = execution.post_check
-    if check.status == "failed":
+    if check.status != "passed":
+        # A lockfile that cannot be read proves nothing about what npm installed, so it fails
+        # the install as a mismatch does.
+        summary = "Integrity alarm" if check.status == "failed" else "Install not verified"
         return Outcome(
             "allow",
             confirmed,
             EXIT_INSTALL_FAILED,
             execution,
             "failed",
-            f"integrity alarm: {check.detail}",
+            f"{summary.lower()}: {check.detail}",
             (
-                f"Integrity alarm: {check.detail}. The package is in node_modules, but its "
-                f"scripts did not run; remove it with `npm uninstall {request.name}`.",
+                f"{summary}: {check.detail}. The package is in node_modules, but its scripts "
+                f"did not run; remove it with `npm uninstall {request.name}`.",
             ),
         )
     notes = [f"Installed {request.name}@{request.version} with install scripts disabled."]
@@ -449,14 +523,12 @@ def gate(
             f"{count} other {noun} installed or changed without being scanned; their install "
             "scripts did not run either."
         )
-    if check.status == "skipped":
-        notes.append(f"The installed version was not checked: {check.detail}.")
     return Outcome(
         "allow",
         confirmed,
         EXIT_ALLOWED,
         execution,
-        "ok" if check.status == "passed" else "warn",
+        "ok",
         f"installed with scripts disabled; {check.detail}",
         tuple(notes),
     )

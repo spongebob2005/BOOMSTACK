@@ -73,7 +73,6 @@ _NOT_RUN = "not run: an earlier stage stopped the scan"
 ML_REASON = "no trained model in this build"
 _STATUS_ORDER: tuple[StageStatus, ...] = ("disabled", "skipped", "ok", "warn", "failed")
 _SHA1_HEX_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
-_IDENTITY_DOUBTS = frozenset({"integrity.mismatch", "integrity.missing"})
 _HOOKS_FAMILY = "hooks"
 SCAN_ONLY_NOTE = "Nothing was installed: scan only downloads and reads the package."
 
@@ -213,10 +212,6 @@ def _package(run: ScanRun) -> dict[str, Any] | None:
         }
 
     identity = artifact.identity
-    doubts = {f.signal_id for f in acquisition.findings} & _IDENTITY_DOUBTS
-    verified = (
-        artifact.source == "registry" and artifact.integrity_source == "registry" and not doubts
-    )
     return {
         "ecosystem": identity.ecosystem,
         "name": identity.name,
@@ -227,7 +222,8 @@ def _package(run: ScanRun) -> dict[str, Any] | None:
         # "none" (the registry gave no hash) is a third value beside the two the contract
         # lists; consumers render unknown enum values generically (contract 6.9).
         "integrity_source": artifact.integrity_source,
-        "integrity_verified": verified,
+        # The result of the hash comparison itself, not inferred from which findings were raised.
+        "integrity_verified": artifact.integrity_verified,
         "sha256": artifact.sha256,
         "size_bytes": artifact.size_bytes,
         "file_count": file_count,
@@ -743,6 +739,10 @@ def render_text(report: dict[str, Any], *, color: bool = False) -> str:
         if install["attempted"]:
             lines.append(f"Install:   ran {s(command_line)}")
             lines.append(f"           {s(stage['detail'])}")
+        elif report["decision"]["action"] == "warn":
+            lines.append(
+                f"Install:   dry run; --execute and a confirmed Warn would run {s(command_line)}"
+            )
         else:
             lines.append(f"Install:   dry run; --execute would run {s(command_line)}")
 

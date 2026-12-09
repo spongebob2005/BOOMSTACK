@@ -81,8 +81,7 @@ def evaluate(
     # is its own claim.
     verified = bool(
         acquisition.artifact
-        and acquisition.artifact.source == "registry"
-        and acquisition.artifact.integrity_source == "registry"
+        and acquisition.artifact.integrity_verified
         and not any(f.signal_id in _IDENTITY_DOUBTS for f in acquisition.findings)
     )
     exceptions = apply_exceptions(

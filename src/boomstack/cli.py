@@ -202,6 +202,9 @@ def _confirm_warn(report, mode: str, execute: bool, yes_warn: bool) -> bool | No
     """The answer to a Warn: None when nobody needs to answer, else whether to install."""
     if report["decision"]["action"] != "warn" or not execute:
         return None
+    if not installer.installable(report["package"]):
+        # The gate refuses this package whatever the answer, so nobody is asked.
+        return None
     if mode == "ci":
         # The policy decides a Warn in CI; one left as a Warn there is never confirmed.
         return False

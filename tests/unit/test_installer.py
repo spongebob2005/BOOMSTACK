@@ -14,6 +14,7 @@ import pytest
 from click.testing import CliRunner
 
 from boomstack import cli, installer, scan
+from boomstack.acquisition import acquire
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.installer import InstallError
 from tests.conftest import REGISTRY, serve
@@ -44,12 +45,21 @@ def project(tmp_path, monkeypatch):
 class FakeNpm:
     """Stands in for subprocess.run inside the installer."""
 
-    def __init__(self, *, exit_code=0, lock_entry=None, extra_packages=None, timeout=False):
+    def __init__(
+        self,
+        *,
+        exit_code=0,
+        lock_entry=None,
+        extra_packages=None,
+        timeout=False,
+        lockfile="package-lock.json",
+    ):
         self.calls = []
         self.exit_code = exit_code
         self.lock_entry = lock_entry  # (name, version, integrity) written on install
         self.extra_packages = extra_packages or {}
         self.timeout = timeout
+        self.lockfile = lockfile
 
     def __call__(self, argv, **kwargs):
         self.calls.append((list(argv), kwargs))
@@ -65,7 +75,7 @@ class FakeNpm:
                 **self.extra_packages,
             }
             lock = {"lockfileVersion": 3, "packages": packages}
-            (Path(kwargs["cwd"]) / "package-lock.json").write_text(json.dumps(lock))
+            (Path(kwargs["cwd"]) / self.lockfile).write_text(json.dumps(lock))
         return subprocess.CompletedProcess(argv, self.exit_code)
 
     @property
@@ -164,6 +174,32 @@ def test_scripts_are_disabled_in_the_environment_whatever_the_spelling():
     assert env["PATH"] == "x"
 
 
+def test_settings_that_would_move_the_install_or_skip_the_lockfile_are_pinned():
+    # Each of these, in a project .npmrc, would make npm install globally, do nothing, or leave
+    # the lockfile unwritten, so the check would read one from an earlier run.
+    env = installer.npm_environment(
+        {
+            "NPM_CONFIG_GLOBAL": "true",
+            "npm_config_location": "global",
+            "Npm_Config_Dry_Run": "true",
+            "npm_config_save": "false",
+            "NPM_CONFIG_PACKAGE_LOCK": "false",
+            "npm_config_package_lock_only": "true",
+            "npm_config_fund": "false",
+        }
+    )
+    assert {k: v for k, v in env.items() if k.lower().startswith("npm_config_")} == {
+        "npm_config_ignore_scripts": "true",
+        "npm_config_global": "false",
+        "npm_config_location": "user",
+        "npm_config_dry_run": "false",
+        "npm_config_save": "true",
+        "npm_config_package_lock": "true",
+        "npm_config_package_lock_only": "false",
+        "npm_config_fund": "false",
+    }
+
+
 @pytest.mark.skipif(os.name != "nt", reason="cmd.exe only")
 def test_cmd_exe_does_not_search_the_project_for_node():
     assert installer.npm_environment({})["NoDefaultCurrentDirectoryInExePath"] == "1"
@@ -197,6 +233,33 @@ def test_npm_is_never_taken_from_the_project_or_a_relative_path_entry(project, t
     ]
     path = os.pathsep.join(entries)
     assert installer.find_npm(project, {"PATH": path}) == real
+
+
+def test_an_npm_outside_the_project_that_links_into_it_is_skipped(project, tmp_path, monkeypatch):
+    inside = fake_npm_file(project / "tools")
+    link = fake_npm_file(tmp_path / "linked")
+    real = fake_npm_file(tmp_path / "nodejs")
+    resolve = Path.resolve
+
+    # Stands in for a symbolic link: Windows lets only some accounts create real ones.
+    def resolve_link(self, strict=False):
+        return inside if self == link else resolve(self, strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve_link)
+    path = os.pathsep.join([str(link.parent), str(real.parent)])
+    assert installer.find_npm(project, {"PATH": path}) == real
+
+
+def test_a_real_symbolic_link_into_the_project_is_not_used(project, tmp_path):
+    inside = fake_npm_file(project / "tools")
+    folder = tmp_path / "linked"
+    folder.mkdir()
+    try:
+        (folder / inside.name).symlink_to(inside)
+    except OSError:
+        pytest.skip("this account cannot create symbolic links")
+    with pytest.raises(InstallError):
+        installer.find_npm(project, {"PATH": str(folder)})
 
 
 def test_npm_missing_is_reported(project):
@@ -396,12 +459,18 @@ def test_block_installs_nothing(runner, project, monkeypatch):
     assert report["decision"]["effective_action"] == "block"
 
 
-def test_a_warn_in_a_dry_run_says_an_install_would_ask(runner, project, monkeypatch):
+def test_a_warn_in_a_dry_run_shows_the_command_and_says_it_would_ask(runner, project, monkeypatch):
     served(monkeypatch, "expresz")
     result = install(runner, "expresz@1.0.0")
     assert result.exit_code == 3
-    [stage] = [s for s in json.loads(result.stdout)["stages"] if s["id"] == "install"]
+    report = json.loads(result.stdout)
+    [stage] = [s for s in report["stages"] if s["id"] == "install"]
     assert "dry run" in stage["detail"]
+    assert report["decision"]["effective_action"] == "block"
+    assert report["install"]["attempted"] is False
+    assert report["install"]["argv"][:3] == ["npm", "install", "expresz@1.0.0"]
+    text = runner.invoke(cli.main, ["install", "npm", "expresz@1.0.0"]).stdout
+    assert "--execute and a confirmed Warn would run npm install expresz@1.0.0" in text
 
 
 def test_a_warn_is_not_confirmed_without_a_terminal(runner, project, monkeypatch):
@@ -475,16 +544,32 @@ def test_a_lockfile_that_disagrees_with_the_scan_is_an_integrity_alarm(
     assert any("Integrity alarm" in note for note in report["limitations"])
 
 
-def test_no_lockfile_is_stated_not_hidden(runner, project, monkeypatch):
+def test_npm_shrinkwrap_json_is_the_lockfile_checked_when_present(runner, project, monkeypatch):
+    sri = served(monkeypatch, "bs-fixture-benign")
+    # npm ignores package-lock.json when npm-shrinkwrap.json exists, so this matching entry
+    # says nothing about the install.
+    lock(project, {"node_modules/bs-fixture-benign": {"version": "1.0.0", "integrity": sri}})
+    (project / "npm-shrinkwrap.json").write_text('{"lockfileVersion": 3, "packages": {"": {}}}')
+    other = compute_sri(b"different bytes from the registry")
+    entry = ("bs-fixture-benign", "1.0.0", other)
+    use_npm(monkeypatch, FakeNpm(lock_entry=entry, lockfile="npm-shrinkwrap.json"))
+    result = install(runner, "bs-fixture-benign@1.0.0", "--execute")
+    assert result.exit_code == 5
+    detail = json.loads(result.stdout)["install"]["post_check"]["detail"]
+    assert "npm-shrinkwrap.json" in detail
+
+
+def test_an_install_the_lockfile_cannot_confirm_is_exit_5(runner, project, monkeypatch):
     served(monkeypatch, "bs-fixture-benign")
-    use_npm(monkeypatch, FakeNpm())
+    use_npm(monkeypatch, FakeNpm())  # npm succeeds but leaves no lockfile
     result = install(runner, "bs-fixture-benign@1.0.0", "--execute")
     report = json.loads(result.stdout)
-    assert result.exit_code == 0
+    assert result.exit_code == 5
     assert report["install"]["post_check"]["status"] == "skipped"
     [stage] = [s for s in report["stages"] if s["id"] == "install"]
-    assert stage["status"] == "warn"
-    assert any("was not checked" in note for note in report["limitations"])
+    assert stage["status"] == "failed"
+    assert any(note.startswith("Install not verified") for note in report["limitations"])
+    assert not any(note.startswith("Installed ") for note in report["limitations"])
 
 
 def test_a_local_tarball_cannot_be_installed(runner, project, tmp_path, monkeypatch):
@@ -521,14 +606,24 @@ def test_no_npm_fails_before_the_scan(runner, project, monkeypatch):
     assert "npm was not found" in result.stderr
 
 
-def test_an_unverified_package_is_not_installed(runner, project, monkeypatch):
+def served_with_integrity(monkeypatch, integrity):
+    """Serve bs-fixture-benign with ``dist.integrity`` replaced, or removed when None."""
     data = build("bs-fixture-benign")
     fetcher = serve("bs-fixture-benign", {"1.0.0": data})
     url = f"{REGISTRY}/bs-fixture-benign"
     doc = json.loads(fetcher.responses[url])
-    del doc["versions"]["1.0.0"]["dist"]["integrity"]
+    dist = doc["versions"]["1.0.0"]["dist"]
+    dist.pop("shasum", None)
+    if integrity is None:
+        del dist["integrity"]
+    else:
+        dist["integrity"] = integrity
     fetcher.responses[url] = json.dumps(doc).encode()
     monkeypatch.setattr(scan, "RequestsFetcher", lambda *args, **kwargs: fetcher)
+
+
+def test_an_unverified_package_is_not_installed(runner, project, monkeypatch):
+    served_with_integrity(monkeypatch, None)
     fake = FakeNpm()
     use_npm(monkeypatch, fake)
     # A missing hash makes the default policy Warn; even a confirmed Warn is not installed.
@@ -537,6 +632,54 @@ def test_an_unverified_package_is_not_installed(runner, project, monkeypatch):
     assert fake.installs == []
     [stage] = [s for s in json.loads(result.stdout)["stages"] if s["id"] == "install"]
     assert "integrity was not verified" in stage["detail"]
+
+
+def test_integrity_verified_follows_the_hash_check_not_the_findings(runner, monkeypatch):
+    served_with_integrity(monkeypatch, "sha512-not*base64")
+    # Even with no finding raised for the unusable hash, the bytes were not verified.
+    monkeypatch.setattr(acquire, "integrity_finding", lambda result: None)
+    result = runner.invoke(cli.main, ["scan", "bs-fixture-benign@1.0.0", "--json"])
+    assert json.loads(result.stdout)["package"]["integrity_verified"] is False
+
+
+@pytest.mark.parametrize("integrity", [None, "", "sha512-not*base64", "md5-AAAA", "sha512-AAAA"])
+def test_a_hash_the_lockfile_check_cannot_use_never_reaches_npm(project, monkeypatch, integrity):
+    fake = FakeNpm()
+    use_npm(monkeypatch, fake)
+    package = {
+        "name": "x",
+        "version": "1.0.0",
+        "integrity": integrity,
+        "integrity_verified": True,
+    }
+    outcome = installer.gate(
+        "allow",
+        None,
+        package,
+        execute=True,
+        registry=REGISTRY,
+        project=project,
+        timeout_s=60,
+        npm=NPM,
+        environ={},
+    )
+    assert (outcome.exit_code, outcome.execution) == (5, None)
+    assert fake.calls == []
+
+
+def test_nobody_is_asked_to_confirm_a_package_that_cannot_be_installed(
+    runner, project, monkeypatch
+):
+    served_with_integrity(monkeypatch, None)
+    fake = FakeNpm()
+    use_npm(monkeypatch, fake)
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    result = runner.invoke(
+        cli.main, ["install", "npm", "bs-fixture-benign@1.0.0", "--execute", "--json"], input="y\n"
+    )
+    assert "Install anyway" not in result.stderr
+    assert result.exit_code == 5
+    assert fake.installs == []
 
 
 def test_the_install_is_in_the_audit_event(runner, project, monkeypatch, audit_log):
@@ -548,6 +691,28 @@ def test_the_install_is_in_the_audit_event(runner, project, monkeypatch, audit_l
     assert event["command"] == "install"
     assert event["install"]["post_check"]["status"] == "passed"
     assert event["exit_code"] == 0
+
+
+def test_the_audit_event_keeps_no_install_diagnostics(runner, project, monkeypatch, audit_log):
+    served(monkeypatch, "bs-fixture-benign")
+
+    def cannot_start(argv, **kwargs):
+        if argv[1:] == ["--version"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="11.19.0\n")
+        raise OSError(2, "private-diagnostic-text")
+
+    monkeypatch.setattr(installer.subprocess, "run", cannot_start)
+    monkeypatch.setattr(installer, "find_npm", lambda project, environ: NPM)
+    result = install(runner, "bs-fixture-benign@1.0.0", "--execute")
+    assert result.exit_code == 5
+    # The report explains the failure; the log keeps only what happened.
+    assert "private-diagnostic-text" in json.loads(result.stdout)["install"]["detail"]
+    line = audit_log.read_text(encoding="ascii")
+    assert "private-diagnostic-text" not in line
+    event = json.loads(line)
+    assert "detail" not in event["install"]
+    assert "detail" not in event["install"]["post_check"]
+    assert (event["install"]["exit_code"], event["exit_code"]) == (None, 5)
 
 
 def test_an_install_without_an_audit_trail_does_not_report_success(
@@ -614,6 +779,27 @@ def test_pip_shows_sanitised_metadata_and_installs_nothing(runner, monkeypatch):
     assert "Nothing was installed" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (b"<html>502 Bad Gateway</html>", "not valid JSON"),
+        (b"{}", "no project information"),
+        (b'{"info": 1}', "no project information"),
+        (b"[]", "no project information"),
+    ],
+)
+def test_pip_reports_an_unusable_answer_as_a_failure(runner, monkeypatch, body, reason):
+    from tests.conftest import FakeFetcher
+
+    fetcher = FakeFetcher({"https://pypi.org/pypi/requests/json": body})
+    monkeypatch.setattr(cli, "RequestsFetcher", lambda *args, **kwargs: fetcher)
+    result = runner.invoke(cli.main, ["install", "pip", "requests"])
+    assert result.exit_code == 1
+    assert "could not fetch the PyPI metadata" in result.stderr
+    assert reason in result.stderr
+    assert "latest version" not in result.stdout
+
+
 def test_the_final_character_check_stands_on_its_own(monkeypatch):
     # Even if the name validator let something through, no argument reaches npm unless every
     # character is one cmd.exe treats literally.
@@ -624,7 +810,8 @@ def test_the_final_character_check_stands_on_its_own(monkeypatch):
 
 
 def test_a_warn_left_by_a_ci_policy_is_never_confirmed():
-    report = {"decision": {"action": "warn"}}
+    package = {"integrity": compute_sri(b"x"), "integrity_verified": True}
+    report = {"decision": {"action": "warn"}, "package": package}
     assert cli._confirm_warn(report, "ci", execute=True, yes_warn=True) is False
     assert cli._confirm_warn(report, "developer", execute=False, yes_warn=True) is None
 
