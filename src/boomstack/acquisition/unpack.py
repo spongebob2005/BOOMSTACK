@@ -272,13 +272,21 @@ def _read_file(
         return ArchiveFile(name, member.size, "file")
 
     is_js = suffix in JS_EXTENSIONS
-    wanted = suffix in TEXT_EXTENSIONS and (is_js or member.size <= max_file)
+    # Files without an extension are read too when small: package bins ("bin/setup") and
+    # require('./payload') run them, so they are code as much as any .js file.
+    wanted = (suffix in TEXT_EXTENSIONS or suffix == "") and (is_js or member.size <= max_file)
     # The root manifest decides what runs at install time, so it is always read (up to the
     # per-file cap), however much of the analysis budget large packages have used up.
     is_root_manifest = name.count("/") == 1 and name.endswith("/package.json")
     if is_root_manifest and member.size <= max_file:
         raw = stream.read(member.size)
-        return ArchiveFile(name, member.size, "file", text=raw.decode("utf-8", "replace"))
+        return ArchiveFile(
+            name,
+            member.size,
+            "file",
+            is_binary=_looks_binary(raw[:4], suffix),
+            text=raw.decode("utf-8", "replace"),
+        )
     if wanted and not budget.exhausted:
         js_count = budget.js_files + (1 if is_js else 0)
         if (
@@ -290,15 +298,18 @@ def _read_file(
             raw = stream.read(member.size)
             budget.js_files = js_count
             budget.text_bytes += len(raw)
-            # Oversized JS keeps its text: the analysers fall back to a regex pass for it. A text
-            # file with executable magic bytes keeps its text too, because node or a shell would
-            # still run it as text; dropping it would let a payload hide behind two bytes.
+            # Oversized JS keeps its text: the analysers fall back to a regex pass for it. A file
+            # with a text extension and executable magic bytes keeps its text too, because node or
+            # a shell would still run it as text; dropping it would let a payload hide behind two
+            # bytes. An extensionless executable is a real binary and has no text.
+            is_binary = _looks_binary(raw[:4], suffix)
+            keep_text = not is_binary or suffix in TEXT_EXTENSIONS
             return ArchiveFile(
                 name,
                 member.size,
                 "file",
-                is_binary=_looks_binary(raw[:4], suffix),
-                text=raw.decode("utf-8", "replace"),
+                is_binary=is_binary,
+                text=raw.decode("utf-8", "replace") if keep_text else None,
             )
 
     head = stream.read(4)
