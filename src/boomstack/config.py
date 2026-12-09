@@ -58,6 +58,7 @@ class Limits:
     max_file_mb: int
     max_js_files: int
     max_js_total_mb: int
+    npm_install_timeout_s: int
 
 
 @dataclass(frozen=True, slots=True)

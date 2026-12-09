@@ -69,8 +69,8 @@ def _target(target: dict[str, Any]) -> dict[str, Any]:
     return {key: _text(target.get(key)) for key in ("kind", "spec", "path")}
 
 
-def scan_event(report: dict[str, Any], event_id: str) -> dict[str, Any]:
-    """The audit event for a finished scan report."""
+def report_event(report: dict[str, Any], event_id: str) -> dict[str, Any]:
+    """The audit event for a finished report (scan or install)."""
     risk = report["risk"]
     decision = report["decision"]
     features = report["features"]
@@ -159,15 +159,15 @@ def append(event: dict[str, Any], path: Path) -> None:
         stream.write(line.encode("ascii"))
 
 
-def record_scan(report: dict[str, Any], path: Path) -> str | None:
-    """Write the scan's audit event and mark the report's audit stage with the result.
+def record(report: dict[str, Any], path: Path) -> str | None:
+    """Write the run's audit event and mark the report's audit stage with the result.
 
-    Returns a description of the problem when the event could not be written, else None. A
-    failed write does not change the decision or the exit code of a scan: nothing was installed.
+    Returns a description of the problem when the event could not be written, else None. The
+    caller decides what a failed write means for the exit code.
     """
     event_id = new_event_id()
     try:
-        append(scan_event(report, event_id), path)
+        append(report_event(report, event_id), path)
     except (OSError, RuntimeError) as exc:  # RuntimeError: no home directory to write to
         problem = f"could not write the audit event to {path}: {_reason(exc)}"
         _set_audit_stage(report, "failed", "the audit event could not be written")

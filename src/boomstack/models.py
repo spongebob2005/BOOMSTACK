@@ -269,6 +269,7 @@ class InstallExecution:
     post_check: PostCheck = PostCheck(status="skipped")
     unscanned_packages: int = 0  # lockfile entries added besides the scanned package
     npm_version: str | None = None
+    detail: str = ""  # what happened, in one plain sentence
 
 
 @dataclass(frozen=True, slots=True)

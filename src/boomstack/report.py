@@ -23,7 +23,7 @@ from typing import Any
 
 from . import __version__
 from .config import Config
-from .models import Action, PluginFinding, StageResult, StageStatus
+from .models import Action, InstallExecution, PluginFinding, StageResult, StageStatus
 from .plugins.base import PluginOutcome
 from .policy.engine import Policy
 from .risk.engine import contribution, risk_group
@@ -71,6 +71,7 @@ _STATUS_ORDER: tuple[StageStatus, ...] = ("disabled", "skipped", "ok", "warn", "
 _SHA1_HEX_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
 _IDENTITY_DOUBTS = frozenset({"integrity.mismatch", "integrity.missing"})
 _HOOKS_FAMILY = "hooks"
+SCAN_ONLY_NOTE = "Nothing was installed: scan only downloads and reads the package."
 
 
 def scan_outcome(action: Action) -> tuple[Action, bool | None, int]:
@@ -108,6 +109,48 @@ def build_report(run: ScanRun, config: Config, policy: Policy) -> dict[str, Any]
         "limitations": _limitations(run),
         "exit_code": exit_code,
         "duration_ms": run.duration_ms,
+    }
+
+
+def as_install_report(report: dict[str, Any], outcome: Any) -> None:
+    """Turn a scan report into the report of ``install npm``, using the install gate's outcome.
+
+    ``outcome`` is an ``installer.Outcome``; it is not imported here because the installer
+    depends on this module for the exit codes.
+    """
+    report["command"] = "install"
+    decision = report["decision"]
+    decision["confirmed_by_user"] = outcome.confirmed_by_user
+    decision["effective_action"] = outcome.effective_action
+    report["install"] = _install(outcome.execution)
+    for stage in report["stages"]:
+        if stage["id"] == "install":
+            stage["status"] = outcome.stage_status
+            stage["detail"] = outcome.stage_detail
+    notes = report["limitations"]
+    at = notes.index(SCAN_ONLY_NOTE)
+    notes[at : at + 1] = list(outcome.notes)
+    report["exit_code"] = outcome.exit_code
+
+
+def _install(execution: InstallExecution | None) -> dict[str, Any] | None:
+    if execution is None:
+        return None
+    check = execution.post_check
+    return {
+        "attempted": execution.attempted,
+        "argv": list(execution.argv),
+        "npm_version": execution.npm_version,
+        "exit_code": execution.exit_code,
+        "scripts": execution.scripts,
+        "post_check": {
+            "status": check.status,
+            "lock_version": check.lock_version,
+            "lock_integrity": check.lock_integrity,
+            "detail": check.detail,
+        },
+        "unscanned_packages": execution.unscanned_packages,
+        "detail": execution.detail,
     }
 
 
@@ -482,7 +525,7 @@ def _limitations(run: ScanRun) -> list[str]:
         "No machine-learning model is used in this version: the score comes from rules and "
         "plugins only.",
         "Only this package was checked; its dependencies were not scanned.",
-        "Nothing was installed: scan only downloads and reads the package.",
+        SCAN_ONLY_NOTE,
     ]
     if run.target.kind == "local":
         notes.append(
@@ -541,14 +584,16 @@ def render_text(report: dict[str, Any]) -> str:
     else:
         subject = target["spec"] or target["path"] or "unknown"
     where = "local file" if target["kind"] == "local" else "registry"
-    lines.append(f"BOOM STACK scan: {s(subject)} (npm, {where}, {report['mode']} mode)")
+    command = report["command"]
+    lines.append(f"BOOM STACK {command}: {s(subject)} (npm, {where}, {report['mode']} mode)")
 
     decision = report["decision"]
     verdict = decision["action"].upper()
-    if decision["action"] != decision["effective_action"]:
-        verdict += (
-            f" -> {decision['effective_action'].upper()} (not confirmed: scan does not install)"
-        )
+    if decision["confirmed_by_user"]:
+        verdict += " (confirmed by the user)"
+    elif decision["action"] != decision["effective_action"]:
+        why = "not confirmed: scan does not install" if command == "scan" else "not installed"
+        verdict += f" -> {decision['effective_action'].upper()} ({why})"
     lines.append(
         f"Verdict:   {verdict}   rule {s(decision['rule_id'])}, "
         f"policy {s(decision['policy_version'])} ({s(decision['policy_source'])})"
@@ -598,6 +643,17 @@ def render_text(report: dict[str, Any]) -> str:
         lines.append("")
         lines.append("Top reasons:")
         lines.extend(f"  - {s(reason)}" for reason in risk["reasons"][:5])
+
+    install = report["install"]
+    if install is not None:
+        stage = next(st for st in report["stages"] if st["id"] == "install")
+        lines.append("")
+        command_line = " ".join(["npm", *install["argv"][1:]])
+        if install["attempted"]:
+            lines.append(f"Install:   ran {s(command_line)}")
+            lines.append(f"           {s(stage['detail'])}")
+        else:
+            lines.append(f"Install:   dry run; --execute would run {s(command_line)}")
 
     lines.append("")
     lines.append("Limitations:")
