@@ -131,12 +131,22 @@ signal, location, explanation, excerpt in monospace as text); "Not checked" pane
 
 ## Implementation notes (version 0.2.0)
 
-Only `boomstack scan` writes reports so far; `install --json` and the `install` section (6.7) come
-with the install flow. How `scan` fills the contract where the text above leaves a choice:
+`boomstack scan` and `boomstack install npm` write reports. How they fill the contract where the
+text above leaves a choice:
 
 - **Warn in a scan.** A scan installs nothing, so there is nothing to confirm: a Warn exits 3, with
   `confirmed_by_user: null` and `effective_action: "block"`. In CI mode the policy has already turned
   a Warn into Allow or Block.
+- **Warn in an install.** `install npm --execute` asks `Install anyway? [y/N]` only in an
+  interactive developer session; `confirmed_by_user` is the answer (Enter and anything except `y` or
+  `yes` mean no). Without a terminal it is `false` unless `--yes-warn` was given. A confirmed Warn has
+  `effective_action: "allow"`; an unconfirmed one exits 3 with `effective_action: "block"`.
+- **The `install` section.** It is null when nothing was planned (a Block, an unconfirmed Warn, or a
+  package whose integrity was not verified). A dry run (`install npm` without `--execute`) has an
+  object with `attempted: false` and the `argv` that `--execute` would run, with `npm` as the program
+  name. Additive fields: `install.detail` (one sentence on what happened) and
+  `install.post_check.detail` (why the check passed, failed or was skipped). `argv[0]` is the full
+  path of the npm that ran.
 - **Usage errors produce no report.** An unknown package or version, a version range, an unreadable
   file or an invalid policy prints a message on stderr and exits 2. `package` is null when the
   registry could not be reached or answered with unusable data. When the version resolved but the
@@ -153,7 +163,10 @@ with the install flow. How `scan` fills the contract where the text above leaves
   engine, ML model, Risk scoring, Policy, Install gate and Audit log.
 - **Stages.** Reading the archive is part of `acquisition`. `rules` is timed together with `risk`, so
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
-  `audit` is `skipped` until audit logging exists.
+  `audit` is `ok` when the CLI wrote the audit event (its `detail` names the event id) and `failed`
+  when it could not; a report built outside the CLI leaves it `skipped`. `install` is `ok` when the
+  lockfile check passed, `warn` when it was skipped, `failed` when npm failed or the check failed,
+  and `skipped` when nothing was installed.
 - **Text safety.** The JSON is written with all non-ASCII characters escaped (`\u....`), so raw
   report text cannot carry terminal control sequences. The terminal view escapes control and
   bidirectional-override characters in everything that comes from a package.

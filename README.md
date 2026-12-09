@@ -25,24 +25,28 @@ https://github.com/user-attachments/assets/e453cebf-629d-4561-9b2d-ba827285586c
 
 ## What it does today
 
-BOOM STACK provides a command-line entry point for package inspection:
+BOOM STACK is a pre-install security gate for npm packages:
 
-1. Intercept a requested npm or PyPI package.
-2. Fetch its metadata from the relevant public registry.
-3. Print a summary and append the inspection event to a local JSON Lines log.
-4. Stop by default; optionally invoke the package manager with `--execute`.
+1. Resolve the requested package to an exact version and download its tarball.
+2. Verify the tarball against the registry's integrity hash and read it in memory,
+   without running any of its code.
+3. Extract features (install scripts, code behaviour, obfuscation, metadata) and
+   run the built-in plugins.
+4. Combine the findings into a risk score and apply the policy: Allow, Warn or Block.
+5. Append an audit event, and only for `install npm --execute` after an Allow (or a
+   confirmed Warn), install that exact version with install scripts disabled.
 
-**Important:** there is no risk engine yet. A successful metadata lookup is
-allowed by default, including when `--execute` is used. BOOM STACK does not
-currently detect malicious packages or prevent their installation.
+**Important:** the risk weights and thresholds are placeholders that have not been
+calibrated on labelled data, and only the requested package is scanned, not its
+dependencies. Treat a decision as a strong hint, not a guarantee.
 
 | Capability | Status |
 | --- | --- |
-| npm and PyPI package metadata lookup | Available |
-| Local inspection event log | Available |
-| Dry-run by default | Available |
-| Optional npm / pip install execution | Available |
-| Package risk scoring and allow/block decisions | Planned |
+| npm package scan with Allow / Warn / Block | Available |
+| Install gate for npm (scripts disabled, lockfile check) | Available |
+| Local audit log | Available |
+| PyPI | Metadata only; pip installs are not gated |
+| Dependency (transitive) scanning | Planned |
 | Shadow AI audit and scorer plugins | Placeholder commands |
 
 ## Tutorial
@@ -68,13 +72,25 @@ On Windows PowerShell, activate the environment with:
 .venv\Scripts\Activate.ps1
 ```
 
-### 2. Inspect a package
+### 2. Scan a package
 
-The default behavior is a dry run. BOOM STACK requests registry metadata and
-does not run `npm install` or `pip install`.
+`scan` downloads and analyses a package and never installs it:
 
 ```bash
-boomstack install npm express
+boomstack scan express
+boomstack scan express@5.2.1 --json
+```
+
+`install npm` without `--execute` scans the package and shows the exact npm
+command it would run, without running it:
+
+```bash
+boomstack install npm express@5.2.1
+```
+
+`install pip` only shows PyPI metadata; pip installs are not gated yet:
+
+```bash
 boomstack install pip requests
 ```
 
@@ -85,9 +101,9 @@ boomstack --help
 boomstack install --help
 ```
 
-### 3. Review the inspection log
+### 3. Review the audit log
 
-Inspection events are appended to `~/.boomstack/events.log` as JSON Lines:
+Audit events are appended to `~/.boomstack/events.log` as JSON Lines:
 
 ```bash
 tail -n 5 ~/.boomstack/events.log
@@ -96,7 +112,7 @@ tail -n 5 ~/.boomstack/events.log
 Each line is a separate JSON event. The log is local to the current user's
 home directory.
 
-Every `boomstack scan` appends one event (schema `boomstack.audit/v2`), including
+Every `scan` and `install npm` appends one event (schema `boomstack.audit/v2`), including
 runs that stop with an error. An event records the package identity and hashes,
 plugin statuses, which signals fired and where, the risk score, the policy
 decision and the exit code. It never records code excerpts, explanations, error
@@ -104,19 +120,23 @@ messages or environment variables. The report shows the event id, so a report
 and its log line can be matched. Lines written by older versions have no
 `schema` field.
 
-### 4. Run the package manager (optional)
+### 4. Install through the gate
 
-`--execute` invokes the real package manager after the metadata lookup:
+Run this inside a project folder (one with a `package.json`, for example after
+`npm init -y`):
 
 ```bash
-boomstack install npm express --execute
-boomstack install pip requests --execute
+boomstack install npm express@5.2.1 --execute
 ```
 
-Use this option only when you intend to install the package. Since risk scoring
-is not implemented, BOOM STACK currently allows successful lookups by default.
-The npm executable is required for npm installs; pip is invoked through the
-active Python interpreter.
+BOOM STACK scans the package first. It installs only after an Allow, or after a
+Warn that you confirm at the `Install anyway? [y/N]` prompt (`--yes-warn`
+confirms without asking; in CI the policy decides). It then runs exactly
+`npm install express@5.2.1 --ignore-scripts --save-exact --no-audit --no-fund
+--registry=<scanned registry>`, with `npm_config_ignore_scripts=true` set as
+well, and checks that `package-lock.json` records the version and integrity
+that were scanned. The package's dependencies are installed without being
+scanned (their install scripts do not run either); the report counts them.
 
 ## Commands
 
@@ -125,9 +145,9 @@ active Python interpreter.
 | `boomstack scan <name[@version]> \| <./file.tgz>` | Download and analyse a package without installing it; prints Allow, Warn or Block (exit 0, 3 or 4) |
 | `boomstack scan ... --json` / `--json-out FILE` | Emit the `boomstack.report/v1` JSON report ([contract](docs/report-v1.md), [sample](samples/report-v1.sample.json)) |
 | `boomstack scan ... --ci` | CI mode (also when `CI=true`): a Warn is decided by the policy, Block by default |
-| `boomstack install npm <package>` | Fetch and display npm metadata; dry-run by default |
-| `boomstack install pip <package>` | Fetch and display PyPI metadata; dry-run by default |
-| `boomstack install <ecosystem> <package> --execute` | Run the matching package manager after lookup |
+| `boomstack install npm <name[@version]>` | Scan, then show the npm command an install would run (dry run) |
+| `boomstack install npm ... --execute` | Scan, then install that exact version with scripts disabled if the policy allows it (exit 5 if npm fails or the lockfile does not match the scan) |
+| `boomstack install pip <name>` | Show PyPI metadata only; nothing is installed |
 | `boomstack ai audit <logfile>` | Placeholder for future Shadow AI log analysis |
 | `boomstack plugin list` | Placeholder for future scorer plugin support |
 | `boomstack plugin add <name>` | Placeholder for future scorer plugin support |
@@ -146,15 +166,24 @@ active Python interpreter.
 └── src/
     └── boomstack/
         ├── cli.py          # Click command definitions
-        ├── interceptor.py  # Metadata inspection, logging, optional install
-        └── registry.py     # npm and PyPI metadata clients
+        ├── scan.py         # One scan, from the typed target to a decision
+        ├── report.py       # report/v1 JSON and the terminal view
+        ├── audit.py        # Audit log events
+        ├── installer.py    # npm install gate (scripts disabled, lockfile check)
+        ├── acquisition/    # Registry resolution, download, integrity, archive reading
+        ├── features/       # Feature extraction from install scripts and code
+        ├── plugins/        # Built-in detection plugins
+        ├── risk/           # Rules and risk score
+        ├── policy/         # Policy engine and default policy
+        └── ecosystems/     # npm spec parsing and registry, PyPI metadata
 ```
 
 ## Roadmap
 
 - [x] Add the CLI commands for npm and PyPI package inspection.
-- [x] Fetch registry metadata and record inspection events.
-- [ ] Implement package risk scoring and installation decisions.
+- [x] Fetch registry metadata and record audit events.
+- [x] Score npm packages and gate their installation (Allow / Warn / Block).
+- [ ] Scan transitive dependencies before installing them.
 - [ ] Build Shadow AI log analysis.
 - [ ] Add a plugin interface for risk scorers.
 - [ ] Evaluate detection quality, false positives, and latency.
