@@ -21,7 +21,6 @@ from boomstack.config import load_config
 from boomstack.policy.engine import load_policy
 from boomstack.report import build_report, dump_report
 from boomstack.scan import run_scan
-
 from tests.conftest import REGISTRY, FakeFetcher, packument
 from tests.fixtures.build_fixtures import build
 

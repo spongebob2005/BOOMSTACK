@@ -3,9 +3,9 @@
 import json
 
 import pytest
-from boomstack import cli, scan
 from click.testing import CliRunner
 
+from boomstack import cli, scan
 from tests.conftest import serve
 from tests.fixtures.build_fixtures import build
 
