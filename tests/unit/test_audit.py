@@ -1,6 +1,8 @@
 """The audit log: one event per run, appended, with no package contents or secrets in it."""
 
 import json
+import os
+import stat
 
 import pytest
 from click.testing import CliRunner
@@ -172,3 +174,39 @@ def test_an_internal_error_is_logged(runner, audit_log, monkeypatch):
     [event] = events(audit_log)
     assert event["error"] == "KeyError"
     assert "secret detail" not in audit_log.read_text(encoding="ascii")
+
+
+def loose_log(tmp_path):
+    """A log folder and file that an older version, or a looser umask, left readable by others."""
+    folder = tmp_path / ".boomstack"
+    folder.mkdir()
+    log = folder / "events.log"
+    log.write_bytes(b"")
+    folder.chmod(0o755)
+    log.chmod(0o644)
+    return folder, log
+
+
+def test_an_existing_log_is_made_private_before_anything_is_written(tmp_path, monkeypatch):
+    _, log = loose_log(tmp_path)
+    calls = []
+    # Recorded rather than applied, so the test means the same on Windows, which has no modes.
+    monkeypatch.setattr(audit, "_POSIX_MODES", True)
+    monkeypatch.setattr(audit.os, "chmod", lambda path, mode: calls.append(("folder", mode)))
+
+    def fchmod(descriptor, mode):
+        assert log.read_bytes() == b""
+        calls.append(("log", mode))
+
+    monkeypatch.setattr(audit.os, "fchmod", fchmod, raising=False)
+    audit.append({"schema": audit.SCHEMA}, log)
+    assert calls == [("folder", 0o700), ("log", 0o600)]
+    assert log.read_bytes() == b'{"schema":"boomstack.audit/v2"}\n'
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX modes")
+def test_the_log_and_its_folder_end_up_private_on_disk(tmp_path):
+    folder, log = loose_log(tmp_path)
+    audit.append({"schema": audit.SCHEMA}, log)
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+    assert stat.S_IMODE(log.stat().st_mode) == 0o600

@@ -3,8 +3,9 @@
 Each event is built from the finished report, so the log and the report cannot disagree. It keeps
 what an auditor needs to reconstruct a decision (package identity and hashes, plugin statuses,
 which signals fired and where, risk, policy and exit code) and leaves out everything that could
-carry package contents or secrets: evidence excerpts, explanations, plugin error messages and
-limitation text are never written, and nothing reads environment variables.
+carry package contents or secrets: evidence excerpts, explanations, plugin error messages,
+limitation text and the install's diagnostic sentences are never written, and nothing reads
+environment variables.
 
 Package names, versions and file locations still come from the package, so they are length-capped,
 and the line is ASCII JSON: a newline or terminal escape in a package name is written as an
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +33,8 @@ LOG_DISPLAY = "~/.boomstack/events.log"
 # Long enough for any real npm name (214), version or archive path a reviewer needs to read; a
 # package cannot make one event arbitrarily large.
 _MAX_TEXT = 300
+# Windows ignores POSIX modes; there the log inherits the user profile's permissions.
+_POSIX_MODES = os.name != "nt"
 
 
 def default_log_path() -> Path:
@@ -67,6 +71,27 @@ def _package(package: dict[str, Any] | None) -> dict[str, Any] | None:
 
 def _target(target: dict[str, Any]) -> dict[str, Any]:
     return {key: _text(target.get(key)) for key in ("kind", "spec", "path")}
+
+
+def _install(install: dict[str, Any] | None) -> dict[str, Any] | None:
+    """What the install did and how it was checked, without the report's ``detail`` sentences,
+    which can quote operating-system errors and lockfile contents."""
+    if install is None:
+        return None
+    check = install["post_check"]
+    return {
+        "attempted": install["attempted"],
+        "argv": [_text(argument) for argument in install["argv"]],
+        "npm_version": _text(install["npm_version"]),
+        "exit_code": install["exit_code"],
+        "scripts": install["scripts"],
+        "post_check": {
+            "status": check["status"],
+            "lock_version": _text(check["lock_version"]),
+            "lock_integrity": _text(check["lock_integrity"]),
+        },
+        "unscanned_packages": install["unscanned_packages"],
+    }
 
 
 def report_event(report: dict[str, Any], event_id: str) -> dict[str, Any]:
@@ -120,7 +145,7 @@ def report_event(report: dict[str, Any], event_id: str) -> dict[str, Any]:
                 "confirmed_by_user",
             )
         },
-        "install": report["install"],
+        "install": _install(report["install"]),
         "exit_code": report["exit_code"],
         "duration_ms": report["duration_ms"],
     }
@@ -150,11 +175,18 @@ def append(event: dict[str, Any], path: Path) -> None:
     """Append one event as a single line. Raises ``OSError`` when it cannot be written."""
     line = json.dumps(event, ensure_ascii=True, separators=(",", ":")) + "\n"
     # The log names every package the user scanned and where they keep their projects, so on
-    # systems with POSIX permissions only the user can read it. Windows ignores these modes and
-    # the file inherits the user profile's permissions.
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # systems with POSIX permissions only the user can read it.
+    folder = path.parent
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # mkdir and open apply a mode only when they create something; a folder or log from an
+    # older version keeps its mode, so both are narrowed on every write.
+    if _POSIX_MODES and stat.S_IMODE(os.stat(folder).st_mode) & 0o077:
+        os.chmod(folder, 0o700)
     descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     with os.fdopen(descriptor, "wb", buffering=0) as stream:
+        if _POSIX_MODES and stat.S_IMODE(os.fstat(descriptor).st_mode) & 0o077:
+            # Fails, and so nothing is written, if the file belongs to another user.
+            os.fchmod(descriptor, 0o600)
         # One write call per event, so concurrent runs append whole lines on POSIX.
         stream.write(line.encode("ascii"))
 
