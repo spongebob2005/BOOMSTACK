@@ -5,7 +5,7 @@ Commands:
   boomstack install npm <spec> [--execute] [--yes-warn] [--json] [--json-out FILE] [--ci]
   boomstack install pip <name>     (PyPI metadata only; pip installs are not gated)
   boomstack ai audit <logfile>     (not implemented yet)
-  boomstack plugin add / list      (not implemented yet)
+  boomstack plugin list            (built-in plugins; adding plugins is not supported yet)
 """
 
 import functools
@@ -22,6 +22,7 @@ from .config import ConfigError, load_config
 from .ecosystems import pypi
 from .ecosystems.npm.registry import PackageNotFound, VersionNotFound
 from .ecosystems.npm.spec import SpecError
+from .plugins.registry import builtin_plugins
 from .policy.engine import PolicyError, detect_mode, load_policy
 from .report import (
     EXIT_ALLOWED,
@@ -46,7 +47,7 @@ _USAGE_ERRORS = (
     PolicyError,
 )
 
-PLUGINS_NOT_BUILT_YET = "The plugin system is not available in this version yet."
+PLUGINS_NOT_BUILT_YET = "third-party plugins are not supported in this version"
 _YES = ("y", "yes")
 _WARN_SUMMARY_FINDINGS = 3
 
@@ -86,6 +87,11 @@ def _report_options(command):
     )
     @click.option("--ci", "ci_flag", is_flag=True, help="CI mode: a Warn is decided by the policy.")
     @click.option(
+        "--no-color",
+        is_flag=True,
+        help="Plain text output (also when NO_COLOR is set or output is not a terminal).",
+    )
+    @click.option(
         "--policy",
         "policy_path",
         type=click.Path(dir_okay=False, path_type=Path),
@@ -104,7 +110,9 @@ def _report_options(command):
     return wrapper
 
 
-def _record_and_emit(report, log_path: Path, as_json: bool, json_out: Path | None) -> None:
+def _record_and_emit(
+    report, log_path: Path, as_json: bool, json_out: Path | None, no_color: bool
+) -> None:
     # Written before any output, so the report shows whether the event was written. The event
     # records the run's decision; failing to save the optional --json-out copy afterwards does
     # not change that decision.
@@ -126,14 +134,16 @@ def _record_and_emit(report, log_path: Path, as_json: bool, json_out: Path | Non
     if as_json:
         sys.stdout.write(text)
     else:
-        click.echo(render_text(report), nl=False)
+        # click.echo also drops the styles when stdout is not a terminal.
+        color = not no_color and not os.environ.get("NO_COLOR")
+        click.echo(render_text(report, color=color), nl=False)
     raise SystemExit(report["exit_code"])
 
 
 @main.command()
 @click.argument("target")
 @_report_options
-def scan(target, as_json, json_out, ci_flag, policy_path, config_path):
+def scan(target, as_json, json_out, ci_flag, no_color, policy_path, config_path):
     """Scan an npm package (name[@version|@tag]) or a local .tgz without installing it.
 
     Exit codes: 0 allow, 1 internal error, 2 usage error, 3 warn (not confirmed),
@@ -154,7 +164,7 @@ def scan(target, as_json, json_out, ci_flag, policy_path, config_path):
         _audit_error(log_path, "scan", target, mode, EXIT_INTERNAL_ERROR, exc)
         _fail(EXIT_INTERNAL_ERROR, f"internal error: {type(exc).__name__}: {exc}")
 
-    _record_and_emit(report, log_path, as_json, json_out)
+    _record_and_emit(report, log_path, as_json, json_out, no_color)
 
 
 @main.group()
@@ -215,7 +225,9 @@ def _confirm_warn(report, mode: str, execute: bool, yes_warn: bool) -> bool | No
     help="Accept a Warn without asking (developer mode only; in CI the policy decides).",
 )
 @_report_options
-def install_npm(package, execute, yes_warn, as_json, json_out, ci_flag, policy_path, config_path):
+def install_npm(
+    package, execute, yes_warn, as_json, json_out, ci_flag, no_color, policy_path, config_path
+):
     """Scan an npm package, then install that exact version if the policy allows it.
 
     Exit codes: 0 allowed (and, with --execute, installed), 1 internal error, 2 usage error,
@@ -265,7 +277,7 @@ def install_npm(package, execute, yes_warn, as_json, json_out, ci_flag, policy_p
         _audit_error(log_path, "install", package, mode, EXIT_INTERNAL_ERROR, exc)
         _fail(EXIT_INTERNAL_ERROR, f"internal error: {type(exc).__name__}: {exc}")
 
-    _record_and_emit(report, log_path, as_json, json_out)
+    _record_and_emit(report, log_path, as_json, json_out, no_color)
 
 
 @install.command("pip")
@@ -328,14 +340,21 @@ def plugin():
 @plugin.command("add")
 @click.argument("name")
 def plugin_add(name):
-    click.echo(f"[boomstack] would add plugin '{name}'")
-    click.echo(PLUGINS_NOT_BUILT_YET)
+    """Add a third-party plugin (not available yet)."""
+    click.echo(f"boomstack: cannot add {terminal_safe(name)!r}: {PLUGINS_NOT_BUILT_YET}", err=True)
+    raise SystemExit(EXIT_USAGE_ERROR)
 
 
 @plugin.command("list")
 def plugin_list():
-    click.echo("[boomstack] no plugins registered yet.")
-    click.echo(PLUGINS_NOT_BUILT_YET)
+    """List the plugins every scan runs."""
+    for item in builtin_plugins():
+        kind = "mandatory" if item.mandatory else "optional"
+        click.echo(f"{item.id:<18} {item.version:<8} {kind:<10} {item.summary}")
+    click.echo(
+        "A mandatory plugin that fails makes the scan incomplete; an optional one is "
+        "reported and skipped."
+    )
 
 
 if __name__ == "__main__":

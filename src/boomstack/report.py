@@ -20,6 +20,9 @@ import json
 import re
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
+
+import click
 
 from . import __version__
 from .config import Config
@@ -561,6 +564,30 @@ def _limitations(run: ScanRun) -> list[str]:
 # formatting characters that can reorder what a terminal shows.
 _UNSAFE_RE = re.compile("[\x00-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]")
 _MAX_TERMINAL_FINDINGS = 10
+_LINE_WIDTH = 100
+_INDENT = " " * 11
+
+# Colours are ANSI names, so they follow the user's terminal theme. They only ever wrap
+# BoomStack's own words; package text is escaped and never styled.
+_VERDICT_STYLE = {
+    "allow": {"fg": "green", "bold": True},
+    "warn": {"fg": "yellow", "bold": True},
+    "block": {"fg": "red", "bold": True},
+}
+_SEVERITY_STYLE = {
+    "critical": {"fg": "red", "bold": True},
+    "high": {"fg": "red"},
+    "medium": {"fg": "yellow"},
+    "low": {"fg": "blue"},
+    "info": {"dim": True},
+}
+_STAGE_STYLE = {
+    "ok": {"fg": "green"},
+    "warn": {"fg": "yellow"},
+    "failed": {"fg": "red", "bold": True},
+    "skipped": {"dim": True},
+    "disabled": {"dim": True},
+}
 
 
 def terminal_safe(text: str) -> str:
@@ -573,9 +600,50 @@ def terminal_safe(text: str) -> str:
     return _UNSAFE_RE.sub(escape, text)
 
 
-def render_text(report: dict[str, Any]) -> str:
-    """A short human summary of a report dict."""
+def _integrity_line(package: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:
+    """How far the package bytes were checked, and the style that says it."""
+    if package is None:
+        return "not resolved", {"fg": "red"}
+    integrity = package["integrity"] or ""
+    algorithm = integrity.split("-", 1)[0] if "-" in integrity else "none"
+    if package["registry"] is None:
+        return (
+            f"computed ({algorithm}) from the local file, not checked against a registry",
+            {"fg": "yellow"},
+        )
+    host = urlsplit(package["registry"]).hostname or package["registry"]
+    if not package["integrity_verified"]:
+        return f"NOT verified against {host}", {"fg": "red", "bold": True}
+    if algorithm == "sha1":
+        return f"sha1 only (weak), verified against {host}", {"fg": "yellow"}
+    return f"{algorithm} verified against {host}", {"fg": "green"}
+
+
+def _wrap(pieces: list[tuple[str, str]], first: str) -> list[str]:
+    """Join (plain, styled) pieces with " > ", wrapping on plain width; never truncates."""
+    lines, plain, styled = [], first, first
+    for index, (piece, painted) in enumerate(pieces):
+        joiner = " > " if index else ""
+        if index and len(plain) + len(joiner) + len(piece) > _LINE_WIDTH:
+            lines.append(styled + " >")
+            plain, styled, joiner = _INDENT, _INDENT, ""
+        plain += joiner + piece
+        styled += joiner + painted
+    lines.append(styled)
+    return lines
+
+
+def render_text(report: dict[str, Any], *, color: bool = False) -> str:
+    """A short human summary of a report dict.
+
+    With ``color`` the output carries ANSI styles; the caller decides whether the terminal
+    should get them. Without it the text is plain.
+    """
     s = terminal_safe
+
+    def paint(text: str, style: dict[str, Any] | None) -> str:
+        return click.style(text, **style) if color and style else text
+
     lines: list[str] = []
     package = report["package"]
     target = report["target"]
@@ -585,7 +653,10 @@ def render_text(report: dict[str, Any]) -> str:
         subject = target["spec"] or target["path"] or "unknown"
     where = "local file" if target["kind"] == "local" else "registry"
     command = report["command"]
-    lines.append(f"BOOM STACK {command}: {s(subject)} (npm, {where}, {report['mode']} mode)")
+    identity = paint(s(subject), {"fg": "cyan", "bold": True})
+    lines.append(f"BOOM STACK {command}: {identity} (npm, {where}, {report['mode']} mode)")
+    integrity_text, integrity_style = _integrity_line(package)
+    lines.append(f"Integrity: {paint(integrity_text, integrity_style)}")
 
     decision = report["decision"]
     verdict = decision["action"].upper()
@@ -594,6 +665,7 @@ def render_text(report: dict[str, Any]) -> str:
     elif decision["action"] != decision["effective_action"]:
         why = "not confirmed: scan does not install" if command == "scan" else "not installed"
         verdict += f" -> {decision['effective_action'].upper()} ({why})"
+    verdict = paint(verdict, _VERDICT_STYLE.get(decision["effective_action"]))
     lines.append(
         f"Verdict:   {verdict}   rule {s(decision['rule_id'])}, "
         f"policy {s(decision['policy_version'])} ({s(decision['policy_source'])})"
@@ -608,10 +680,23 @@ def render_text(report: dict[str, Any]) -> str:
         f"   (warn at {thresholds['t1']:.2f}, block at {thresholds['t2']:.2f}; "
         "placeholder thresholds)"
     )
+    components = risk["components"]
+    s_ml = "disabled" if components["s_ml"] is None else f"{components['s_ml']:.2f}"
+    lines.append(
+        f"{_INDENT}s_rule {components['s_rule']:.2f}   s_plugin {components['s_plugin']:.2f}"
+        f"   s_ml {s_ml}   (s = {s(str(risk['aggregation']))})"
+    )
     for reason in risk["incomplete_reasons"]:
         lines.append(f"           incomplete: {s(reason)}")
 
-    lines.append("Pipeline:  " + ", ".join(f"{st['id']} {st['status']}" for st in report["stages"]))
+    pieces = [
+        (
+            f"{st['id']} {st['status']}",
+            f"{st['id']} {paint(st['status'], _STAGE_STYLE.get(st['status']))}",
+        )
+        for st in report["stages"]
+    ]
+    lines.extend(_wrap(pieces, "Pipeline:  "))
 
     findings = report["findings"]
     counted = sum(1 for f in findings if f["counted"])
@@ -627,10 +712,9 @@ def render_text(report: dict[str, Any]) -> str:
         elif not finding["counted"]:
             tags.append("not counted")
         suffix = f"  [{'; '.join(tags)}]" if tags else ""
-        lines.append(
-            f"  {(finding['severity'] or 'info').upper():<8} {s(finding['signal_id'] or '')}"
-            f"  {s(location)}{suffix}"
-        )
+        severity = finding["severity"] or "info"
+        label = paint(f"{severity.upper():<8}", _SEVERITY_STYLE.get(severity))
+        lines.append(f"  {label} {s(finding['signal_id'] or '')}  {s(location)}{suffix}")
         lines.append(f"           {s(finding['explanation'])}")
         excerpt = finding["evidence"][0]["excerpt"] if finding["evidence"] else ""
         if excerpt:
