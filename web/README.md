@@ -20,6 +20,25 @@ then visit <http://localhost:8000>.
 
 Every screen carries the "Product vision, sample data" bar.
 
+## Motion
+
+Animation uses [anime.js](https://animejs.com/) 5.0.1 (MIT), bundled as `vendor/anime.umd.min.js`
+with its licence in `vendor/anime.LICENSE.md`. It is a local file, so the page still loads no
+script from another site. It came from the npm tarball `animejs-5.0.1.tgz`, checked against the
+registry's sha512 integrity hash. To update it, run `npm pack animejs@<version> --ignore-scripts`,
+check the hash and copy `dist/bundles/anime.umd.min.js`.
+
+Two moments move, and nothing else does:
+
+- **The ride.** When a package is picked, the crate rides the belt station by station. It pauses
+  at stations that checked it, rolls past skipped ones, and stops at the gate. On a Block a
+  barrier drops and the crate bounces back; an allowed install rolls on to Install gate.
+- **The record.** When the inspection record scrolls into view, its parts rise in turn, the verdict
+  lands like a stamp, and the needle sweeps up to the score.
+
+With reduced motion the page shows the final state at once and keeps only short fades. Without
+anime.js (the file missing or blocked) the page still works and shows the final state.
+
 ## The sample reports
 
 `reports.js` holds four reports. They are a script rather than `.json` files so the page also works

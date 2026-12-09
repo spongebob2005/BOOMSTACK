@@ -1,6 +1,7 @@
 /* BOOM STACK landing page.
    Colour tokens come from the design doc (section 7): every verdict pair meets WCAG AA for
-   normal text, orange is for large text and non-text marks only, teal is never text on white. */
+   normal text, orange is for large text and non-text marks only, teal is never text on white.
+   The header and hero sit on a navy "inspection lane" in both themes; the rest follows the theme. */
 
 :root {
   color-scheme: light;
@@ -15,13 +16,14 @@
   --block: #b91c1c;
   --unknown: #6d28d9;
   --other: #4b5563;
-  --pass: #15803d; /* teal is unreadable on white, so a passed station uses the allow green */
+  --pass: #15803d; /* teal is unreadable on white, so a passed check uses the allow green */
   --accent: #ff5a1f; /* non-text only on white */
   --allow-wash: #e8f5ec;
   --warn-wash: #fdf1e4;
   --block-wash: #fbeaea;
   --unknown-wash: #f1ebfc;
   --navy: #0b1220;
+  --stage-bg: #0b1220;
 
   --font-ui: "Bricolage Grotesque", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-code: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -32,12 +34,17 @@
   --step-1: 1.33rem;
   --step-2: 1.66rem;
   --step-3: 2.07rem;
-  --step-4: clamp(2.3rem, 1.5rem + 3vw, 3.9rem);
+  --step-hero: clamp(2.5rem, 1.4rem + 3.6vw, 4.6rem);
+
+  /* Motion: strong ease-out for things that appear, ease-in-out for things moving on screen.
+     The same curves are used by app.js through anime.js. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
 
   --measure: 68ch;
   --gutter: clamp(1.25rem, 4vw, 3rem);
   --radius-small: 4px;
-  --radius: 10px;
+  --radius: 12px;
 }
 
 :root[data-theme="dark"] {
@@ -58,6 +65,7 @@
   --warn-wash: #2a2213;
   --block-wash: #2c1520;
   --unknown-wash: #1f1a3a;
+  --stage-bg: #060a13;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -79,6 +87,7 @@
     --warn-wash: #2a2213;
     --block-wash: #2c1520;
     --unknown-wash: #1f1a3a;
+    --stage-bg: #060a13;
   }
 }
 
@@ -182,6 +191,28 @@ a {
   font-weight: 700;
 }
 
+/* The stage: header and hero on the navy lane, whatever the theme. */
+
+.stage {
+  --bg: var(--stage-bg);
+  --surface: #121b2e;
+  --ink: #f3f4f6;
+  --muted: #a3acba;
+  --line: #243049;
+  --line-strong: #4a5875;
+  --allow: #4ade80;
+  --warn: #fbbf24;
+  --block: #f87171;
+  --unknown: #c4b5fd;
+  --other: #9ca3af;
+  --pass: #2ee6c5;
+  --warn-wash: #2a2213;
+  --block-wash: #2c1520;
+  background: var(--bg);
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+}
+
 /* Header */
 
 .site {
@@ -222,7 +253,7 @@ a {
 }
 
 .mark-layer-3 {
-  fill: #4b586b;
+  fill: #5d6b80;
 }
 
 .wordmark {
@@ -243,13 +274,12 @@ a {
   font-weight: 500;
   padding: 0.25rem 0;
   border-bottom: 2px solid transparent;
+  transition: border-color 150ms ease;
 }
 
-.site nav a:hover {
-  border-bottom-color: var(--accent);
-}
-
-.theme-toggle {
+.theme-toggle,
+.sample-button,
+.file-button span {
   font: inherit;
   font-size: var(--step--1);
   font-weight: 500;
@@ -257,45 +287,135 @@ a {
   background: transparent;
   border: 1.5px solid var(--line-strong);
   border-radius: 999px;
-  padding: 0.3rem 0.85rem;
   cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    transform 120ms var(--ease-out);
 }
 
-.theme-toggle:hover {
-  border-color: var(--ink);
+.theme-toggle {
+  padding: 0.3rem 0.85rem;
 }
 
-/* Hero: the pipeline is the hero image */
+.theme-toggle:active,
+.sample-button:active,
+.file-button:active span {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .site nav a:hover {
+    border-bottom-color: var(--accent);
+  }
+
+  .theme-toggle:hover,
+  .sample-button:hover,
+  .file-button:hover span {
+    border-color: var(--ink);
+  }
+}
+
+/* Hero */
 
 .hero {
-  padding: clamp(1.75rem, 4vw, 3.25rem) var(--gutter) clamp(2.5rem, 5vw, 3.5rem);
-  border-bottom: 1px solid var(--line);
+  padding: clamp(1.5rem, 3.5vw, 3rem) var(--gutter) clamp(2.5rem, 5vw, 3.5rem);
 }
 
+/* Headline and lede side by side on wide screens, so the belt is in the first view. */
 .hero-copy {
-  max-width: 52rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 1.25rem clamp(2rem, 5vw, 4.5rem);
+  align-items: end;
 }
 
 .hero h1 {
-  font-size: var(--step-4);
-  max-width: 22ch;
+  font-size: var(--step-hero);
+  line-height: 0.98;
+  letter-spacing: -0.035em;
+  max-width: 14ch;
 }
 
 .lede {
-  margin-top: 1.1rem;
-  max-width: var(--measure);
-  font-size: var(--step-1);
-  line-height: 1.5;
+  max-width: 52ch;
+  font-size: var(--step-0);
+  line-height: 1.55;
   color: var(--muted);
+}
+
+@media (max-width: 980px) {
+  .hero-copy {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lede {
+    font-size: var(--step-1);
+    line-height: 1.5;
+  }
+}
+
+.lane {
+  margin-top: clamp(2rem, 4vw, 2.75rem);
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--line);
+}
+
+.lane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem 2rem;
+}
+
+.lane-head h2 {
+  font-size: var(--step-1);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.samples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.sample-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.95rem;
+}
+
+.sample-button[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--navy);
+}
+
+.sample-dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+/* On the orange of a pressed button, a navy ring keeps the dot visible. */
+.sample-button[aria-pressed="true"] .sample-dot {
+  box-shadow: 0 0 0 2px var(--navy);
 }
 
 .terminal {
   display: inline-flex;
   align-items: baseline;
   gap: 0.6rem;
-  margin-top: 1.4rem;
+  margin-top: 1.25rem;
   padding: 0.7rem 1.1rem;
-  background: var(--navy);
+  background: #04070e;
+  border: 1px solid var(--line);
   color: #f3f4f6;
   border-radius: var(--radius-small);
   max-width: 100%;
@@ -313,23 +433,85 @@ a {
 }
 
 .track-figure {
-  margin: clamp(2rem, 4vw, 3rem) 0 0;
+  margin: 2.25rem 0 0;
 }
 
 .track-figure figcaption {
-  margin-top: 1.25rem;
+  margin-top: 1.5rem;
   max-width: var(--measure);
   color: var(--muted);
   font-size: var(--step--1);
 }
 
-/* The track: twelve stations on one rail, the gate at Policy */
+#provenance {
+  color: var(--ink);
+}
+
+/* The track: a conveyor belt through twelve stations, with the gate at Policy.
+   app.js places the rail between the first and last station and moves the crate along it. */
 
 .track {
   --stations: 12;
-  --progress: 0;
   position: relative;
-  padding-top: 3.25rem;
+  padding-top: 4.5rem;
+}
+
+.rail {
+  position: absolute;
+  border-radius: 3px;
+  overflow: hidden;
+  background: repeating-linear-gradient(90deg, var(--line-strong) 0 14px, transparent 14px 20px);
+}
+
+.track[data-axis="x"] .rail {
+  height: 6px;
+  margin-top: -3px;
+}
+
+.track[data-axis="y"] .rail {
+  width: 6px;
+  margin-left: -3px;
+  background: repeating-linear-gradient(180deg, var(--line-strong) 0 14px, transparent 14px 20px);
+}
+
+.rail-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  transform-origin: 0 0;
+}
+
+/* The crate is the package: three stacked layers, like the logo. */
+.crate {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: 0;
+  width: 2rem;
+  margin: -0.72rem 0 0 -1rem;
+  display: grid;
+  gap: 2px;
+  pointer-events: none;
+}
+
+.crate span {
+  display: block;
+  height: 0.42rem;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.crate span:nth-child(2) {
+  opacity: 0.72;
+}
+
+.crate span:nth-child(3) {
+  opacity: 0.48;
+}
+
+.track:not([data-axis]) .rail,
+.track:not([data-axis]) .crate {
+  visibility: hidden;
 }
 
 .stations {
@@ -340,35 +522,13 @@ a {
   grid-template-columns: repeat(var(--stations), minmax(0, 1fr));
 }
 
-/* The rail, and the part of it the package has travelled. */
-.track::before,
-.track::after {
-  content: "";
-  position: absolute;
-  top: calc(3.25rem + 0.6rem);
-  left: calc(100% / var(--stations) / 2);
-  height: 4px;
-  border-radius: 2px;
-}
-
-.track::before {
-  right: calc(100% / var(--stations) / 2);
-  background: var(--line);
-}
-
-.track::after {
-  width: calc((100% - 100% / var(--stations)) * var(--progress));
-  background: var(--ink);
-  transition: width 1.4s cubic-bezier(0.65, 0, 0.35, 1);
-}
-
 .station {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 0.35rem;
+  gap: 0.4rem;
   padding: 0 0.15rem;
 }
 
@@ -380,6 +540,9 @@ a {
   border-radius: 50%;
   background: var(--bg);
   border: 3px solid var(--line-strong);
+  transition:
+    background-color 200ms ease,
+    border-color 200ms ease;
 }
 
 .station[data-status="ok"] .station-marker {
@@ -397,14 +560,8 @@ a {
   background: var(--block);
 }
 
-.station[data-status="skipped"] .station-marker {
-  border-style: solid;
-  border-color: var(--line-strong);
-}
-
 .station[data-status="disabled"] .station-marker {
   border-style: dashed;
-  border-color: var(--line-strong);
 }
 
 .station[data-status="other"] .station-marker {
@@ -420,6 +577,7 @@ a {
 .station-status {
   font-size: 0.78rem;
   color: var(--muted);
+  transition: opacity 200ms ease;
 }
 
 .station[data-status="warn"] .station-status {
@@ -431,59 +589,48 @@ a {
   font-weight: 700;
 }
 
+/* Stations the crate has not reached yet. The words stay in the page for screen readers. */
+.track .station.is-pending .station-marker {
+  border-color: var(--line-strong);
+  border-style: solid;
+  background: var(--bg);
+}
+
+.track .station.is-pending .station-status {
+  opacity: 0.35;
+}
+
 /* The gate: the logo's frame, drawn around the Policy station. */
 .station.gate::before {
   content: "";
   position: absolute;
-  top: -2.6rem;
-  left: 8%;
-  right: 8%;
-  height: 3.1rem;
+  top: -3.5rem;
+  left: 6%;
+  right: 6%;
+  height: 4.1rem;
   border: 4px solid var(--ink);
   border-bottom: 0;
-  border-radius: 6px 6px 0 0;
+  border-radius: 8px 8px 0 0;
 }
 
 .gate-verdict {
   position: absolute;
-  top: -2.25rem;
+  top: -3.5rem;
   left: 50%;
-  transform: translateX(-50%);
+  transform: translate(-50%, -55%);
   white-space: nowrap;
   font-weight: 800;
   font-size: var(--step--1);
-  padding: 0 0.4rem;
+  padding: 0 0.45rem;
   background: var(--bg);
-  opacity: 0;
-  transition: opacity 0.3s ease 1.3s;
-}
-
-.track.arrived .gate-verdict {
-  opacity: 1;
-}
-
-/* A closed gate: a barrier across the rail right after Policy. */
-.station.gate[data-verdict="block"]::after {
-  content: "";
-  position: absolute;
-  z-index: 3;
-  top: -0.7rem;
-  right: 6%;
-  width: 6px;
-  height: 2.8rem;
-  border-radius: 3px;
-  background: var(--block);
-  transform: scaleY(0);
-  transform-origin: top;
-  transition: transform 0.25s ease-out 1.35s;
-}
-
-.track.arrived .station.gate[data-verdict="block"]::after {
-  transform: scaleY(1);
 }
 
 .gate-verdict[data-verdict="allow"] {
   color: var(--allow);
+}
+
+.gate-verdict[data-verdict="warn"] {
+  color: var(--warn);
 }
 
 .gate-verdict[data-verdict="block"] {
@@ -494,48 +641,26 @@ a {
   color: var(--unknown);
 }
 
-/* The package travelling along the rail: three stacked layers, like the logo. */
-.token {
+/* A closed gate: a barrier across the belt, just past Policy. */
+.gate-bar {
   position: absolute;
-  z-index: 2;
-  top: calc(3.25rem - 0.2rem);
-  width: 1.6rem;
-  margin-left: -0.8rem;
-  display: grid;
-  gap: 2px;
-  left: calc(100% / var(--stations) / 2 + (100% - 100% / var(--stations)) * var(--progress));
-  transition: left 1.4s cubic-bezier(0.65, 0, 0.35, 1);
-  pointer-events: none;
-}
-
-.token span {
-  display: block;
-  height: 0.42rem;
-  border-radius: 2px;
-  background: var(--accent);
-}
-
-.token span:nth-child(2) {
-  opacity: 0.7;
-}
-
-.token span:nth-child(3) {
-  opacity: 0.45;
+  z-index: 3;
+  top: -2.1rem;
+  right: 2%;
+  width: 6px;
+  height: 3.6rem;
+  border-radius: 3px;
+  background: var(--block);
+  transform-origin: top;
 }
 
 @media (max-width: 860px) {
   .track {
-    padding: 0;
+    padding-top: 0;
   }
 
   .stations {
     grid-template-columns: 1fr;
-  }
-
-  .track::before,
-  .track::after,
-  .token {
-    display: none;
   }
 
   .station {
@@ -543,7 +668,7 @@ a {
     align-items: center;
     text-align: left;
     gap: 0.75rem;
-    padding: 0.5rem 0;
+    padding: 0.55rem 0 0.55rem 3rem;
     border-bottom: 1px solid var(--line);
   }
 
@@ -557,88 +682,54 @@ a {
   }
 
   .station.gate::before,
-  .station.gate[data-verdict="block"]::after {
+  .gate-bar {
     display: none;
   }
 
   .gate-verdict {
     position: static;
     transform: none;
-    opacity: 1;
     margin-left: auto;
     padding: 0;
     background: transparent;
   }
 }
 
-/* Report */
+/* Inspection record */
 
-.report-section,
+.record-section,
 .today,
 .commands {
   padding: clamp(2.5rem, 6vw, 4.5rem) var(--gutter);
 }
 
 .section-head {
-  max-width: var(--measure);
+  display: grid;
+  grid-template-columns: minmax(0, 46rem) auto;
+  justify-content: space-between;
+  align-items: end;
+  gap: 0.75rem 2rem;
+}
+
+.section-head h2,
+.section-head p {
+  grid-column: 1;
 }
 
 .section-head p {
-  margin-top: 0.75rem;
   color: var(--muted);
 }
 
-.picker {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem 1.5rem;
-  margin-top: 1.75rem;
+.file-button {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  position: relative;
 }
 
-.samples {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-
-.sample-button,
 .file-button span {
   display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  font: inherit;
-  font-size: var(--step--1);
-  font-weight: 500;
-  color: var(--ink);
+  padding: 0.5rem 1.1rem;
   background: var(--bg);
-  border: 1.5px solid var(--line-strong);
-  border-radius: 999px;
-  padding: 0.4rem 0.95rem;
-  cursor: pointer;
-}
-
-.sample-button:hover,
-.file-button:hover span {
-  border-color: var(--ink);
-}
-
-.sample-button[aria-pressed="true"] {
-  background: var(--ink);
-  color: var(--bg);
-  border-color: var(--ink);
-}
-
-.sample-dot {
-  width: 0.55rem;
-  height: 0.55rem;
-  border-radius: 50%;
-  background: currentColor;
-  flex: none;
-}
-
-.file-button {
-  position: relative;
 }
 
 .file-button input {
@@ -654,13 +745,6 @@ a {
   outline-offset: 3px;
 }
 
-.provenance {
-  margin-top: 1rem;
-  max-width: var(--measure);
-  font-size: var(--step--1);
-  color: var(--muted);
-}
-
 .load-error {
   margin-top: 1rem;
   max-width: var(--measure);
@@ -669,11 +753,35 @@ a {
   background: var(--block-wash);
 }
 
+/* The sheet carries its verdict along the top edge and in the head's wash. */
 .sheet {
+  --sheet-accent: var(--line-strong);
+  --sheet-wash: var(--surface);
   margin-top: 2rem;
   border: 1.5px solid var(--line);
+  border-top: 6px solid var(--sheet-accent);
   border-radius: var(--radius);
   overflow: hidden;
+}
+
+.sheet[data-verdict="allow"] {
+  --sheet-accent: var(--allow);
+  --sheet-wash: var(--allow-wash);
+}
+
+.sheet[data-verdict="warn"] {
+  --sheet-accent: var(--warn);
+  --sheet-wash: var(--warn-wash);
+}
+
+.sheet[data-verdict="block"] {
+  --sheet-accent: var(--block);
+  --sheet-wash: var(--block-wash);
+}
+
+.sheet[data-verdict="unknown"] {
+  --sheet-accent: var(--unknown);
+  --sheet-wash: var(--unknown-wash);
 }
 
 .sheet-head {
@@ -682,21 +790,23 @@ a {
   gap: 1.5rem 2rem;
   align-items: start;
   padding: clamp(1.25rem, 3vw, 2rem);
+  background: var(--sheet-wash);
   border-bottom: 1.5px solid var(--line);
 }
 
 .package-name {
-  font-size: var(--step-2);
+  font-size: var(--step-3);
   font-weight: 800;
-  letter-spacing: -0.02em;
-  line-height: 1.15;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
   overflow-wrap: anywhere;
 }
 
 .package-meta {
-  margin-top: 0.4rem;
+  margin-top: 0.5rem;
   color: var(--muted);
   font-size: var(--step--1);
+  max-width: 60ch;
 }
 
 /* Verdict: the word is always there; colour only repeats it. */
@@ -713,6 +823,7 @@ a {
   padding: 0.35rem 0.9rem 0.45rem;
   border: 3px solid currentColor;
   border-radius: var(--radius-small);
+  background: var(--bg);
 }
 
 .verdict-word[data-verdict="allow"] {
@@ -727,10 +838,6 @@ a {
   color: var(--warn);
 }
 
-.verdict-word[data-verdict="unknown"] {
-  color: var(--unknown);
-}
-
 .verdict-word[data-verdict="other"] {
   color: var(--other);
 }
@@ -739,8 +846,15 @@ a {
   margin-top: 0.6rem;
   font-size: var(--step--1);
   color: var(--muted);
-  max-width: 30ch;
+  max-width: 32ch;
   margin-left: auto;
+}
+
+.risk-unknown {
+  margin-top: 0.6rem;
+  font-weight: 700;
+  font-size: var(--step--1);
+  color: var(--unknown);
 }
 
 .sheet-body {
@@ -774,11 +888,6 @@ a {
   border-left: 4px solid var(--unknown);
   background: var(--unknown-wash);
   max-width: var(--measure);
-}
-
-.callout.warn {
-  border-left-color: var(--warn);
-  background: var(--warn-wash);
 }
 
 .callout ul {
@@ -862,6 +971,7 @@ a {
   white-space: nowrap;
   font-weight: 800;
   font-size: var(--step-0);
+  font-variant-numeric: tabular-nums;
 }
 
 .gauge-value[data-edge="end"] {
@@ -875,17 +985,11 @@ a {
   transform: none;
 }
 
-.risk-unknown {
-  margin-top: 0.6rem;
-  font-weight: 700;
-  font-size: var(--step--1);
-  color: var(--unknown);
-}
-
 .score-line {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem 2rem;
+  margin: 0;
   font-size: var(--step--1);
 }
 
@@ -896,6 +1000,7 @@ a {
 .score-line dd {
   margin: 0;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .score-line div {
@@ -1021,11 +1126,6 @@ th {
   color: var(--muted);
 }
 
-.row-quiet .explanation,
-.row-quiet .signal {
-  text-decoration: none;
-}
-
 /* Rules, install, limitations, package facts */
 
 .plain-list {
@@ -1142,7 +1242,7 @@ details.raw pre {
   background: var(--pass);
 }
 
-.today-grid > div:last-child li::before {
+.today-grid .planned li::before {
   background: transparent;
   border: 2px dashed var(--line-strong);
 }
@@ -1153,18 +1253,17 @@ details.raw pre {
   border-top: 1px solid var(--line);
 }
 
-.command-table {
+.commands-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
+  gap: 2.5rem 3.5rem;
   margin-top: 2rem;
-  max-width: 62rem;
+  align-items: start;
 }
 
 .command-table td:first-child {
   white-space: nowrap;
-  padding-right: 2rem;
-}
-
-.exit-table {
-  max-width: 44rem;
+  padding-right: 1.5rem;
 }
 
 /* Footer */
@@ -1180,6 +1279,16 @@ details.raw pre {
 }
 
 @media (max-width: 640px) {
+  .section-head {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .file-button {
+    grid-column: 1;
+    grid-row: auto;
+    justify-self: start;
+  }
+
   .sheet-head {
     grid-template-columns: 1fr;
   }
@@ -1247,10 +1356,9 @@ details.raw pre {
     scroll-behavior: auto;
   }
 
-  .track::after,
-  .token,
-  .gate-verdict,
-  .station.gate[data-verdict="block"]::after {
-    transition: none;
+  .theme-toggle:active,
+  .sample-button:active,
+  .file-button:active span {
+    transform: none;
   }
 }

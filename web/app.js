@@ -102,35 +102,73 @@
     return known(decision.effective_action, ACTIONS);
   }
 
-  // The hero track
+  // Motion (anime.js, vendor/anime.umd.min.js).
+  //
+  // Two moments move: the crate riding the belt to the gate when a package is picked, and the
+  // inspection record arriving when it scrolls into view. Without anime.js, or with reduced
+  // motion, the page shows the final state at once (reduced motion keeps short fades).
+
+  const anime = window.anime && typeof window.anime.createTimeline === "function" ? window.anime : null;
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const moving = () => anime !== null && !reducedMotion.matches;
+  // The same curves as --ease-out and --ease-in-out in styles.css.
+  const EASE_OUT = anime ? anime.cubicBezier(0.23, 1, 0.32, 1) : null;
+  const EASE_MOVE = anime ? anime.cubicBezier(0.77, 0, 0.175, 1) : null;
+  const HOP_MS = 150; // one station to the next
+  const DWELL_MS = 80; // the crate pauses at a station that checked it; skipped ones it rolls past
+  const CHECKED = ["ok", "warn", "failed"];
+
+  // Sets transforms and opacity: through anime.js when it is there, so it keeps track of them.
+  function put(node, props) {
+    if (!node) return;
+    if (anime) {
+      anime.utils.set(node, props);
+      return;
+    }
+    const parts = [];
+    if ("x" in props || "y" in props) parts.push(`translate(${props.x || 0}px, ${props.y || 0}px)`);
+    if ("scaleX" in props) parts.push(`scaleX(${props.scaleX})`);
+    if ("scaleY" in props) parts.push(`scaleY(${props.scaleY})`);
+    if (parts.length) node.style.setProperty("transform", parts.join(" "));
+    if ("opacity" in props) node.style.setProperty("opacity", String(props.opacity));
+  }
+
+  // The hero track: the crate (the package) rides the belt station by station and stops at the
+  // gate, or at Install when the install went ahead. A Block drops a barrier and the crate
+  // bounces back off it.
 
   const track = document.getElementById("track");
   const stationsList = document.getElementById("stations");
+  const rail = track.querySelector(".rail");
+  const railFill = track.querySelector(".rail-fill");
+  const crate = track.querySelector(".crate");
+  let journey = null; // what the selected report asks the track to show
+  let running = null; // the anime.js timeline playing it
 
   function renderTrack(report) {
-    const stages = list(report.stages);
+    if (running) {
+      running.cancel();
+      running = null;
+    }
+    const stages = list(report.stages).map(obj);
     stationsList.replaceChildren();
-    track.classList.remove("arrived");
     track.style.setProperty("--stations", String(Math.max(stages.length, 1)));
-    track.style.setProperty("--progress", "0");
 
     const verdict = effectiveVerdict(report);
     const unknownRisk = obj(report.risk).band === "unknown";
-    let stop = stages.findIndex((stage) => obj(stage).id === "policy");
-    const install = stages.findIndex((stage) => obj(stage).id === "install");
-    if (install >= 0 && obj(stages[install]).status === "ok") stop = install;
+    const policy = stages.findIndex((stage) => stage.id === "policy");
+    const install = stages.findIndex((stage) => stage.id === "install");
+    let stop = policy;
+    if (verdict === "allow" && install >= 0 && stages[install].status === "ok") stop = install;
     if (stop < 0) stop = stages.length - 1;
 
-    stages.forEach((raw) => {
-      const stage = obj(raw);
+    let verdictNode = null;
+    let gateBar = null;
+    stages.forEach((stage) => {
       const status = known(stage.status, STAGE_STATUSES);
       const item = el(
         "li",
-        {
-          class: stage.id === "policy" ? "station gate" : "station",
-          "data-status": status,
-          "data-verdict": stage.id === "policy" ? verdict : null,
-        },
+        { class: stage.id === "policy" ? "station gate" : "station", "data-status": status },
         el("span", { class: "station-marker", "aria-hidden": "true" }),
         el("span", { class: "station-name" }, text(stage.label || stage.id)),
         el(
@@ -140,33 +178,175 @@
         ),
       );
       if (stage.id === "policy") {
-        const word = unknownRisk && verdict !== "allow" ? "Unknown: blocked" : VERDICT_WORDS[verdict] || text(verdict);
-        item.append(
-          el(
-            "span",
-            { class: "gate-verdict", "data-verdict": unknownRisk ? "unknown" : verdict },
-            verdict === "other" ? text(obj(report.decision).effective_action) : word,
-          ),
+        const word = unknownRisk && verdict !== "allow" ? "Unknown: blocked" : VERDICT_WORDS[verdict];
+        verdictNode = el(
+          "span",
+          { class: "gate-verdict", "data-verdict": unknownRisk && verdict !== "allow" ? "unknown" : verdict },
+          verdict === "other" ? text(obj(report.decision).effective_action) : word,
         );
+        item.append(verdictNode);
+        if (verdict === "block") {
+          gateBar = el("span", { class: "gate-bar", "aria-hidden": "true" });
+          item.append(gateBar);
+        }
       }
       stationsList.append(item);
     });
 
-    const progress = stages.length > 1 ? stop / (stages.length - 1) : 0;
-    // Two frames so the browser paints the start position before the package moves.
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        track.style.setProperty("--progress", progress.toFixed(4));
-        track.classList.add("arrived");
-      }),
-    );
+    journey = {
+      stop: Math.max(stop, 0),
+      policy,
+      blocked: verdict === "block",
+      verdict: verdictNode,
+      gateBar,
+      statuses: stages.map((stage) => known(stage.status, STAGE_STATUSES)),
+    };
   }
+
+  // Where things go, measured from the station markers, so the same code drives the
+  // horizontal belt on wide screens and the vertical one on phones.
+  function measure() {
+    const markers = [...stationsList.querySelectorAll(".station-marker")];
+    if (!markers.length) return null;
+    const box = track.getBoundingClientRect();
+    const points = markers.map((marker) => {
+      const r = marker.getBoundingClientRect();
+      return { x: r.left + r.width / 2 - box.left, y: r.top + r.height / 2 - box.top };
+    });
+    const first = points[0];
+    const last = points[points.length - 1];
+    const vertical = Math.abs(last.y - first.y) > Math.abs(last.x - first.x);
+    const length = Math.max(1, vertical ? last.y - first.y : last.x - first.x);
+
+    track.dataset.axis = vertical ? "y" : "x";
+    rail.style.setProperty("left", `${first.x}px`);
+    rail.style.setProperty("top", `${first.y}px`);
+    rail.style.setProperty(vertical ? "height" : "width", `${length}px`);
+    rail.style.removeProperty(vertical ? "width" : "height");
+
+    // The crate rides above the belt, or beside it when the belt runs down the screen.
+    const at = (i) => (vertical ? { x: points[i].x - 34, y: points[i].y } : { x: points[i].x, y: points[i].y - 28 });
+    const recoil = (i) => {
+      const p = at(i);
+      return vertical ? { x: p.x, y: p.y - 8 } : { x: p.x - 9, y: p.y };
+    };
+    const fillAt = (i) => {
+      const amount = (vertical ? points[i].y - first.y : points[i].x - first.x) / length;
+      return vertical ? { scaleX: 1, scaleY: amount } : { scaleX: amount, scaleY: 1 };
+    };
+    return { markers, at, recoil, fillAt };
+  }
+
+  // The final state, at once: used without anime.js, with reduced motion and after a resize.
+  function settle() {
+    if (!journey) return;
+    const geo = measure();
+    if (!geo) return;
+    for (const item of stationsList.children) item.classList.remove("is-pending");
+    if (anime) anime.utils.set(geo.markers, { scale: 1 });
+    put(crate, { ...(journey.blocked ? geo.recoil(journey.stop) : geo.at(journey.stop)), opacity: 1 });
+    put(railFill, geo.fillAt(journey.stop));
+    put(journey.gateBar, { scaleY: 1 });
+    put(journey.verdict, { opacity: 1 });
+  }
+
+  // The start state: crate hidden at the first station, every station waiting.
+  function prepare() {
+    const geo = measure();
+    if (!geo) return null;
+    for (const item of stationsList.children) item.classList.add("is-pending");
+    anime.utils.set(geo.markers, { scale: 1 });
+    put(crate, { ...geo.at(0), opacity: 0 });
+    put(railFill, geo.fillAt(0));
+    put(journey.gateBar, { scaleY: 0 });
+    put(journey.verdict, { opacity: 0 });
+    return geo;
+  }
+
+  function travel(delay) {
+    const geo = prepare();
+    if (!geo) return null;
+    const items = [...stationsList.children];
+    const { stop, policy, blocked, gateBar, verdict, statuses } = journey;
+    const light = (i) => () => items[i].classList.remove("is-pending");
+    const lightAll = () => items.forEach((item) => item.classList.remove("is-pending"));
+
+    const tl = anime.createTimeline({
+      delay,
+      onComplete: () => {
+        running = null;
+      },
+    });
+    // Timeline positions are absolute milliseconds, counted in t.
+    let t = 0;
+    tl.add(crate, { opacity: [0, 1], duration: 200, ease: EASE_OUT }, t);
+    tl.call(light(0), t);
+    tl.add(geo.markers[0], { scale: [0.7, 1], duration: 240, ease: EASE_OUT }, t);
+    t += 200;
+
+    for (let i = 1; i <= stop; i++) {
+      if (CHECKED.includes(statuses[i - 1])) t += DWELL_MS;
+      tl.add(crate, { ...geo.at(i), duration: HOP_MS, ease: EASE_MOVE }, t);
+      tl.add(railFill, { ...geo.fillAt(i), duration: HOP_MS, ease: EASE_MOVE }, t);
+      t += HOP_MS;
+      tl.call(light(i), t);
+      tl.add(geo.markers[i], { scale: [0.7, 1], duration: 240, ease: EASE_OUT }, t);
+
+      if (i === policy) {
+        tl.add(verdict, { opacity: [0, 1], duration: 240, ease: EASE_OUT }, t);
+        if (blocked && i === stop) {
+          tl.add(gateBar, { scaleY: [0, 1], duration: 200, ease: EASE_OUT }, t + 40);
+          tl.add(crate, { ...geo.recoil(i), duration: 300, ease: EASE_OUT }, t + 150);
+        }
+        t += 160; // a beat at the gate before an allowed package rolls on
+      }
+    }
+    tl.call(lightAll, t + 120);
+    return tl;
+  }
+
+  function startJourney(delay) {
+    if (running) {
+      running.cancel();
+      running = null;
+    }
+    if (!moving()) {
+      settle();
+      return;
+    }
+    running = travel(delay);
+  }
+
+  // A resize moves the stations: put everything where it now belongs, without animating.
+  let trackSize = "";
+  function onTrackResize() {
+    const size = `${track.clientWidth}x${track.clientHeight}`;
+    if (size === trackSize) return;
+    const firstReading = trackSize === "";
+    trackSize = size;
+    if (firstReading || !journey) return;
+    if (running) {
+      running.cancel();
+      running = null;
+      settle();
+    } else if (moving() && stationsList.querySelector(".is-pending")) {
+      prepare(); // still waiting for the first ride
+    } else {
+      settle();
+    }
+  }
+  if ("ResizeObserver" in window) new ResizeObserver(onTrackResize).observe(track);
+  else window.addEventListener("resize", onTrackResize);
 
   // The report sheet
 
   const sheet = document.getElementById("sheet");
 
   function renderSheet(report) {
+    // Only fixed values reach this attribute; it colours the sheet's edge and head.
+    const unknownRisk = obj(report.risk).band === "unknown";
+    const verdict = effectiveVerdict(report);
+    sheet.dataset.verdict = unknownRisk && verdict !== "allow" ? "unknown" : verdict;
     sheet.replaceChildren(
       sheetHead(report),
       el(
@@ -480,6 +660,73 @@
     );
   }
 
+  // The record arrives when it scrolls into view: its parts rise in turn, the verdict lands like
+  // a stamp and the needle sweeps up to the score while the number counts with it.
+
+  let sheetIntro = null;
+  const sheetWatcher =
+    "IntersectionObserver" in window
+      ? new IntersectionObserver(
+          (entries) => {
+            if (sheetIntro && entries.some((entry) => entry.isIntersecting)) playSheetIntro();
+          },
+          { threshold: 0.12 },
+        )
+      : null;
+  if (sheetWatcher) sheetWatcher.observe(sheet);
+
+  function playSheetIntro() {
+    const run = sheetIntro;
+    sheetIntro = null;
+    if (run) run();
+  }
+
+  function introduceSheet() {
+    sheetIntro = null;
+    if (!anime || !sheetWatcher) return;
+    const parts = [...sheet.querySelectorAll(".sheet-head, .sheet-part")];
+    const word = sheet.querySelector(".verdict-word");
+    const gauge = sheet.querySelector(".gauge");
+    const needle = sheet.querySelector(".gauge-needle");
+    const value = sheet.querySelector(".gauge-value");
+    anime.utils.set(parts, { opacity: 0 });
+    if (word) anime.utils.set(word, { opacity: 0 });
+
+    sheetIntro = () => {
+      if (reducedMotion.matches) {
+        anime.animate(parts, { opacity: [0, 1], duration: 200, delay: anime.stagger(40), ease: EASE_OUT });
+        if (word) anime.animate(word, { opacity: [0, 1], duration: 200, ease: EASE_OUT });
+        return;
+      }
+      anime.animate(parts, { opacity: [0, 1], y: [10, 0], duration: 340, delay: anime.stagger(55), ease: EASE_OUT });
+      if (word) anime.animate(word, { opacity: [0, 1], scale: [1.12, 1], duration: 300, delay: 140, ease: EASE_OUT });
+      if (gauge && needle && value) {
+        const final = value.textContent;
+        const score = unit(final);
+        const counter = { v: 0 };
+        anime.utils.set(needle, { x: -gauge.clientWidth * score });
+        value.textContent = (0).toFixed(2);
+        anime.animate(needle, { x: 0, duration: 760, delay: 220, ease: EASE_OUT });
+        anime.animate(counter, {
+          v: score,
+          duration: 760,
+          delay: 220,
+          ease: EASE_OUT,
+          onUpdate: () => {
+            value.textContent = counter.v.toFixed(2);
+          },
+          onComplete: () => {
+            value.textContent = final;
+          },
+        });
+      }
+    };
+
+    // Already on screen (a report opened from the file button): play now.
+    const box = sheet.getBoundingClientRect();
+    if (box.top < window.innerHeight * 0.88 && box.bottom > 0) playSheetIntro();
+  }
+
   // Loading
 
   const provenance = document.getElementById("provenance");
@@ -488,12 +735,16 @@
   const samplesBox = document.getElementById("samples");
   const fileInput = document.getElementById("report-file");
 
-  function show(report, note) {
+  // ride: "now", or "later" to set the start state and leave the ride to the caller.
+  function show(report, note, ride = "now") {
     loadError.hidden = true;
     provenance.textContent = note;
     heroCommand.textContent = commandLine(report);
     renderTrack(report);
     renderSheet(report);
+    introduceSheet();
+    if (ride === "later" && moving()) prepare();
+    else startJourney(0);
   }
 
   function fail(message) {
@@ -608,8 +859,34 @@
   systemDark.addEventListener("change", paintToggle);
   paintToggle();
 
+  // First load: the hero settles in once, then the first package rides the belt. The ride waits
+  // for the typefaces, because they move the stations when they arrive.
+
+  function introduceHero() {
+    const parts = [...document.querySelectorAll("[data-intro], .track-figure")];
+    if (!anime || !parts.length) return;
+    if (reducedMotion.matches) {
+      anime.animate(parts, { opacity: [0, 1], duration: 240, delay: anime.stagger(60), ease: EASE_OUT });
+      return;
+    }
+    anime.animate(parts, { opacity: [0, 1], y: [14, 0], duration: 560, delay: anime.stagger(80), ease: EASE_OUT });
+  }
+
+  introduceHero();
   if (samples.length) {
     press(samples[0].id);
-    show(samples[0].report, samples[0].note);
+    const first = samples[0];
+    show(first.report, first.note, "later");
+    if (moving()) {
+      const fontsReady =
+        document.fonts && document.fonts.ready
+          ? Promise.race([document.fonts.ready, new Promise((resolve) => setTimeout(resolve, 900))])
+          : Promise.resolve();
+      fontsReady.then(() => {
+        // Skip it if the visitor has already picked another package.
+        const pressed = samplesBox.querySelector('[aria-pressed="true"]');
+        if (pressed && pressed.dataset.sample === first.id && !running) startJourney(450);
+      });
+    }
   }
 })();
