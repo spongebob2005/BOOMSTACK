@@ -73,3 +73,15 @@ def test_uncheckable_record_is_never_treated_as_verified(value):
 
 def test_sha256_hex_is_always_computed():
     assert verify(DATA, None, None).sha256 == hashlib.sha256(DATA).hexdigest()
+
+
+@pytest.mark.parametrize("value", ["md5-abc", "sha512-not*base64"])
+def test_shasum_never_rescues_an_uncheckable_integrity_value(value):
+    result = verify(DATA, value, hashlib.sha1(DATA).hexdigest())
+    assert result.status == "unverifiable"
+    assert integrity_finding(result).signal_id == "integrity.missing"
+
+
+@pytest.mark.parametrize("shasum", ["\x80", "not-a-digest", "ab" * 19])
+def test_malformed_shasum_is_unverifiable(shasum):
+    assert verify(DATA, None, shasum).status == "unverifiable"

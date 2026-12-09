@@ -126,3 +126,9 @@ def test_network_errors_become_fetch_errors():
 def test_registry_must_be_https():
     with pytest.raises(ValueError):
         RequestsFetcher("http://registry.npmjs.org", connect_timeout_s=1, read_timeout_s=1)
+
+
+def test_malformed_redirect_location_is_still_a_refused_redirect():
+    response = FakeResponse(status=301, headers={"Location": "http://[bad"})
+    with pytest.raises(RedirectRefused, match="malformed location"):
+        fetcher(FakeSession(response)).get(f"{REGISTRY}/a", accept="*/*", max_bytes=100)

@@ -81,3 +81,19 @@ def test_version_without_tarball_is_rejected():
     del doc["versions"]["5.2.1"]["dist"]["tarball"]
     with pytest.raises(RegistryError, match="tarball"):
         resolve(parse_spec("express@5.2.1"), doc)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("name", "other-package"), ("version", "9.9.9"), ("name", None)]
+)
+def test_entry_that_contradicts_its_own_key_is_refused(field, value):
+    doc = json.loads(json.dumps(DOC))
+    doc["versions"]["5.2.1"][field] = value
+    with pytest.raises(RegistryError, match="different package or version"):
+        resolve(parse_spec("express@5.2.1"), doc)
+
+
+def test_deeply_nested_packument_is_a_registry_error():
+    fetcher = FakeFetcher({f"{REGISTRY}/express": b"[" * 100_000})
+    with pytest.raises(RegistryError):
+        fetch_packument("express", registry=REGISTRY, fetcher=fetcher, max_bytes=10**6)

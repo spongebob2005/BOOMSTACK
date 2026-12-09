@@ -3,7 +3,9 @@
 npm records Subresource Integrity strings (``sha512-<base64>``, possibly several hashes separated
 by spaces) and, for old packages, only a sha1 ``shasum``. The strongest algorithm present decides:
 a weaker hash that happens to match cannot rescue a mismatch on a stronger one. A sha1-only match
-is accepted but reported, because sha1 collisions are practical. Comparison is constant-time.
+is accepted but reported, because sha1 collisions are practical. The legacy ``shasum`` field is
+used only when there is no ``integrity`` string at all: an ``integrity`` value that cannot be
+checked is reported as unverifiable, never rescued by a sha1 match. Comparison is constant-time.
 
 Verification happens before the archive is parsed, so bytes that differ from the registry's own
 record are never analysed or installed.
@@ -15,6 +17,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -25,6 +28,7 @@ ACQUISITION_VERSION = "0.1.0"
 
 # Strongest first.
 _ALGORITHMS = ("sha512", "sha384", "sha256", "sha1")
+_SHA1_HEX_RE = re.compile(r"[0-9a-f]{40}")
 
 IntegrityStatus = Literal["verified", "weak_sha1", "missing", "unverifiable", "mismatch"]
 
@@ -83,8 +87,12 @@ def verify(data: bytes, integrity: str | None, shasum: str | None) -> IntegrityR
     if "sha1" in hashes:
         matched = any(hmac.compare_digest(sha1.digest(), d) for d in hashes["sha1"])
         return result("weak_sha1" if matched else "mismatch", "sha1", integrity or "")
-    if shasum:
-        matched = hmac.compare_digest(sha1.hexdigest(), shasum.strip().lower())
+    if shasum and not (integrity or "").strip():
+        expected = shasum.strip().lower()
+        if not _SHA1_HEX_RE.fullmatch(expected):
+            # Registry text of any shape can arrive here; only a real sha1 digest is compared.
+            return result("unverifiable", None, shasum)
+        matched = hmac.compare_digest(sha1.hexdigest(), expected)
         return result("weak_sha1" if matched else "mismatch", "sha1", shasum)
 
     if integrity:

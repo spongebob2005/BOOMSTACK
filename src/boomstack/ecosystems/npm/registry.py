@@ -5,17 +5,19 @@ install document, because the abbreviated form omits the publish times the metad
 
 Everything in a packument comes from the network and is treated as untrusted. In particular, the
 resolved version must itself be strict semver and the tarball URL must be a string, because both
-later reach the npm command line and the fetcher.
+later reach the npm command line and the fetcher. The selected entry must also name the package
+and version it is filed under, so a scan is never recorded under an identity the registry's own
+metadata contradicts.
 """
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from ...acquisition.fetch import Fetcher, NotFound
+from ...untrusted import parse_json
 from .spec import PackageSpec, encode_name, is_exact_version
 
 
@@ -56,7 +58,7 @@ def fetch_packument(
     except NotFound as exc:
         raise PackageNotFound(f"package not found on {registry}: {name}") from exc
     try:
-        document = json.loads(body)
+        document = parse_json(body)
     except ValueError as exc:
         raise RegistryError(f"the registry returned invalid JSON for {name}") from exc
     if not isinstance(document, dict):
@@ -86,6 +88,10 @@ def resolve(spec: PackageSpec, packument: Mapping[str, Any]) -> Resolution:
     manifest = versions.get(version)
     if not isinstance(manifest, dict):
         raise VersionNotFound(f"{spec.name}@{version} is not published")
+    if manifest.get("name") != spec.name or manifest.get("version") != version:
+        raise RegistryError(
+            f"the registry entry for {spec.name}@{version} names a different package or version"
+        )
     dist = manifest.get("dist")
     tarball = dist.get("tarball") if isinstance(dist, dict) else None
     if not isinstance(tarball, str) or not tarball:

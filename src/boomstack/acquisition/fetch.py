@@ -58,6 +58,15 @@ def _origin(url: str) -> tuple[str, str, int]:
     return parts.scheme, host, port
 
 
+def _redirect_host(location: str) -> str:
+    # The Location header is server data and only used in a message; a malformed one must still
+    # end as a refused redirect rather than a parsing error.
+    try:
+        return urlsplit(location).hostname or "unknown host"
+    except ValueError:
+        return "a malformed location"
+
+
 class RequestsFetcher:
     """Fetcher backed by ``requests``, bound to one registry origin."""
 
@@ -117,7 +126,7 @@ class RequestsFetcher:
     def _read_body(response: requests.Response, max_bytes: int) -> bytes:
         status = response.status_code
         if 300 <= status < 400:
-            location = urlsplit(response.headers.get("Location", "")).hostname or "unknown host"
+            location = _redirect_host(response.headers.get("Location", ""))
             raise RedirectRefused(f"refusing a redirect (HTTP {status}) to {location}")
         if status == 404:
             raise NotFound("HTTP 404")

@@ -153,3 +153,10 @@ def test_name_helpers():
     assert is_unsafe_path("")
     assert is_unsafe_path("a/\x00b")
     assert not is_unsafe_path("package/..data/x.js")
+
+
+def test_deeply_nested_manifest_is_invalid_not_a_crash(config):
+    archive = make_tgz([Member("package/package.json", b"[" * 100_000)])
+    contents = read_archive(archive, config.limits)
+    assert "manifest.invalid" in signals(contents)
+    assert not contents.complete

@@ -3,11 +3,16 @@ import json
 import pytest
 
 from boomstack.acquisition.acquire import LocalFileError, acquire_local, acquire_registry
-from boomstack.acquisition.fetch import FetchError, ResponseTooLarge
+from boomstack.acquisition.fetch import (
+    FetchError,
+    RedirectRefused,
+    ResponseTooLarge,
+    UrlRefused,
+)
 from boomstack.ecosystems.npm.registry import PackageNotFound, VersionNotFound
 from boomstack.ecosystems.npm.spec import parse_spec
 from tests.conftest import REGISTRY, FakeFetcher, packument, serve
-from tests.fixtures.build_fixtures import build
+from tests.fixtures.build_fixtures import Member, build, make_tgz
 
 BENIGN = build("bs-fixture-benign")
 
@@ -95,8 +100,6 @@ def test_local_tarball_uses_a_computed_hash(config, tmp_path):
 
 
 def test_local_tarball_with_invalid_identity_is_named_unknown(config, tmp_path):
-    from tests.fixtures.build_fixtures import Member, make_tgz
-
     path = tmp_path / "pkg.tgz"
     bad = json.dumps({"name": "Bad Name & calc", "version": "^1"}).encode()
     path.write_bytes(make_tgz([Member("package/package.json", bad)]))
@@ -144,3 +147,95 @@ class _Response:
 
     def close(self):
         pass
+
+
+def _serve_doc(doc, tarball=BENIGN, raw=None):
+    url = doc["versions"]["1.0.0"]["dist"]["tarball"]
+    body = raw if raw is not None else json.dumps(doc).encode()
+    return FakeFetcher({f"{REGISTRY}/bs-fixture-benign": body, url: tarball})
+
+
+def _benign_doc():
+    return packument("bs-fixture-benign", {"1.0.0": BENIGN})
+
+
+@pytest.mark.parametrize(
+    "make_body",
+    [
+        lambda doc: b"not json",
+        lambda doc: b"[" * 100_000,
+        lambda doc: json.dumps({**doc, "name": "other"}).encode(),
+        lambda doc: json.dumps({**doc, "dist-tags": {"latest": "not-semver"}}).encode(),
+    ],
+    ids=["invalid-json", "deep-json", "wrong-document", "bad-tag-target"],
+)
+def test_malformed_registry_answer_is_an_incomplete_scan(config, make_body):
+    doc = _benign_doc()
+    result = acquire_registry(
+        parse_spec("bs-fixture-benign"), config, _serve_doc(doc, raw=make_body(doc))
+    )
+    assert not result.complete
+    assert [f.signal_id for f in result.findings] == ["acquisition.registry_invalid"]
+    assert stage_status(result) == {"resolution": "failed"}
+
+
+@pytest.mark.parametrize("field", ["name", "version"])
+def test_registry_entry_that_contradicts_itself_is_an_incomplete_scan(config, field):
+    doc = _benign_doc()
+    doc["versions"]["1.0.0"][field] = "other" if field == "name" else "9.9.9"
+    result = acquire_registry(parse_spec("bs-fixture-benign@1.0.0"), config, _serve_doc(doc))
+    assert not result.complete
+    assert [f.signal_id for f in result.findings] == ["acquisition.registry_invalid"]
+
+
+def test_missing_tarball_url_is_an_incomplete_scan(config):
+    doc = _benign_doc()
+    url = doc["versions"]["1.0.0"]["dist"].pop("tarball")
+    fetcher = FakeFetcher({f"{REGISTRY}/bs-fixture-benign": json.dumps(doc).encode(), url: BENIGN})
+    result = acquire_registry(parse_spec("bs-fixture-benign"), config, fetcher)
+    assert [f.signal_id for f in result.findings] == ["acquisition.registry_invalid"]
+
+
+@pytest.mark.parametrize(
+    ("error", "signal"),
+    [
+        (ResponseTooLarge("too big"), "archive.limit_exceeded"),
+        (RedirectRefused("redirect"), "acquisition.redirect_refused"),
+        (UrlRefused("refused"), "acquisition.host_mismatch"),
+    ],
+)
+def test_registry_failures_keep_their_own_signal(config, error, signal):
+    fetcher = FakeFetcher({f"{REGISTRY}/express": error})
+    result = acquire_registry(parse_spec("express"), config, fetcher)
+    assert not result.complete
+    assert [f.signal_id for f in result.findings] == [signal]
+
+
+@pytest.mark.parametrize(
+    ("name", "version"),
+    [("bs-fixture-other", "1.0.0"), ("bs-fixture-benign", "2.0.0"), ("bs-fixture-benign", None)],
+)
+def test_tarball_naming_another_package_or_version_is_an_incomplete_scan(config, name, version):
+    fields = {"name": name} if version is None else {"name": name, "version": version}
+    tarball = make_tgz(
+        [
+            Member("package/package.json", json.dumps(fields).encode()),
+            Member("package/index.js", b"module.exports = 1;\n"),
+        ]
+    )
+    fetcher = serve("bs-fixture-benign", {"1.0.0": tarball})
+    result = acquire_registry(parse_spec("bs-fixture-benign"), config, fetcher)
+    assert not result.complete
+    assert [f.signal_id for f in result.findings] == ["manifest.identity_mismatch"]
+    assert result.artifact.identity.spec == "bs-fixture-benign@1.0.0"
+
+
+@pytest.mark.parametrize("version", ["v1.0.0", "1.0.0+build.7"])
+def test_version_parts_npm_cleans_on_publish_are_not_a_mismatch(config, version):
+    fields = {"name": "bs-fixture-benign", "version": version}
+    tarball = make_tgz([Member("package/package.json", json.dumps(fields).encode())])
+    result = acquire_registry(
+        parse_spec("bs-fixture-benign"), config, serve("bs-fixture-benign", {"1.0.0": tarball})
+    )
+    assert result.complete
+    assert result.findings == ()

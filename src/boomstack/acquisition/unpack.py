@@ -14,7 +14,6 @@ package must never look like a clean one.
 from __future__ import annotations
 
 import io
-import json
 import re
 import tarfile
 import zlib
@@ -24,6 +23,7 @@ from pathlib import PurePosixPath
 
 from ..config import Limits
 from ..models import ArchiveContents, ArchiveFile, Evidence, PluginFinding, Severity
+from ..untrusted import parse_json
 from .integrity import ACQUISITION_PLUGIN_ID, ACQUISITION_VERSION
 
 MB = 1024 * 1024
@@ -294,7 +294,7 @@ def _check_manifest(contents: ArchiveContents) -> list[PluginFinding]:
             )
         ]
     try:
-        parsed = json.loads(manifest.text or "")
+        parsed = parse_json(manifest.text or "")
     except ValueError:
         parsed = None
     if not isinstance(parsed, dict):

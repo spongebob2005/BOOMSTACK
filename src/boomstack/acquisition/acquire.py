@@ -4,17 +4,26 @@ The stages run in a fixed order: resolution (registry only), download, integrity
 that fails stops the chain and is recorded as a finding with ``complete = False``, so later stages
 never analyse bytes that were not verified. Errors the user must fix (an unknown package or
 version, an unreadable local path) are raised instead, for the CLI to report as usage errors.
+Anything else the registry sends that cannot be used, malformed or contradictory, is a failed
+stage, never an exception: registry data is untrusted input.
 """
 
 from __future__ import annotations
 
-import json
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..config import Config
-from ..ecosystems.npm.registry import Resolution, fetch_packument, resolve
+from ..ecosystems.npm.registry import (
+    PackageNotFound,
+    RegistryError,
+    Resolution,
+    VersionNotFound,
+    fetch_packument,
+    resolve,
+)
 from ..ecosystems.npm.spec import PackageSpec, is_exact_version, is_valid_name
 from ..models import (
     ArchiveContents,
@@ -26,6 +35,7 @@ from ..models import (
     StageResult,
     StageStatus,
 )
+from ..untrusted import parse_json
 from .fetch import Fetcher, FetchError
 from .integrity import (
     ACQUISITION_PLUGIN_ID,
@@ -37,6 +47,10 @@ from .integrity import (
 from .unpack import MB, read_archive
 
 UNKNOWN = "unknown"
+
+# npm cleans a version on publish ("v1.0.0" -> "1.0.0", build metadata dropped), so the registry's
+# record and the tarball's own package.json may legitimately differ in these parts only.
+_VERSION_NOISE_RE = re.compile(r"^[v=\s]+|\+.*$")
 
 
 class LocalFileError(Exception):
@@ -93,16 +107,31 @@ def acquire_registry(spec: PackageSpec, config: Config, fetcher: Fetcher) -> Acq
             fetcher=fetcher,
             max_bytes=limits.max_packument_mb * MB,
         )
+        resolution = resolve(spec, packument)
+    except (PackageNotFound, VersionNotFound):
+        raise
     except FetchError as exc:
+        # A plain FetchError is a network failure or an error status; subclasses (size cap,
+        # redirect, refused URL) keep their own signal so the report says what happened.
+        signal = "acquisition.registry_unreachable" if type(exc) is FetchError else exc.signal_id
         stages.record("resolution", "failed", str(exc))
         finding = _failure(
-            "acquisition.registry_unreachable",
+            signal,
             config.registry,
-            "The registry could not be reached, so the package was not checked.",
+            "The registry did not return a usable answer, so the package was not checked.",
             str(exc),
         )
         return Acquisition(None, None, None, (finding,), tuple(stages.done), complete=False)
-    resolution = resolve(spec, packument)
+    except RegistryError as exc:
+        stages.record("resolution", "failed", str(exc))
+        finding = _failure(
+            "acquisition.registry_invalid",
+            config.registry,
+            "The registry's answer was malformed or contradicted itself, so the package was "
+            "not checked.",
+            str(exc),
+        )
+        return Acquisition(None, None, None, (finding,), tuple(stages.done), complete=False)
     stages.record("resolution", "ok", f"{spec} -> {resolution.version}")
 
     identity = PackageIdentity("npm", resolution.name, resolution.version, config.registry)
@@ -145,10 +174,15 @@ def acquire_registry(spec: PackageSpec, config: Config, fetcher: Fetcher) -> Acq
     stages.record("integrity", status, f"{check.algorithm or 'no hash'}: {check.status}")
 
     contents = read_archive(data, limits)
-    stages.record("unpack", "ok" if contents.complete else "warn", f"{len(contents.files)} entries")
     findings.extend(contents.findings)
+    complete = contents.complete
+    mismatch = _identity_mismatch(contents, resolution)
+    if mismatch:
+        findings.append(mismatch)
+        complete = False
+    stages.record("unpack", "ok" if complete else "warn", f"{len(contents.files)} entries")
     return Acquisition(
-        artifact, contents, resolution, tuple(findings), tuple(stages.done), contents.complete
+        artifact, contents, resolution, tuple(findings), tuple(stages.done), complete
     )
 
 
@@ -188,15 +222,61 @@ def acquire_local(path: Path, config: Config) -> Acquisition:
     )
 
 
+def _read_manifest(contents: ArchiveContents) -> dict | None:
+    """The tarball's own package.json as a dict, or None if it is missing or unreadable."""
+    entry = contents.get(f"{contents.root}/package.json")
+    if entry is None or entry.text is None:
+        return None
+    try:
+        manifest = parse_json(entry.text)
+    except ValueError:
+        return None
+    return manifest if isinstance(manifest, dict) else None
+
+
+def _identity_mismatch(contents: ArchiveContents, resolution: Resolution) -> PluginFinding | None:
+    """A finding when the tarball's package.json names another package or version.
+
+    The registry's metadata and the tarball's manifest are separate documents, and the registry
+    does not require them to agree. A tarball that claims a different identity must not be
+    reported as a clean scan of the requested one. A missing or unreadable manifest is already
+    reported by the archive reader.
+    """
+    manifest = _read_manifest(contents)
+    if manifest is None:
+        return None
+    name = manifest.get("name")
+    version = manifest.get("version")
+    if (
+        name == resolution.name
+        and isinstance(version, str)
+        and _VERSION_NOISE_RE.sub("", version) == _VERSION_NOISE_RE.sub("", resolution.version)
+    ):
+        return None
+    return PluginFinding(
+        plugin_id=ACQUISITION_PLUGIN_ID,
+        plugin_version=ACQUISITION_VERSION,
+        status="finding",
+        signal_id="manifest.identity_mismatch",
+        severity=Severity.HIGH,
+        confidence=1.0,
+        evidence=(
+            Evidence(
+                "file",
+                f"{contents.root}/package.json",
+                f"name {name!r}, version {version!r}",
+            ),
+        ),
+        explanation=(
+            f"The tarball's package.json does not name {resolution.name}@{resolution.version}, "
+            "the package and version the registry resolved."
+        ),
+    )
+
+
 def _manifest_identity(contents: ArchiveContents) -> tuple[str, str]:
     """Name and version from the tarball's own package.json, or "unknown" if they are invalid."""
-    entry = contents.get(f"{contents.root}/package.json")
-    try:
-        manifest = json.loads(entry.text or "") if entry else {}
-    except ValueError:
-        manifest = {}
-    if not isinstance(manifest, dict):
-        manifest = {}
+    manifest = _read_manifest(contents) or {}
     name = manifest.get("name")
     version = manifest.get("version")
     return (
