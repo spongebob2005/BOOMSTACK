@@ -104,6 +104,8 @@ class ExceptionResult:
     findings: tuple[PluginFinding, ...]  # what remains to be scored
     applied: tuple[str, ...]  # ids of exceptions that waived at least one finding
     notes: tuple[PluginFinding, ...]  # policy findings, such as an expired exception
+    # Each removed finding with the id of the exception that removed it, for the report.
+    waived: tuple[tuple[PluginFinding, str], ...] = ()
 
 
 def load_policy(path: Path | None = None) -> Policy:
@@ -163,6 +165,7 @@ def apply_exceptions(
 
     kept: list[PluginFinding] = []
     applied: list[str] = []
+    waived: list[tuple[PluginFinding, str]] = []
     for finding in findings:
         waiver = next((e for e in active if e.waives(finding)), None)
         # Checked again here, not only when the policy is loaded, so no way of building a policy
@@ -170,9 +173,11 @@ def apply_exceptions(
         allowed = finding.signal_id is not None and is_waivable(finding.signal_id)
         if waiver is None or finding.status != "finding" or not allowed:
             kept.append(finding)
-        elif waiver.id not in applied:
+            continue
+        waived.append((finding, waiver.id))
+        if waiver.id not in applied:
             applied.append(waiver.id)
-    return ExceptionResult(tuple(kept), tuple(applied), notes)
+    return ExceptionResult(tuple(kept), tuple(applied), notes, tuple(waived))
 
 
 def decide(

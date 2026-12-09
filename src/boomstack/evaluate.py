@@ -7,8 +7,9 @@ and the policy still decides, so a tampered package is blocked rather than left 
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from .acquisition.acquire import UNKNOWN, Acquisition
@@ -33,6 +34,12 @@ class Evaluation:
     exceptions: ExceptionResult
     assessment: RiskAssessment
     decision: PolicyDecision
+    # Milliseconds spent in each step that ran: features, plugins, risk (rules included), policy.
+    durations_ms: Mapping[str, int] = field(default_factory=dict)
+
+
+def _elapsed_ms(started: float) -> int:
+    return int((time.perf_counter() - started) * 1000)
 
 
 def evaluate(
@@ -55,12 +62,17 @@ def evaluate(
     complete = acquisition.complete
     extraction = None
     plugin_run = None
+    durations: dict[str, int] = {}
 
     if acquisition.contents is not None:
+        started = time.perf_counter()
         extraction = extract(acquisition.contents, config.limits)
+        durations["features"] = _elapsed_ms(started)
         packument = acquisition.resolution.packument if acquisition.resolution else None
         context = AnalysisContext(identity, acquisition.contents, extraction, packument, now)
+        started = time.perf_counter()
         plugin_run = run_plugins(builtin_plugins() if plugins is None else plugins, context)
+        durations["plugins"] = _elapsed_ms(started)
         findings.extend(plugin_run.findings)
         complete = complete and plugin_run.complete
 
@@ -76,6 +88,7 @@ def evaluate(
     exceptions = apply_exceptions(
         policy, identity, findings, now.date(), identity_verified=verified
     )
+    started = time.perf_counter()
     assessment = assess(
         identity,
         [*exceptions.findings, *exceptions.notes],
@@ -83,5 +96,8 @@ def evaluate(
         complete=complete,
         install_time_files=extraction.script_files if extraction else frozenset(),
     )
+    durations["risk"] = _elapsed_ms(started)
+    started = time.perf_counter()
     decision = decide(policy, assessment, mode, exceptions.applied, identity_verified=verified)
-    return Evaluation(identity, extraction, plugin_run, exceptions, assessment, decision)
+    durations["policy"] = _elapsed_ms(started)
+    return Evaluation(identity, extraction, plugin_run, exceptions, assessment, decision, durations)
