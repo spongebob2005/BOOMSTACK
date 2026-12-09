@@ -336,6 +336,38 @@
   // createRecord(root): root is the article the inspection record is drawn into.
   // Returns { render(report) }; the record animates in when it scrolls into view.
   function createRecord(root) {
+    // Helpers for the record. Every value a report holds is marked with data-field="<its path>",
+    // so a check can prove each field of the contract is on screen (tools/viewer-check.js).
+
+    const PLUGIN_STATUSES = ["finding", "no_finding", "skipped", "error"];
+    const PLUGIN_WORDS = { finding: "found something", no_finding: "nothing found", skipped: "skipped", error: "error" };
+    const isMissing = (value) => value === null || value === undefined;
+    const orNone = (value, word = "none") => (isMissing(value) || value === "" ? word : text(value));
+    const yesNo = (value) => (value === true ? "yes" : value === false ? "no" : orNone(value));
+    const ms = (value) => (isMissing(value) ? "none" : `${text(value)} ms`);
+    const field = (path, tag, props, ...children) => el(tag, { ...props, "data-field": path }, ...children);
+
+    // One fact: a term and its value in a dl.
+    const fact = (path, term, ...value) =>
+      el("div", { class: "fact" }, el("dt", {}, term), field(path, "dd", {}, ...value));
+
+    // A record part: a heading that names it and links to where format.html explains its fields.
+    function part(id, path, title, anchor, ...children) {
+      return el(
+        "section",
+        { class: "sheet-part", id, "data-field": path, "aria-labelledby": `${id}-title` },
+        el(
+          "div",
+          { class: "part-head" },
+          el("h3", { id: `${id}-title` }, title),
+          el("a", { class: "part-ref", href: `format.html#${anchor}` }, "Field reference", el("span", { class: "visually-hidden" }, `: ${anchor}`)),
+        ),
+        ...children,
+      );
+    }
+
+    const missing = (what) => el("p", { class: "part-note" }, `${what} is not in this report.`);
+
     // The report sheet
 
     const sheet = root;
@@ -346,40 +378,34 @@
       const verdict = effectiveVerdict(report);
       sheet.dataset.verdict = unknownRisk && verdict !== "allow" ? "unknown" : verdict;
       sheet.replaceChildren(
-        sheetHead(report),
+        summaryPart(report),
         el(
           "div",
           { class: "sheet-body" },
+          pipelinePart(report),
           riskPart(report),
           findingsPart(report),
-          rulesAndPackagePart(report),
+          checksPart(report),
+          packagePart(report),
+          featuresPart(report),
           installPart(report),
-          notCheckedPart(report),
+          limitationsPart(report),
           rawPart(report),
         ),
       );
     }
 
-    function sheetHead(report) {
+    function verdictNotes(report) {
       const decision = obj(report.decision);
-      const target = obj(report.target);
       const verdict = effectiveVerdict(report);
       const action = known(decision.action, ACTIONS);
-
-      const where = target.kind === "local" ? "local tarball" : "npm registry";
-      const meta = [
-        `${report.command === "install" ? "Install" : "Scan"} from the ${where}`,
-        `${text(report.mode)} mode`,
-        `generated ${text(report.generated_at)}`,
-        `exit code ${text(report.exit_code)} (${EXIT_MEANINGS[report.exit_code] || "unknown"})`,
-      ];
-
-      let rule = `Rule ${text(decision.rule_id)} in policy ${text(decision.policy_version)}`;
-      if (decision.policy_source && decision.policy_source !== "builtin") {
-        rule += ` (${text(decision.policy_source)})`;
+      const notes = [];
+      if (obj(report.risk).band === "unknown") {
+        notes.push(el("p", { class: "risk-unknown" }, "Risk unknown: the scan did not finish"));
       }
-      rule += ".";
-      const notes = [el("p", { class: "verdict-rule" }, rule)];
+      let rule = `Rule ${orNone(decision.rule_id)} in policy ${orNone(decision.policy_version)}`;
+      if (decision.policy_source && decision.policy_source !== "builtin") rule += ` (${text(decision.policy_source)})`;
+      notes.push(el("p", { class: "verdict-rule" }, `${rule}.`));
       if (action === "warn" && verdict === "block") {
         notes.push(
           el(
@@ -391,35 +417,117 @@
           ),
         );
       } else if (action === "warn" && verdict === "allow") {
-        notes.push(
-          el("p", { class: "verdict-rule" }, "The policy said Warn and the user confirmed it."),
-        );
-      }
-      if (obj(report.risk).band === "unknown") {
-        notes.unshift(el("p", { class: "risk-unknown" }, "Risk unknown: the scan did not finish"));
+        notes.push(el("p", { class: "verdict-rule" }, "The policy said Warn and the user confirmed it."));
       }
       if (decision.exception_id) {
         notes.push(el("p", { class: "verdict-rule" }, `Exception applied: ${text(decision.exception_id)}.`));
       }
+      return notes;
+    }
+
+    function summaryPart(report) {
+      const decision = obj(report.decision);
+      const tool = obj(report.tool);
+      const verdict = effectiveVerdict(report);
+      const action = known(decision.action, ACTIONS);
+      const word = (value, kind) => (kind === "other" ? orNone(value) : VERDICT_WORDS[kind]);
+      const confirmed =
+        decision.confirmed_by_user === true
+          ? "yes"
+          : decision.confirmed_by_user === false
+            ? "no, declined"
+            : "not asked";
 
       return el(
         "header",
-        { class: "sheet-head" },
+        { class: "sheet-head", id: "rec-summary", "aria-labelledby": "rec-summary-title" },
         el(
           "div",
-          {},
-          el("p", { class: "package-name" }, subject(report)),
-          el("p", { class: "package-meta" }, meta.join(", ")),
+          { class: "sheet-head-main" },
+          el(
+            "div",
+            {},
+            el("p", { class: "package-name", id: "rec-summary-title" }, subject(report)),
+            el(
+              "p",
+              { class: "package-meta" },
+              field("command", "code", {}, commandLine(report)),
+            ),
+          ),
+          el(
+            "div",
+            { class: "verdict" },
+            field("decision.effective_action", "span", { class: "verdict-word", "data-verdict": verdict }, word(decision.effective_action, verdict)),
+            verdictNotes(report),
+          ),
         ),
         el(
           "div",
-          { class: "verdict" },
+          { class: "head-facts" },
           el(
-            "span",
-            { class: "verdict-word", "data-verdict": verdict },
-            verdict === "other" ? text(decision.effective_action) : VERDICT_WORDS[verdict],
+            "div",
+            {},
+            el("h3", { class: "facts-title" }, "Run ", el("a", { class: "part-ref", href: "format.html#top-level" }, "Field reference", el("span", { class: "visually-hidden" }, ": top-level fields"))),
+            el(
+              "dl",
+              { class: "facts" },
+              fact("mode", "Mode", orNone(report.mode)),
+              fact("exit_code", "Exit code", `${orNone(report.exit_code)}, ${EXIT_MEANINGS[report.exit_code] || "unknown code"}`),
+              fact("generated_at", "Generated", el("time", { datetime: text(report.generated_at) }, orNone(report.generated_at))),
+              fact("duration_ms", "Took", ms(report.duration_ms)),
+              fact("tool", "Tool", field("tool.name", "span", {}, orNone(tool.name)), " ", field("tool.version", "span", {}, orNone(tool.version))),
+              fact("schema", "Format", el("code", {}, orNone(report.schema))),
+            ),
           ),
-          notes,
+          field(
+            "decision",
+            "div",
+            {},
+            el("h3", { class: "facts-title" }, "Decision ", el("a", { class: "part-ref", href: "format.html#decision" }, "Field reference", el("span", { class: "visually-hidden" }, ": decision"))),
+            el(
+              "dl",
+              { class: "facts" },
+              fact("decision.action", "Policy said", word(decision.action, action)),
+              fact("decision.confirmed_by_user", "Confirmed", confirmed),
+              fact("decision.rule_id", "Rule", el("code", {}, orNone(decision.rule_id))),
+              fact("decision.policy_version", "Policy", orNone(decision.policy_version)),
+              fact("decision.policy_source", "Policy from", orNone(decision.policy_source)),
+              fact("decision.policy_sha256", "Policy hash", el("code", { class: "hash" }, orNone(decision.policy_sha256))),
+              fact("decision.exception_id", "Exception", orNone(decision.exception_id)),
+            ),
+          ),
+        ),
+      );
+    }
+
+    function pipelinePart(report) {
+      const stages = list(report.stages).map(obj);
+      const rows = stages.map((stage) => {
+        const status = known(stage.status, STAGE_STATUSES);
+        return field(
+          "stages[]",
+          "tr",
+          {},
+          el("th", { scope: "row" }, field("stages[].label", "span", {}, orNone(stage.label)), " ", field("stages[].id", "code", { class: "stage-id" }, orNone(stage.id))),
+          el("td", {}, field("stages[].status", "span", { class: "status-word", "data-status": status }, status === "other" ? orNone(stage.status) : STATUS_WORDS[status])),
+          field("stages[].detail", "td", { class: "detail" }, orNone(stage.detail, "")),
+          field("stages[].duration_ms", "td", { class: "num" }, ms(stage.duration_ms)),
+        );
+      });
+      return part(
+        "rec-pipeline",
+        "stages",
+        "Pipeline",
+        "stages",
+        el(
+          "div",
+          { class: "table-wrap" },
+          el(
+            "table",
+            { class: "stage-table" },
+            el("thead", {}, el("tr", {}, ["Stage", "Status", "What happened", "Time"].map((h) => el("th", { scope: "col" }, h)))),
+            el("tbody", {}, rows),
+          ),
         ),
       );
     }
@@ -428,6 +536,7 @@
       const risk = obj(report.risk);
       const thresholds = obj(risk.thresholds);
       const components = obj(risk.components);
+      const ml = obj(risk.ml);
       const band = known(risk.band, BANDS);
       const medium = unit(thresholds.medium);
       const t1 = unit(thresholds.t1);
@@ -435,212 +544,429 @@
       const pct = (value) => `${(unit(value) * 100).toFixed(2)}%`;
       // Keep a label near either end of the scale inside the gauge.
       const edge = (value) => (unit(value) > 0.92 ? "end" : unit(value) < 0.08 ? "start" : null);
+      const component = (value) => (isMissing(value) ? "off" : fixed(value));
 
-      const tick = (value, label) =>
-        el("span", { class: "gauge-tick", style: { left: pct(value) } },
-          el("span", { class: "gauge-tick-label" }, label));
+      const tick = (path, value, label) =>
+        field(path, "span", { class: "gauge-tick", style: { left: pct(value) } }, el("span", { class: "gauge-tick-label" }, label));
 
-      const gauge = el(
+      const gauge = field(
+        "risk.thresholds",
         "div",
         {
           class: "gauge",
           role: "img",
-          "aria-label": `Risk score ${fixed(risk.score)} of 1, band ${text(risk.band)}. Warn from ${fixed(t1)}, block from ${fixed(t2)}; placeholder thresholds.`,
+          "aria-label": `Risk score ${fixed(risk.score)} of 1, band ${text(risk.band)}. Warn from ${fixed(t1)}, block from ${fixed(t2)}.`,
         },
         el("span", { class: "gauge-zone warn", style: { left: pct(t1), width: `${(unit(t2 - t1) * 100).toFixed(2)}%` } }),
         el("span", { class: "gauge-zone block", style: { left: pct(t2), right: "0" } }),
-        tick(medium, `medium ${fixed(medium)}`),
-        tick(t1, `t1 ${fixed(t1)}, warn`),
-        tick(t2, `t2 ${fixed(t2)}, block`),
+        tick("risk.thresholds.medium", medium, `medium ${fixed(medium)}`),
+        tick("risk.thresholds.t1", t1, `t1 ${fixed(t1)}, warn`),
+        tick("risk.thresholds.t2", t2, `t2 ${fixed(t2)}, block`),
         el("span", { class: "gauge-needle", "data-band": band, style: { left: pct(risk.score) } },
           el("span", { class: "gauge-value", "data-edge": edge(risk.score) }, fixed(risk.score))),
       );
 
-      const part = el(
-        "section",
-        { class: "sheet-part", "aria-label": "Risk score" },
-        el("h3", {}, `Risk score ${fixed(risk.score)}, band ${band === "other" ? text(risk.band) : band}`),
+      const families = Object.entries(obj(risk.family_scores)).sort((a, b) => unit(b[1]) - unit(a[1]));
+      const familyList = field(
+        "risk.family_scores",
+        "div",
+        {},
+        el("h4", {}, "By family"),
+        families.length
+          ? el(
+              "ul",
+              { class: "bars" },
+              families.map(([name, score]) =>
+                el(
+                  "li",
+                  {},
+                  el("span", { class: "bar-name" }, name),
+                  el("span", { class: "bar", "aria-hidden": "true" }, el("span", { class: "bar-fill", style: { width: pct(score) } })),
+                  el("span", { class: "num" }, fixed(score)),
+                ),
+              ),
+            )
+          : el("p", { class: "part-note" }, "No family scored anything."),
+      );
+
+      const incomplete = list(risk.incomplete_reasons);
+      const rules = list(risk.rules_fired).map(obj);
+      const reasons = list(risk.reasons);
+
+      const result = part(
+        "rec-risk",
+        "risk",
+        el("span", {}, "Risk score ", field("risk.score", "span", {}, fixed(risk.score)), ", band ", field("risk.band", "span", {}, band === "other" ? orNone(risk.band) : band)),
+        "risk",
         el(
           "p",
           { class: "part-note" },
-          `s = ${text(risk.aggregation)}. The thresholds t1 and t2 are placeholders`,
-          thresholds.calibrated === true ? "." : " that have not been calibrated, so the score is a ranking, not a probability.",
-        ),
-        gauge,
-        el(
-          "dl",
-          { class: "score-line" },
-          el("div", {}, el("dt", {}, "Rules"), el("dd", {}, fixed(components.s_rule))),
-          el("div", {}, el("dt", {}, "Plugins"), el("dd", {}, fixed(components.s_plugin))),
-          el(
-            "div",
+          "s = ",
+          field("risk.aggregation", "code", {}, orNone(risk.aggregation)),
+          ". ",
+          field(
+            "risk.thresholds.calibrated",
+            "span",
             {},
-            el("dt", {}, "ML model"),
-            el("dd", {}, components.s_ml === null || components.s_ml === undefined ? "off" : fixed(components.s_ml)),
+            thresholds.calibrated === true
+              ? "The thresholds are calibrated."
+              : "The thresholds t1 and t2 are placeholders that have not been calibrated, so the score is a ranking, not a probability.",
           ),
         ),
+        gauge,
       );
 
-      const reasons = list(risk.incomplete_reasons);
       if (band === "unknown" || risk.complete === false) {
-        part.append(
+        result.append(
           el(
             "div",
             { class: "callout unknown" },
             el("strong", {}, "Unknown is not safe. "),
             "The scan did not finish, so this score covers only what was checked.",
-            reasons.length ? el("ul", {}, reasons.map((r) => el("li", {}, text(r)))) : null,
           ),
         );
       }
-      return part;
+
+      result.append(
+        el(
+          "div",
+          { class: "risk-grid" },
+          el(
+            "div",
+            {},
+            el("h4", {}, "Parts of the score"),
+            el(
+              "dl",
+              { class: "facts" },
+              field(
+                "risk.components",
+                "div",
+                { class: "fact-group" },
+                fact("risk.components.s_rule", "From rules, s_rule", component(components.s_rule)),
+                fact("risk.components.s_plugin", "From plugins, s_plugin", component(components.s_plugin)),
+                fact("risk.components.s_ml", "From the model, s_ml", component(components.s_ml)),
+              ),
+              fact("risk.complete", "Scan finished", yesNo(risk.complete)),
+              fact(
+                "risk.incomplete_reasons",
+                "Gaps",
+                incomplete.length
+                  ? el("ul", { class: "plain-list" }, incomplete.map((r) => field("risk.incomplete_reasons[]", "li", {}, text(r))))
+                  : "none",
+              ),
+              fact("risk.ml", "ML model", field("risk.ml.enabled", "span", {}, ml.enabled === true ? "on" : "off"), ": ", field("risk.ml.reason", "span", {}, orNone(ml.reason))),
+            ),
+          ),
+          familyList,
+        ),
+        el(
+          "div",
+          { class: "risk-grid" },
+          field(
+            "risk.rules_fired",
+            "div",
+            {},
+            el("h4", {}, rules.length ? "Rules fired" : "No rules fired"),
+            rules.length
+              ? el(
+                  "ul",
+                  { class: "plain-list" },
+                  rules.map((r) =>
+                    field("risk.rules_fired[]", "li", {},
+                      field("risk.rules_fired[].id", "code", {}, orNone(r.id)),
+                      " sets the score to at least ", field("risk.rules_fired[].score", "span", { class: "num" }, fixed(r.score)), ": ",
+                      field("risk.rules_fired[].description", "span", {}, orNone(r.description)),
+                    ),
+                  ),
+                )
+              : el("p", { class: "part-note" }, "Rules are fixed combinations that set a floor on the score, such as an install script that downloads and runs code."),
+          ),
+          field(
+            "risk.reasons",
+            "div",
+            {},
+            el("h4", {}, "Top reasons"),
+            reasons.length
+              ? el("ol", { class: "plain-list numbered" }, reasons.map((r) => field("risk.reasons[]", "li", {}, text(r))))
+              : el("p", { class: "part-note" }, "None given."),
+          ),
+        ),
+      );
+      return result;
     }
 
     function findingsPart(report) {
-      const findings = list(report.findings).map(obj);
-      const part = el("section", { class: "sheet-part", "aria-label": "Findings" });
+      if (!Array.isArray(report.findings)) return part("rec-findings", "findings", "Findings", "findings", missing("The findings list"));
+      const findings = report.findings.map(obj);
       const counted = findings.filter((f) => f.counted).length;
-      part.append(el("h3", {}, findings.length ? `Findings: ${findings.length}, ${counted} counted in the score` : "No findings"));
       if (!findings.length) {
-        part.append(
+        return part(
+          "rec-findings",
+          "findings",
+          "No findings",
+          "findings",
           el("p", { class: "part-note" }, "None of the checks fired. That is not proof the package is safe: see what was not checked below."),
         );
-        return part;
       }
-      part.append(
-        el("p", { class: "part-note" }, "Strongest first. Only the strongest finding of each group counts; the rest are shown so you can see all the evidence."),
-      );
-
-      const rows = findings.map((finding) => {
+      const items = findings.map((finding) => {
         const severity = known(finding.severity, SEVERITIES);
         const evidence = list(finding.evidence).map(obj);
-        const first = evidence[0] || {};
         const flags = [];
         if (finding.in_script) flags.push(el("span", { class: "flag install-time" }, "runs at install"));
         if (finding.suppressed_by) flags.push(el("span", { class: "flag" }, `waived by ${text(finding.suppressed_by)}`));
         else if (!finding.counted) flags.push(el("span", { class: "flag" }, "not counted"));
 
-        return el(
-          "tr",
-          { class: finding.counted ? null : "row-quiet" },
-          el("td", {}, el("span", { class: "severity", "data-severity": severity }, severity === "other" ? text(finding.severity) : severity)),
-          el("td", {}, el("span", { class: "signal" }, text(finding.signal_id))),
-          el("td", {}, el("span", { class: "location" }, text(first.location))),
+        return field(
+          "findings[]",
+          "li",
+          { class: finding.counted ? "finding" : "finding row-quiet" },
+          el("div", { class: "finding-severity" },
+            field("findings[].severity", "span", { class: "severity", "data-severity": severity }, severity === "other" ? orNone(finding.severity) : severity)),
           el(
-            "td",
-            {},
-            el("span", { class: "explanation" }, text(finding.explanation)),
-            first.excerpt ? el("code", { class: "excerpt" }, text(first.excerpt)) : null,
-            flags.length ? el("span", { class: "flags" }, flags) : null,
+            "div",
+            { class: "finding-body" },
+            el("p", { class: "finding-title" },
+              field("findings[].signal_id", "span", { class: "signal" }, orNone(finding.signal_id)),
+              flags.length ? el("span", { class: "flags" }, flags) : null),
+            field("findings[].explanation", "p", { class: "explanation" }, orNone(finding.explanation, "")),
+            field(
+              "findings[].evidence",
+              "ul",
+              { class: "evidence" },
+              evidence.map((item) =>
+                field("findings[].evidence[]", "li", {},
+                  field("findings[].evidence[].kind", "span", { class: "evidence-kind" }, orNone(item.kind)),
+                  " ",
+                  field("findings[].evidence[].location", "span", { class: "location" }, orNone(item.location)),
+                  item.excerpt
+                    ? field("findings[].evidence[].excerpt", "code", { class: "excerpt" }, text(item.excerpt))
+                    : field("findings[].evidence[].excerpt", "span", { class: "excerpt-none" }, "no excerpt"),
+                ),
+              ),
+            ),
+            el(
+              "dl",
+              { class: "finding-facts" },
+              fact("findings[].id", "ID", orNone(finding.id)),
+              fact("findings[].family", "Family", orNone(finding.family)),
+              fact("findings[].group", "Group", orNone(finding.group)),
+              fact("findings[].plugin_id", "Plugin", orNone(finding.plugin_id)),
+              fact("findings[].plugin_version", "Version", orNone(finding.plugin_version)),
+              fact("findings[].confidence", "Confidence", fixed(finding.confidence)),
+              fact("findings[].weight", "Weight", fixed(finding.weight)),
+              fact("findings[].contribution", "Contribution", fixed(finding.contribution)),
+              fact("findings[].counted", "Counted", yesNo(finding.counted)),
+              fact("findings[].suppressed_by", "Waived by", orNone(finding.suppressed_by)),
+              fact("findings[].in_script", "In an install script", yesNo(finding.in_script)),
+            ),
           ),
         );
       });
+      return part(
+        "rec-findings",
+        "findings",
+        `Findings: ${findings.length}, ${counted} counted in the score`,
+        "findings",
+        el("p", { class: "part-note" }, "Strongest first. Only the strongest finding of each group counts; the rest are shown so you can see all the evidence."),
+        el("ol", { class: "finding-list" }, items),
+      );
+    }
 
-      part.append(
+    function checksPart(report) {
+      if (!Array.isArray(report.plugins)) return part("rec-checks", "plugins", "Plugins", "plugins", missing("The plugin list"));
+      const plugins = report.plugins.map(obj);
+      if (!plugins.length) {
+        return part("rec-checks", "plugins", "Plugins", "plugins", el("p", { class: "part-note" }, "No plugin ran, so nothing was checked by a plugin."));
+      }
+      const rows = plugins.map((plugin) => {
+        const status = known(plugin.status, PLUGIN_STATUSES);
+        return field(
+          "plugins[]",
+          "tr",
+          {},
+          el("th", { scope: "row" }, field("plugins[].id", "code", {}, orNone(plugin.id))),
+          field("plugins[].version", "td", {}, orNone(plugin.version)),
+          field("plugins[].mandatory", "td", {}, plugin.mandatory === true ? "required" : plugin.mandatory === false ? "optional" : orNone(plugin.mandatory)),
+          el("td", {}, field("plugins[].status", "span", { class: "status-word", "data-status": status }, status === "other" ? orNone(plugin.status) : PLUGIN_WORDS[status])),
+          field("plugins[].duration_ms", "td", { class: "num" }, ms(plugin.duration_ms)),
+          field("plugins[].error", "td", { class: "detail" }, orNone(plugin.error)),
+        );
+      });
+      return part(
+        "rec-checks",
+        "plugins",
+        "Plugins",
+        "plugins",
+        el("p", { class: "part-note" }, "A required plugin that fails makes the risk unknown. An optional one that is skipped is listed under what was not checked."),
         el(
           "div",
           { class: "table-wrap" },
           el(
             "table",
-            { class: "findings" },
-            el(
-              "thead",
-              {},
-              el("tr", {}, ["Severity", "Signal", "Where", "What it found"].map((h) => el("th", { scope: "col" }, h))),
-            ),
+            { class: "plugin-table" },
+            el("thead", {}, el("tr", {}, ["Plugin", "Version", "Kind", "Result", "Time", "Error"].map((h) => el("th", { scope: "col" }, h)))),
             el("tbody", {}, rows),
           ),
         ),
       );
-      return part;
     }
 
-    function rulesAndPackagePart(report) {
-      const risk = obj(report.risk);
-      const rules = list(risk.rules_fired).map(obj);
-      const pkg = report.package && typeof report.package === "object" ? report.package : null;
-
-      const rulesBlock = el(
+    function packagePart(report) {
+      const target = obj(report.target);
+      const targetFacts = field(
+        "target",
         "div",
         {},
-        el("h3", {}, rules.length ? "Rules fired" : "No rules fired"),
-        rules.length
-          ? el(
-              "ul",
-              { class: "plain-list" },
-              rules.map((r) => el("li", {}, el("code", {}, text(r.id)), ` (floor ${fixed(r.score)}): ${text(r.description)}`)),
-            )
-          : el("p", { class: "part-note" }, "Rules are fixed combinations that set a floor on the score, such as an install script that downloads and runs code."),
+        el("h4", {}, "What was asked for"),
+        el(
+          "dl",
+          { class: "facts" },
+          fact("target.kind", "Source", target.kind === "local" ? "local file" : target.kind === "registry" ? "npm registry" : orNone(target.kind)),
+          fact("target.spec", "Spec", orNone(target.spec)),
+          fact("target.path", "Path", orNone(target.path)),
+        ),
       );
-
-      let packageBlock;
+      const pkg = report.package && typeof report.package === "object" ? report.package : null;
       if (!pkg) {
-        packageBlock = el(
-          "div",
-          {},
-          el("h3", {}, "Package"),
-          el("p", { class: "part-note" }, "The registry could not resolve this package, so there is nothing to describe."),
+        return part(
+          "rec-package",
+          "package",
+          "Package",
+          "package",
+          el("div", { class: "risk-grid" }, targetFacts, el("div", {}, el("h4", {}, "What was downloaded"),
+            missing("The package"), el("p", { class: "part-note" }, "It could not be resolved, so nothing was downloaded."))),
         );
-      } else {
-        const verified = pkg.integrity_verified === true;
-        const computed = pkg.integrity_source === "computed";
-        const files = Number(pkg.file_count) === 1 ? "1 file" : `${text(pkg.file_count)} files`;
-        const rows = [
-          ["Registry", pkg.registry ? text(pkg.registry) : "none: local file"],
-          ["Integrity", el("code", {}, text(pkg.integrity || "none"))],
-          [
+      }
+      const verified = pkg.integrity_verified === true;
+      const computed = pkg.integrity_source === "computed";
+      return part(
+        "rec-package",
+        "package",
+        "Package",
+        "package",
+        el(
+          "div",
+          { class: "risk-grid" },
+          targetFacts,
+          el(
+            "div",
+            {},
+            el("h4", {}, "What was downloaded"),
+            el(
+              "dl",
+              { class: "facts" },
+              fact("package.ecosystem", "Ecosystem", orNone(pkg.ecosystem)),
+              fact("package.name", "Name", orNone(pkg.name)),
+              fact("package.version", "Version", orNone(pkg.version)),
+              fact("package.registry", "Registry", orNone(pkg.registry, "none: local file")),
+              fact("package.tarball_url", "Tarball", el("code", { class: "hash" }, orNone(pkg.tarball_url))),
+              fact("package.size_bytes", "Size", isMissing(pkg.size_bytes) ? "not downloaded" : bytes(pkg.size_bytes)),
+              fact("package.file_count", "Files", orNone(pkg.file_count)),
+            ),
+          ),
+        ),
+        el("h4", {}, "Integrity"),
+        el(
+          "dl",
+          { class: "facts" },
+          fact(
+            "package.integrity_verified",
             "Hash check",
             el(
               "span",
               { class: "status-word", "data-status": verified ? "true" : computed ? "other" : "false" },
               verified ? "matches the registry" : computed ? "computed here, nothing to compare with" : "not verified",
             ),
-          ],
-          ["SHA-256", el("code", {}, text(pkg.sha256 || "not downloaded"))],
-          ["Size", pkg.size_bytes === null || pkg.size_bytes === undefined ? "not downloaded" : `${bytes(pkg.size_bytes)}, ${files}`],
-        ];
-        packageBlock = el(
-          "div",
-          {},
-          el("h3", {}, "Package"),
-          el("dl", { class: "facts" }, rows.map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)])),
-        );
+          ),
+          fact("package.integrity_source", "Hash from", orNone(pkg.integrity_source)),
+          fact("package.integrity", "Integrity", el("code", { class: "hash" }, orNone(pkg.integrity))),
+          fact("package.sha256", "SHA-256", el("code", { class: "hash" }, orNone(pkg.sha256, "not downloaded"))),
+        ),
+      );
+    }
+
+    function featuresPart(report) {
+      const features = report.features && typeof report.features === "object" ? report.features : null;
+      if (!features) {
+        return part("rec-features", "features", "Static features", "features", missing("The feature list"),
+          el("p", { class: "part-note" }, "The scan stopped before the code was read."));
       }
-      return el("section", { class: "sheet-part two-col", "aria-label": "Rules and package" }, rulesBlock, packageBlock);
+      // What the code does first (true or non-zero), then what it does not.
+      const values = Object.entries(obj(features.values));
+      const lit = ([, value]) => value === true || (typeof value === "number" && value !== 0);
+      const sorted = [...values.filter(lit), ...values.filter((entry) => !lit(entry))];
+      const shown = (value) => (value === true ? "yes" : value === false ? "no" : typeof value === "object" ? JSON.stringify(value) : text(value));
+      return part(
+        "rec-features",
+        "features",
+        "Static features",
+        "features",
+        el(
+          "p",
+          { class: "part-note" },
+          `${values.length} values read from the code without running it (`,
+          field("features.schema", "code", {}, orNone(features.schema)),
+          ", extractor ",
+          field("features.extractor_version", "span", {}, orNone(features.extractor_version)),
+          "). They feed the plugins and, later, the model.",
+        ),
+        el(
+          "details",
+          { class: "features" },
+          el("summary", {}, `Show all ${values.length} values, ${values.filter(lit).length} of them set`),
+          field(
+            "features.values",
+            "dl",
+            { class: "feature-list" },
+            sorted.map(([name, value]) =>
+              el("div", { class: lit([name, value]) ? "fact is-set" : "fact" }, el("dt", {}, el("code", {}, name)), el("dd", {}, shown(value))),
+            ),
+          ),
+        ),
+      );
     }
 
     function installPart(report) {
       const install = report.install;
-      if (!install || typeof install !== "object") return null;
+      if (!install || typeof install !== "object") {
+        return part(
+          "rec-install",
+          "install",
+          "Install",
+          "install",
+          field("install", "p", { class: "part-note" }, report.command === "scan" ? "Nothing was installed: scan only downloads and reads the package." : "Install details are not in this report."),
+        );
+      }
       const check = obj(install.post_check);
       const checkStatus = known(check.status, POST_CHECK);
-      const rows = [
-        ["Command run", el("code", {}, list(install.argv).map(text).join(" "))],
-        ["npm", text(install.npm_version)],
-        ["Install scripts", install.scripts === "ignored" ? "not run (--ignore-scripts)" : text(install.scripts)],
-        [
-          "Lockfile check",
-          el("span", { class: "status-word", "data-status": checkStatus }, checkStatus === "other" ? text(check.status) : checkStatus),
-        ],
-        ["Lockfile integrity", el("code", {}, text(check.lock_integrity || "none"))],
-        ["Installed unscanned", `${text(install.unscanned_packages)} other packages (dependencies)`],
-      ];
-      return el(
-        "section",
-        { class: "sheet-part", "aria-label": "Install" },
-        el("h3", {}, install.attempted ? "Install" : "Install not attempted"),
-        el("dl", { class: "facts" }, rows.map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)])),
+      return part(
+        "rec-install",
+        "install",
+        install.attempted ? "Install" : "Install not attempted",
+        "install",
+        el(
+          "dl",
+          { class: "facts" },
+          fact("install.argv", "Command run", el("code", {}, list(install.argv).map(text).join(" "))),
+          fact("install.npm_version", "npm", orNone(install.npm_version)),
+          fact("install.scripts", "Install scripts", install.scripts === "ignored" ? "not run (--ignore-scripts)" : orNone(install.scripts)),
+          fact("install.post_check.status", "Lockfile check",
+            el("span", { class: "status-word", "data-status": checkStatus }, checkStatus === "other" ? orNone(check.status) : checkStatus)),
+          fact("install.post_check.lock_integrity", "Lockfile integrity", el("code", { class: "hash" }, orNone(check.lock_integrity))),
+          fact("install.unscanned_packages", "Installed unscanned", `${orNone(install.unscanned_packages)} other packages (dependencies)`),
+        ),
       );
     }
 
-    function notCheckedPart(report) {
+    function limitationsPart(report) {
       const notes = list(report.limitations);
-      return el(
-        "section",
-        { class: "sheet-part not-checked", "aria-label": "Not checked" },
-        el("h3", {}, "Not checked"),
+      return part(
+        "rec-limitations",
+        "limitations",
+        "Not checked",
+        "limitations",
         notes.length
-          ? el("ul", { class: "plain-list" }, notes.map((note) => el("li", {}, text(note))))
+          ? el("ul", { class: "plain-list" }, notes.map((note) => field("limitations[]", "li", {}, text(note))))
           : el("p", { class: "part-note" }, "The report lists no limitations."),
       );
     }
@@ -648,7 +974,7 @@
     function rawPart(report) {
       return el(
         "section",
-        { class: "sheet-part", "aria-label": "Raw report" },
+        { class: "sheet-part", id: "rec-raw", "aria-label": "Raw report" },
         el(
           "details",
           { class: "raw" },

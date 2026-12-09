@@ -8,8 +8,12 @@
 // - a page has a style attribute or an inline script (the CSP would block them);
 // - a script uses an HTML-parsing API (report text must only ever become text nodes);
 // - a page talks about anything that is not built (the site describes the project as it is today).
+//
+// It also writes tools/fields.json: every field path in the sample reports, which the viewer must
+// show (checked in a browser, see tools/viewer-check.js) and format.html must describe.
 
-import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -84,7 +88,28 @@ function checkScripts() {
   }
 }
 
+// Every key path in the sample reports. Arrays collapse to [], and maps whose keys are data rather
+// than field names (feature values, family scores) stop at the map itself.
+const MAPS = new Set(["features.values", "risk.family_scores"]);
+
+export function fieldsInSamples() {
+  const sandbox = { window: {} };
+  runInNewContext(read(join(WEB, "reports.js")), sandbox);
+  const paths = new Set();
+  const visit = (value, path) => {
+    if (path) paths.add(path);
+    if (MAPS.has(path)) return;
+    if (Array.isArray(value)) value.forEach((item) => visit(item, `${path}[]`));
+    else if (value && typeof value === "object") {
+      for (const [key, child] of Object.entries(value)) visit(child, path ? `${path}.${key}` : key);
+    }
+  };
+  for (const sample of sandbox.window.BOOMSTACK_SAMPLES) visit(sample.report, "");
+  return [...paths].sort();
+}
+
 PAGES.forEach(checkPage);
+writeFileSync(join(WEB, "tools", "fields.json"), `${JSON.stringify(fieldsInSamples(), null, 1)}\n`);
 checkScripts();
 
 if (problems.length) {

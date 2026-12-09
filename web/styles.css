@@ -482,8 +482,10 @@ a {
   font-weight: 500;
 }
 
+/* A long path wraps instead of widening the lane. */
 .terminal code {
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .track-figure {
@@ -714,7 +716,7 @@ a {
   }
 
   .stations {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .station {
@@ -743,9 +745,12 @@ a {
   .gate-verdict {
     position: static;
     transform: none;
-    margin-left: auto;
+    margin-inline-start: auto;
+    min-width: 0;
     padding: 0;
     background: transparent;
+    white-space: normal;
+    text-align: end;
   }
 }
 
@@ -839,9 +844,7 @@ a {
 
 .sheet-head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 1.5rem 2rem;
-  align-items: start;
+  gap: 1.75rem;
   padding: clamp(1.25rem, 3vw, 2rem);
   background: var(--sheet-wash);
   border-bottom: 1.5px solid var(--line);
@@ -860,6 +863,47 @@ a {
   color: var(--muted);
   font-size: var(--step--1);
   max-width: 60ch;
+  overflow-wrap: anywhere;
+}
+
+.sheet-head-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1.5rem 2rem;
+  align-items: start;
+}
+
+/* Run and decision facts under the name and verdict. */
+.head-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 1.5rem 3rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--line);
+}
+
+.facts-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  font-size: var(--step-0);
+  margin-bottom: 0.75rem;
+}
+
+@media (max-width: 640px) {
+  .sheet-head-main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .verdict {
+    justify-self: start;
+    text-align: start;
+  }
+
+  .verdict-rule {
+    margin-inline-start: 0;
+  }
 }
 
 /* Verdict: the word is always there; colour only repeats it. */
@@ -900,7 +944,7 @@ a {
   font-size: var(--step--1);
   color: var(--muted);
   max-width: 32ch;
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .risk-unknown {
@@ -925,8 +969,103 @@ a {
   border-bottom: 0;
 }
 
-.sheet-part h3 {
+/* Each part's heading, with a link to the format page section that explains its fields. */
+.part-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
   margin-bottom: 1rem;
+}
+
+.part-head h3 {
+  margin: 0;
+}
+
+.part-ref {
+  font-size: var(--step--1);
+  font-weight: 500;
+  color: var(--muted);
+  text-decoration-color: var(--line-strong);
+  white-space: nowrap;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .part-ref:hover {
+    color: var(--ink);
+    text-decoration-color: var(--accent);
+  }
+}
+
+.sheet-part h4 {
+  font-size: var(--step-0);
+  margin: 0 0 0.6rem;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.hash {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+/* Two columns of related facts inside a part (score parts and families; target and package). */
+.risk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 1.75rem 3rem;
+  margin-top: 1.75rem;
+}
+
+.sheet-part > .facts {
+  margin-top: 0.25rem;
+}
+
+.sheet-part > h4 {
+  margin-top: 1.75rem;
+}
+
+/* Family scores as short bars on the same 0 to 1 scale as the gauge. */
+.bars {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--step--1);
+}
+
+.bars li {
+  display: grid;
+  grid-template-columns: minmax(5rem, max-content) minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.bar-name {
+  font-family: var(--font-code);
+}
+
+.bar {
+  height: 0.5rem;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--ink);
+  border-radius: inherit;
+}
+
+.numbered {
+  padding-inline-start: 1.4rem;
 }
 
 .part-note {
@@ -1030,29 +1169,6 @@ a {
   transform: none;
 }
 
-.score-line {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem 2rem;
-  margin: 0;
-  font-size: var(--step--1);
-}
-
-.score-line dt {
-  color: var(--muted);
-}
-
-.score-line dd {
-  margin: 0;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
-.score-line div {
-  display: flex;
-  gap: 0.4rem;
-}
-
 /* Findings */
 
 .table-wrap {
@@ -1084,10 +1200,6 @@ th {
   color: var(--muted);
   border-bottom-width: 1.5px;
   border-bottom-color: var(--line-strong);
-}
-
-.findings td:last-child {
-  min-width: 18rem;
 }
 
 .severity {
@@ -1171,6 +1283,170 @@ th {
   color: var(--muted);
 }
 
+/* Findings as a list: severity on the leading edge, then the finding and its evidence. */
+
+.finding-list {
+  margin: 1.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.finding {
+  display: grid;
+  grid-template-columns: 6.5rem minmax(0, 1fr);
+  gap: 0.5rem 1rem;
+  padding: 1.1rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.finding:first-child {
+  border-top: 0;
+  padding-top: 0.25rem;
+}
+
+.finding-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+}
+
+.finding-title .flags {
+  margin: 0;
+}
+
+.finding .explanation {
+  margin-top: 0.35rem;
+}
+
+.evidence {
+  margin: 0.6rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.evidence li + li {
+  margin-top: 0.6rem;
+}
+
+.evidence-kind {
+  font-size: 0.78rem;
+  font-weight: 500;
+  padding: 0.05rem 0.45rem;
+  border-radius: var(--radius-small);
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.excerpt-none {
+  display: block;
+  margin-top: 0.35rem;
+  font-size: var(--step--1);
+  color: var(--muted);
+}
+
+/* The scoring facts of a finding: one wrapping line of small term-value pairs. */
+.finding-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1.25rem;
+  margin: 0.75rem 0 0;
+  font-size: 0.8rem;
+}
+
+.finding-facts .fact {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.finding-facts dt {
+  color: var(--muted);
+}
+
+.finding-facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.row-quiet .finding-body {
+  color: var(--muted);
+}
+
+@media (max-width: 640px) {
+  .finding {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Pipeline and plugin tables */
+
+.stage-table th[scope="row"],
+.plugin-table th[scope="row"] {
+  color: var(--ink);
+  font-size: var(--step-0);
+  font-weight: 500;
+  border-bottom-width: 1px;
+  border-bottom-color: var(--line);
+  white-space: nowrap;
+}
+
+.stage-id {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.stage-table td,
+.plugin-table td {
+  font-size: var(--step--1);
+}
+
+.stage-table .detail,
+.plugin-table .detail {
+  min-width: 14rem;
+  overflow-wrap: anywhere;
+}
+
+/* Feature values, collapsed by default: the set ones first. */
+
+details.features {
+  margin-top: 1rem;
+}
+
+details.features summary,
+details.raw summary {
+  cursor: pointer;
+  font-weight: 700;
+  width: fit-content;
+}
+
+.feature-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+  gap: 0.35rem 2rem;
+  margin: 1rem 0 0;
+  font-size: var(--step--1);
+}
+
+.feature-list .fact {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.feature-list .is-set {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.feature-list dd {
+  margin: 0;
+}
+
 /* Rules, install, limitations, package facts */
 
 .plain-list {
@@ -1191,6 +1467,17 @@ th {
   font-size: var(--step--1);
 }
 
+/* Facts are wrapped one per div; the div steps aside so dt and dd sit on the grid. */
+.facts > .fact,
+.facts > .fact-group,
+.facts > .fact-group > .fact {
+  display: contents;
+}
+
+.risk-grid .plain-list {
+  font-size: var(--step--1);
+}
+
 .facts dt {
   color: var(--muted);
 }
@@ -1202,12 +1489,6 @@ th {
 
 .facts code {
   font-size: 1em;
-}
-
-.two-col {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
-  gap: 2rem 3rem;
 }
 
 .status-word {
@@ -1225,17 +1506,18 @@ th {
 }
 
 .status-word[data-status="skipped"],
+.status-word[data-status="disabled"],
+.status-word[data-status="no_finding"],
 .status-word[data-status="other"] {
   color: var(--muted);
 }
 
-.not-checked {
-  background: var(--surface);
+.status-word[data-status="warn"] {
+  color: var(--warn);
 }
 
-details.raw summary {
-  cursor: pointer;
-  font-weight: 700;
+.status-word[data-status="error"] {
+  color: var(--block);
 }
 
 details.raw pre {
