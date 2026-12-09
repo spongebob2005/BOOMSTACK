@@ -14,8 +14,9 @@ Validation is strict: an unknown key, a misspelt action or band, or an exception
 expiry is an error naming where it is. A policy that silently allows because of a typo would be a
 security hole.
 
-Some signals cannot be waived by an exception: they mean the bytes are not what the registry
-published, or the archive is hostile, and no review of a package's behaviour changes that.
+Some signals cannot be waived by an exception: integrity, acquisition, archive and analysis
+signals and an identity mismatch mean the bytes are not what the registry published, the archive
+is hostile, or the scan did not finish, and no review of a package's behaviour changes that.
 
 A local tarball names itself: its package.json says what it is, and nothing checks that claim. An
 unverified identity therefore never matches an exception, and matches a ``package`` condition only
@@ -52,14 +53,10 @@ DEFAULT_POLICY_RESOURCE = "policy/default_policy.toml"
 
 ACTIONS: tuple[str, ...] = ("allow", "warn", "block")
 BANDS: tuple[str, ...] = ("low", "medium", "high", "critical", "unknown")
-NON_WAIVABLE_SIGNALS = frozenset(
-    {
-        "integrity.mismatch",
-        "archive.path_traversal",
-        "manifest.identity_mismatch",
-    }
-)
-NON_WAIVABLE_FAMILIES = frozenset({"acquisition", "integrity"})
+# Facts about the bytes and the scan rather than behaviour a reviewer can accept: a tampered or
+# hostile archive, a mismatched identity, or a scan that could not finish.
+NON_WAIVABLE_SIGNALS = frozenset({"manifest.identity_mismatch"})
+NON_WAIVABLE_FAMILIES = frozenset({"acquisition", "integrity", "archive", "analysis"})
 
 _RULE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _SIGNAL_RE = re.compile(r"^[a-z][a-z0-9_]*\.(?:[a-z][a-z0-9_]*|\*)$")
@@ -126,6 +123,16 @@ def load_policy(path: Path | None = None) -> Policy:
     return _build(data, source, hashlib.sha256(raw).hexdigest())
 
 
+def is_waivable(signal: str) -> bool:
+    """False for a signal id, or a "family.*" pattern, that an exception may never waive."""
+    family = signal.split(".", 1)[0]
+    if family in NON_WAIVABLE_FAMILIES or signal in NON_WAIVABLE_SIGNALS:
+        return False
+    return not (
+        signal.endswith(".*") and any(s.startswith(f"{family}.") for s in NON_WAIVABLE_SIGNALS)
+    )
+
+
 def detect_mode(ci_flag: bool, environ: Mapping[str, str]) -> Mode:
     """``ci`` with --ci or when the CI variable is set to true or 1, as CI services do."""
     if ci_flag or environ.get("CI", "").strip().lower() in ("true", "1"):
@@ -158,7 +165,10 @@ def apply_exceptions(
     applied: list[str] = []
     for finding in findings:
         waiver = next((e for e in active if e.waives(finding)), None)
-        if waiver is None or finding.status != "finding":
+        # Checked again here, not only when the policy is loaded, so no way of building a policy
+        # can waive a signal that must never be waived.
+        allowed = finding.signal_id is not None and is_waivable(finding.signal_id)
+        if waiver is None or finding.status != "finding" or not allowed:
             kept.append(finding)
         elif waiver.id not in applied:
             applied.append(waiver.id)
@@ -322,15 +332,7 @@ def _exception(item: Any, where: str, n: int) -> PolicyException:
     for signal in signals:
         if not isinstance(signal, str) or not _SIGNAL_RE.match(signal):
             raise PolicyError(f"{where}: {signal!r} is not a signal id such as 'hooks.present'")
-        family = signal.split(".", 1)[0]
-        if (
-            signal in NON_WAIVABLE_SIGNALS
-            or family in NON_WAIVABLE_FAMILIES
-            or (
-                signal.endswith(".*")
-                and any(s.startswith(f"{family}.") for s in NON_WAIVABLE_SIGNALS)
-            )
-        ):
+        if not is_waivable(signal):
             raise PolicyError(f"{where}: {signal!r} cannot be waived by an exception")
 
     reason = item["reason"]
