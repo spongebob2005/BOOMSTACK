@@ -137,7 +137,7 @@ home directory; on Linux and macOS the log and its folder are readable by that
 user only.
 
 Every `scan` and `install npm` appends one event (schema `boomstack.audit/v2`), including
-runs that stop with an error. An event records the package identity and hashes,
+runs that stop with an error or are interrupted with Ctrl+C. An event records the package identity and hashes,
 plugin statuses, which signals fired and where, the risk score, the policy
 decision and the exit code. It never records code excerpts, explanations, error
 messages or environment variables. The report shows the event id, so a report
@@ -159,10 +159,13 @@ confirms without asking; in CI the policy decides). It then runs exactly
 `npm install express@5.2.1 --ignore-scripts --save-exact --no-audit --no-fund
 --registry=<scanned registry>`, with `npm_config_ignore_scripts=true` set as
 well, and checks that `package-lock.json` (or `npm-shrinkwrap.json`, when the
-project has one) records the version and integrity that were scanned. A
-lockfile that is missing or does not match fails the run with exit 5. For this
-command BOOM STACK overrides the `.npmrc` settings that would install globally,
-do a dry run or skip writing the lockfile. The package's dependencies are
+project has one) records the version and integrity that were scanned, under the
+strongest hash algorithm the scan used. A lockfile that is missing or does not
+match fails the run with exit 5. For this command BOOM STACK overrides the
+`.npmrc` settings that would install globally, do a dry run or skip writing the
+lockfile. npm is taken only from PATH folders outside the project, and runs with
+only those folders on its PATH, so the project cannot supply its own npm, node
+or git. The package's dependencies are
 installed without being scanned (their install scripts do not run either); the
 report counts them.
 

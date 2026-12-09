@@ -149,12 +149,16 @@ text above leaves a choice:
   `install.post_check.detail` (why the check passed, failed or was skipped). `argv[0]` is the full
   path of the npm that ran.
 - **Usage errors produce no report.** An unknown package or version, a version range, an unreadable
-  file or an invalid policy prints a message on stderr and exits 2. `package` is null when the
+  file, an invalid policy or a `--json-out` file that cannot be created prints a message on stderr
+  and exits 2; the audit event records exit code 2. If `--json-out` fails part way through writing,
+  the partial file is removed, a warning is printed and the exit code stays the decision's. `package` is null when the
   registry could not be reached or answered with unusable data. When the version resolved but the
   download failed, `package` names it, and `sha256`, `size_bytes` and `file_count` are null.
 - **`integrity_source: "none"`** appears when the registry gave no hash at all, a third value besides
   the two in 6.2 (render it generically, 6.9). A legacy sha1 `shasum` is converted to an SRI string
   (`sha1-...`); a sha1 match counts as verified and also raises the `integrity.weak_sha1` finding.
+  An `integrity` string in which any token of a supported algorithm is malformed is not verified at
+  all (`integrity_verified: false`): a sha1 in the same string cannot stand in for the broken one.
 - **Additive field `findings[].group`.** The risk engine counts one finding per *group*: the signal
   family, except that `exec`, `net`, `env`, `fs` and `os` form one `capability` group.
   `counted` and the keys of `risk.family_scores` follow the group.
