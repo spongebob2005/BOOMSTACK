@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ..acquisition.fetch import Fetcher
+from ..acquisition.fetch import Fetcher, FetchError
 from ..untrusted import parse_json
 
 PYPI = "https://pypi.org"
@@ -48,14 +48,15 @@ def fetch_metadata(name: str, fetcher: Fetcher) -> dict[str, Any]:
     """A short summary of the project; raises ``PypiNameError`` or ``FetchError``."""
     url = f"{PYPI}/pypi/{normalise(name)}/json"
     body = fetcher.get(url, accept="application/json", max_bytes=MAX_METADATA_BYTES)
+    # A proxy error page or a cut-off body is a failed fetch, not a project with no metadata.
     try:
         data = parse_json(body)
-    except ValueError:
-        data = None
+    except ValueError as exc:
+        raise FetchError("PyPI's answer is not valid JSON") from exc
     info = data.get("info") if isinstance(data, dict) else None
     if not isinstance(info, dict):
-        info = {}
-    releases = data.get("releases") if isinstance(data, dict) else None
+        raise FetchError("PyPI's answer has no project information")
+    releases = data.get("releases")
     requires = info.get("requires_dist")
     project_urls = info.get("project_urls")
     home = info.get("home_page") or (
