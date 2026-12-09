@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 import click
 
 from . import __version__
+from .acquisition.integrity import parse_sri
 from .config import Config
 from .models import Action, InstallExecution, PluginFinding, StageResult, StageStatus
 from .plugins.base import PluginOutcome
@@ -131,8 +132,11 @@ def as_install_report(report: dict[str, Any], outcome: Any) -> None:
             stage["status"] = outcome.stage_status
             stage["detail"] = outcome.stage_detail
     notes = report["limitations"]
-    at = notes.index(SCAN_ONLY_NOTE)
-    notes[at : at + 1] = list(outcome.notes)
+    if SCAN_ONLY_NOTE in notes:
+        at = notes.index(SCAN_ONLY_NOTE)
+        notes[at : at + 1] = list(outcome.notes)
+    else:
+        notes.extend(outcome.notes)
     report["exit_code"] = outcome.exit_code
 
 
@@ -565,6 +569,7 @@ def _limitations(run: ScanRun) -> list[str]:
 _UNSAFE_RE = re.compile("[\x00-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]")
 _MAX_TERMINAL_FINDINGS = 10
 _LINE_WIDTH = 100
+_STRONGEST_ALGORITHMS = ("sha512", "sha384", "sha256", "sha1")
 _INDENT = " " * 11
 
 # Colours are ANSI names, so they follow the user's terminal theme. They only ever wrap
@@ -604,8 +609,10 @@ def _integrity_line(package: dict[str, Any] | None) -> tuple[str, dict[str, Any]
     """How far the package bytes were checked, and the style that says it."""
     if package is None:
         return "not resolved", {"fg": "red"}
-    integrity = package["integrity"] or ""
-    algorithm = integrity.split("-", 1)[0] if "-" in integrity else "none"
+    # The name shown is one of the algorithms the SRI string parsed to, never text taken from
+    # the string itself, which comes from outside.
+    parsed = parse_sri(package["integrity"] or "")
+    algorithm = next((a for a in _STRONGEST_ALGORITHMS if a in parsed), "unknown")
     if package["registry"] is None:
         return (
             f"computed ({algorithm}) from the local file, not checked against a registry",

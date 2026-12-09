@@ -627,3 +627,67 @@ def test_a_warn_left_by_a_ci_policy_is_never_confirmed():
     report = {"decision": {"action": "warn"}}
     assert cli._confirm_warn(report, "ci", execute=True, yes_warn=True) is False
     assert cli._confirm_warn(report, "developer", execute=False, yes_warn=True) is None
+
+
+# Found in the final review
+
+
+@pytest.mark.parametrize("action", ["block", "maybe", "", None])
+def test_any_action_other_than_allow_or_warn_installs_nothing(project, action):
+    outcome = installer.gate(
+        action,
+        True,
+        {"name": "x", "version": "1.0.0", "integrity": "sha512-x", "integrity_verified": True},
+        execute=True,
+        registry=REGISTRY,
+        project=project,
+        timeout_s=60,
+        npm=NPM,
+        environ={},
+    )
+    assert outcome.execution is None
+    assert outcome.exit_code == 4
+
+
+def test_an_interrupted_install_is_audited(runner, project, monkeypatch, audit_log):
+    served(monkeypatch, "bs-fixture-benign")
+
+    def interrupted(argv, **kwargs):
+        if argv[1:] == ["--version"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="11.19.0\n")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(installer.subprocess, "run", interrupted)
+    monkeypatch.setattr(installer, "find_npm", lambda project, environ: NPM)
+    result = install(runner, "bs-fixture-benign@1.0.0", "--execute")
+    assert result.exit_code == 1
+    assert "may be incomplete" in result.stderr
+    [line] = audit_log.read_text(encoding="ascii").splitlines()
+    event = json.loads(line)
+    assert (event["command"], event["error"]) == ("install", "KeyboardInterrupt")
+
+
+def test_an_unwritable_json_out_after_an_install_keeps_the_install_exit_code(
+    runner, project, tmp_path, monkeypatch
+):
+    sri = served(monkeypatch, "bs-fixture-benign")
+    use_npm(monkeypatch, FakeNpm(lock_entry=("bs-fixture-benign", "1.0.0", sri)))
+    out = tmp_path / "missing-dir" / "report.json"
+    result = runner.invoke(
+        cli.main,
+        ["install", "npm", "bs-fixture-benign@1.0.0", "--execute", "--json-out", str(out)],
+    )
+    assert result.exit_code == 0
+    assert "cannot write" in result.stderr
+    assert "Install:   ran npm install" in result.stdout
+
+
+def test_install_notes_are_kept_when_the_scan_note_is_absent(config, tmp_path):
+    from boomstack.report import as_install_report
+    from tests.unit.test_report import local_report
+
+    report = local_report(config, tmp_path, "bs-fixture-benign")
+    report["limitations"] = ["something else"]
+    outcome = installer._not_installed(4, None, "the policy blocked the package")
+    as_install_report(report, outcome)
+    assert report["limitations"][-1].startswith("Nothing was installed")

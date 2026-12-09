@@ -130,7 +130,12 @@ def _record_and_emit(
         try:
             json_out.write_text(text, encoding="utf-8")
         except OSError as exc:
-            _fail(EXIT_USAGE_ERROR, f"cannot write {json_out}: {exc.strerror}")
+            message = f"cannot write {json_out}: {exc.strerror}"
+            install = report["install"]
+            if install is None or not install["attempted"]:
+                _fail(EXIT_USAGE_ERROR, message)
+            # npm has already run, so the exit code must keep saying what the install did.
+            click.echo(f"boomstack: warning: {terminal_safe(message)}", err=True)
     if as_json:
         sys.stdout.write(text)
     else:
@@ -188,7 +193,8 @@ def _warn_summary(report) -> str:
     ]
     for finding in report["findings"][:_WARN_SUMMARY_FINDINGS]:
         location = finding["evidence"][0]["location"] if finding["evidence"] else ""
-        lines.append(f"  {finding['severity'].upper():<8} {s(finding['signal_id'])}  {s(location)}")
+        severity = (finding["severity"] or "info").upper()
+        lines.append(f"  {severity:<8} {s(finding['signal_id'] or '')}  {s(location)}")
     return "\n".join(lines)
 
 
@@ -266,6 +272,10 @@ def install_npm(
             environ=os.environ,
         )
         as_install_report(report, outcome)
+    except KeyboardInterrupt as exc:
+        # npm may have been stopped half way, so the interruption is recorded like any failure.
+        _audit_error(log_path, "install", package, mode, EXIT_INTERNAL_ERROR, exc)
+        _fail(EXIT_INTERNAL_ERROR, "interrupted; the install may be incomplete")
     except installer.InstallError as exc:
         code = EXIT_USAGE_ERROR if exc.kind == "usage" else EXIT_INSTALL_FAILED
         _audit_error(log_path, "install", package, mode, code, exc)

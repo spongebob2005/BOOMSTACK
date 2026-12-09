@@ -8,6 +8,7 @@ import pytest
 from click.testing import CliRunner
 
 from boomstack import cli
+from boomstack.acquisition.integrity import compute_sri
 from boomstack.report import render_text
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest
 from tests.unit.test_report import HOSTILE, local_report
@@ -74,7 +75,7 @@ def test_the_integrity_line_says_how_far_the_bytes_were_checked(config, tmp_path
     assert _integrity_line(registry) == "Integrity: sha512 verified against registry.npmjs.org"
 
     weak = copy.deepcopy(registry)
-    weak["package"]["integrity"] = "sha1-" + weak["package"]["integrity"].split("-", 1)[1]
+    weak["package"]["integrity"] = compute_sri(b"legacy package", "sha1")
     assert "sha1 only (weak)" in _integrity_line(weak)
 
     unverified = copy.deepcopy(registry)
@@ -116,3 +117,12 @@ def test_plugin_add_is_refused():
     assert result.exit_code == 2
     assert "not supported" in result.stderr
     assert "\x1b" not in result.stderr
+
+
+def test_the_integrity_line_never_shows_text_from_the_integrity_string(config, tmp_path):
+    report = local_report(config, tmp_path, "bs-fixture-benign")
+    report["package"]["registry"] = "https://registry.npmjs.org"
+    report["package"]["integrity_verified"] = True
+    report["package"]["integrity"] = "\x1b[2Jevil-AAAA " + report["package"]["integrity"]
+    line = _integrity_line(report)
+    assert line == "Integrity: sha512 verified against registry.npmjs.org"

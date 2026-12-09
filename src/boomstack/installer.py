@@ -371,7 +371,9 @@ def gate(
     ``confirmed`` is the answer to a Warn: True or False when one was given (or implied by a
     non-interactive session), None when nobody was asked.
     """
-    if action == "block":
+    # Only the two actions that can lead to an install are handled below; anything else,
+    # including a value this version does not know, is treated as a Block.
+    if action not in ("allow", "warn"):
         return _not_installed(EXIT_BLOCKED, confirmed, "the policy blocked the package")
     if action == "warn" and not execute:
         return _not_installed(
