@@ -1,11 +1,12 @@
 """``boomstack scan``: output modes and the exit codes of contract section 6.8."""
 
 import json
+from pathlib import Path
 
 import pytest
-from boomstack import cli, scan
 from click.testing import CliRunner
 
+from boomstack import cli, scan
 from tests.conftest import serve
 from tests.fixtures.build_fixtures import build
 
@@ -103,13 +104,70 @@ def test_invalid_policy_is_a_usage_error(runner, tmp_path):
     assert "action must be one of" in result.stderr
 
 
-def test_unwritable_json_out_is_a_usage_error(runner, tmp_path):
+def test_unwritable_json_out_is_a_usage_error_and_the_audit_event_says_so(
+    runner, tmp_path, audit_log
+):
     out = tmp_path / "missing-dir" / "report.json"
     result = runner.invoke(
         cli.main, ["scan", tarball(tmp_path, "bs-fixture-benign"), "--json-out", str(out)]
     )
     assert result.exit_code == 2
     assert "cannot write" in result.stderr
+    [line] = audit_log.read_text(encoding="ascii").splitlines()
+    event = json.loads(line)
+    assert (event["command"], event["exit_code"]) == ("scan", 2)
+
+
+def test_a_json_out_that_fails_mid_write_is_removed_and_the_exit_code_stands(
+    runner, tmp_path, monkeypatch, audit_log
+):
+    out = tmp_path / "report.json"
+    real_open = Path.open
+
+    class DiskFull:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.handle.close()
+
+        def write(self, text):
+            self.handle.write(text[:10])
+            raise OSError(28, "No space left on device")
+
+    def opening(self, *args, **kwargs):
+        handle = real_open(self, *args, **kwargs)
+        return DiskFull(handle) if self == out else handle
+
+    monkeypatch.setattr(Path, "open", opening)
+    result = runner.invoke(
+        cli.main, ["scan", tarball(tmp_path, "bs-fixture-benign"), "--json-out", str(out)]
+    )
+    assert result.exit_code == 0
+    assert "the file was removed" in result.stderr
+    assert not out.exists()
+    [line] = audit_log.read_text(encoding="ascii").splitlines()
+    assert json.loads(line)["exit_code"] == 0
+
+
+def test_an_interrupted_scan_is_audited(runner, tmp_path, monkeypatch, audit_log):
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "run_scan", interrupted)
+    result = runner.invoke(cli.main, ["scan", tarball(tmp_path, "bs-fixture-benign")])
+    assert result.exit_code == 1
+    assert "interrupted" in result.stderr
+    [line] = audit_log.read_text(encoding="ascii").splitlines()
+    event = json.loads(line)
+    assert (event["command"], event["error"], event["exit_code"]) == (
+        "scan",
+        "KeyboardInterrupt",
+        1,
+    )
 
 
 def test_a_bug_is_an_internal_error(runner, tmp_path, monkeypatch):

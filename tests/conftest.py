@@ -63,3 +63,11 @@ def serve(name: str, tarballs: dict[str, bytes], **kwargs) -> FakeFetcher:
 @pytest.fixture
 def config():
     return load_config()
+
+
+@pytest.fixture(autouse=True)
+def audit_log(tmp_path, monkeypatch):
+    """Every test writes audit events to its own folder, never to the real home directory."""
+    path = tmp_path / "audit" / "events.log"
+    monkeypatch.setattr("boomstack.audit.default_log_path", lambda: path)
+    return path

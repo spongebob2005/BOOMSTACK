@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+
 from boomstack.acquisition.fetch import FetchError
 from boomstack.policy.engine import load_policy
 from boomstack.report import (
@@ -19,7 +20,6 @@ from boomstack.report import (
     terminal_safe,
 )
 from boomstack.scan import classify_target, run_scan
-
 from tests.conftest import REGISTRY, FakeFetcher, packument, serve
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest
 from tests.fixtures.report_sample import SAMPLE_PATH, sample_report

@@ -5,7 +5,8 @@ by spaces) and, for old packages, only a sha1 ``shasum``. The strongest algorith
 a weaker hash that happens to match cannot rescue a mismatch on a stronger one. A sha1-only match
 is accepted but reported, because sha1 collisions are practical. The legacy ``shasum`` field is
 used only when there is no ``integrity`` string at all: an ``integrity`` value that cannot be
-checked is reported as unverifiable, never rescued by a sha1 match. Comparison is constant-time.
+checked, in whole or in part, is reported as unverifiable, never rescued by a sha1 match.
+Comparison is constant-time.
 
 Verification happens before the archive is parsed, so bytes that differ from the registry's own
 record are never analysed or installed.
@@ -52,19 +53,29 @@ def compute_sri(data: bytes, algorithm: str = "sha512") -> str:
 
 
 def parse_sri(value: str) -> dict[str, list[bytes]]:
-    """Decoded digests per supported algorithm; unknown or malformed tokens are dropped."""
+    """Decoded digests per supported algorithm, or ``{}`` if any of them is malformed.
+
+    Tokens of algorithms this module does not know are skipped, as SRI requires. A token that
+    names a supported algorithm but does not decode to a digest of the right size makes the whole
+    value unusable: dropping it instead would let a weaker hash in the same string decide, so a
+    broken sha512 next to a matching sha1 would count as a sha1 match. The algorithm name is
+    compared case-insensitively for the same reason: ``SHA512-...`` is refused, not skipped.
+    """
     hashes: dict[str, list[bytes]] = {}
     for token in value.split():
-        algorithm, sep, rest = token.partition("-")
-        if not sep or algorithm not in _ALGORITHMS:
+        name, sep, rest = token.partition("-")
+        if name.lower() not in _ALGORITHMS:
             continue
+        if not sep or name not in _ALGORITHMS:
+            return {}
         encoded = rest.split("?", 1)[0]  # SRI allows "?options" after the digest
         try:
             digest = base64.b64decode(encoded, validate=True)
         except (binascii.Error, ValueError):
-            continue
-        if len(digest) == hashlib.new(algorithm).digest_size:
-            hashes.setdefault(algorithm, []).append(digest)
+            return {}
+        if len(digest) != hashlib.new(name).digest_size:
+            return {}
+        hashes.setdefault(name, []).append(digest)
     return hashes
 
 

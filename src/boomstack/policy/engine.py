@@ -117,7 +117,8 @@ def load_policy(path: Path | None = None) -> Policy:
             raw = path.read_bytes()
         except OSError as exc:
             raise PolicyError(f"cannot read policy {path}: {exc.strerror}") from exc
-        source = str(path)
+        # Forward slashes on every OS, so the same policy file gives the same report everywhere.
+        source = path.as_posix()
     try:
         data = tomllib.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
