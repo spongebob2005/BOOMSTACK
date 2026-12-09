@@ -6,17 +6,17 @@
 
 <p align="center">
   <strong>Inspect packages before they reach your environment.</strong><br>
-  A Python CLI prototype for inspecting npm and PyPI package metadata.
+  A Python CLI that scans an npm package without running it and installs it only if the policy allows.
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11+">
-  <img src="https://img.shields.io/badge/version-0.1.0-0B1220" alt="Version 0.1.0">
+  <img src="https://img.shields.io/badge/version-0.2.0-0B1220" alt="Version 0.2.0">
   <img src="https://img.shields.io/badge/status-prototype-FF5A1F" alt="Status: prototype">
   <img src="https://img.shields.io/badge/CLI-Click-4B5563" alt="CLI built with Click">
   <a href="https://www.npmjs.com/"><img src="https://img.shields.io/badge/npm-supported-CB3837?logo=npm&amp;logoColor=white" alt="npm supported"></a>
-  <a href="https://pypi.org/"><img src="https://img.shields.io/badge/PyPI-supported-3775A9?logo=pypi&amp;logoColor=white" alt="PyPI supported"></a>
-  <a href="https://github.com/spongebob2005/BOOM-STACK/commits/main"><img src="https://img.shields.io/github/last-commit/spongebob2005/BOOM-STACK?color=2EE6C5" alt="Last commit"></a>
+  <a href="https://pypi.org/"><img src="https://img.shields.io/badge/PyPI-metadata%20only-3775A9?logo=pypi&amp;logoColor=white" alt="PyPI metadata only"></a>
+  <a href="https://github.com/spongebob2005/BOOMSTACK/commits/main"><img src="https://img.shields.io/github/last-commit/spongebob2005/BOOMSTACK?color=2EE6C5" alt="Last commit"></a>
 </p>
 
 ## Demo
@@ -51,16 +51,17 @@ dependencies. Treat a decision as a strong hint, not a guarantee.
 
 ## Tutorial
 
-Follow these steps to install the CLI and inspect a package without installing
-it.
+Follow these steps to install the CLI, scan a package and install it through
+the gate. Scanning never runs package code: the tarball is read in memory and
+nothing from it is written to disk.
 
 ### 1. Set up the project
 
 Requires Python 3.11 or later.
 
 ```bash
-git clone https://github.com/spongebob2005/BOOM-STACK.git
-cd BOOM-STACK
+git clone https://github.com/spongebob2005/BOOMSTACK.git
+cd BOOMSTACK
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
@@ -80,6 +81,28 @@ On Windows PowerShell, activate the environment with:
 boomstack scan express
 boomstack scan express@5.2.1 --json
 ```
+
+The start of a real scan of `express@5.2.1` (colours are shown in a terminal;
+`--no-color` or `NO_COLOR` turns them off):
+
+```text
+BOOM STACK scan: express@5.2.1 (npm, registry, developer mode)
+Integrity: sha512 verified against registry.npmjs.org
+Verdict:   ALLOW   rule default, policy default-0.1 (builtin)
+Risk:      0.10 of 1, band low   (warn at 0.40, block at 0.75; placeholder thresholds)
+           s_rule 0.00   s_plugin 0.10   s_ml disabled   (s = max(s_rule, s_plugin))
+Pipeline:  interception ok > resolution ok > acquisition ok > integrity ok > features ok >
+           plugins ok > rules ok > ml disabled > risk ok > policy ok > install skipped > audit ok
+
+Findings: 3 (1 counted in the score)
+  LOW      net.outbound  package/lib/application.js:19
+           The code loads a network module.
+           > var http = require('node:http');
+```
+
+A local tarball is scanned by its path, for example
+`boomstack scan ./some-package-1.0.0.tgz`; its name and version are then only
+what its own `package.json` claims.
 
 `install npm` without `--execute` scans the package and shows the exact npm
 command it would run, without running it:
@@ -148,9 +171,32 @@ scanned (their install scripts do not run either); the report counts them.
 | `boomstack install npm <name[@version]>` | Scan, then show the npm command an install would run (dry run) |
 | `boomstack install npm ... --execute` | Scan, then install that exact version with scripts disabled if the policy allows it (exit 5 if npm fails or the lockfile does not match the scan) |
 | `boomstack install pip <name>` | Show PyPI metadata only; nothing is installed |
+| `--policy FILE` / `--config FILE` | Use your own policy or override the defaults in `src/boomstack/defaults.toml` |
+| `boomstack plugin list` | List the built-in plugins every scan runs |
+| `boomstack plugin add <name>` | Not supported yet (third-party plugins) |
 | `boomstack ai audit <logfile>` | Placeholder for future Shadow AI log analysis |
-| `boomstack plugin list` | Placeholder for future scorer plugin support |
-| `boomstack plugin add <name>` | Placeholder for future scorer plugin support |
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Allowed (with `install npm --execute`: installed and the lockfile check passed or was not possible) |
+| 1 | Internal error, or an install whose audit event could not be written |
+| 2 | Usage error: bad package name, version range, missing file, invalid policy, no `package.json` |
+| 3 | Warn that was not confirmed |
+| 4 | Blocked by the policy |
+| 5 | npm missing or failed, or the lockfile does not match the scanned package |
+
+## Development
+
+```bash
+python -m pip install -e ".[dev]"
+pytest -q
+ruff check .
+```
+
+The tests never use the network or run npm, and every test package is a
+handmade, harmless fixture (`tests/fixtures/build_fixtures.py`).
 
 ## Project layout
 
