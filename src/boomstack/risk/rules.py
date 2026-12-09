@@ -1,0 +1,94 @@
+"""Deterministic rules: combinations of findings that set a floor on the risk index.
+
+A rule names a pattern that is strong evidence on its own, so its score does not depend on how
+many other signals happen to be present. The conditions are here; the scores are placeholders in
+configuration (``[risk.rules]``).
+
+| Rule | Fires when |
+|---|---|
+| install_hook_remote_exec | an install hook downloads and runs code |
+| integrity_missing | the registry gave no integrity record that could be checked |
+| archive_path_traversal | an archive entry would be written outside the package folder |
+| install_hook_runs_obfuscated_js | install-time JavaScript is obfuscated or runs strings as code |
+| encoded_eval_same_file | one file carries a base64 payload and runs strings as code |
+| integrity_mismatch | the downloaded bytes differ from the registry's record |
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+
+from ..models import PluginFinding
+
+_LINE_SUFFIX_RE = re.compile(r":\d+$")
+
+
+@dataclass(frozen=True, slots=True)
+class RuleHit:
+    rule_id: str
+    score: float
+    reason: str
+
+
+def evidence_files(finding: PluginFinding) -> set[str]:
+    """Archive paths named by a finding's file evidence, line numbers removed."""
+    return {_LINE_SUFFIX_RE.sub("", e.location) for e in finding.evidence if e.kind == "file"}
+
+
+def _signals(findings: Sequence[PluginFinding]) -> set[str]:
+    return {f.signal_id for f in findings if f.signal_id}
+
+
+def _files_with(findings: Iterable[PluginFinding], wanted) -> set[str]:
+    files: set[str] = set()
+    for finding in findings:
+        if finding.signal_id and wanted(finding.signal_id):
+            files |= evidence_files(finding)
+    return files
+
+
+def fired_rules(
+    findings: Sequence[PluginFinding],
+    scores: Mapping[str, float],
+    install_time_files: frozenset[str] = frozenset(),
+) -> list[RuleHit]:
+    signals = _signals(findings)
+    hits: list[RuleHit] = []
+
+    def fire(rule_id: str, reason: str) -> None:
+        hits.append(RuleHit(rule_id, scores[rule_id], reason))
+
+    if "hooks.remote_exec" in signals:
+        fire("install_hook_remote_exec", "an install script downloads code and runs it")
+    if "integrity.missing" in signals:
+        fire("integrity_missing", "no registry integrity record could be checked")
+    if "archive.path_traversal" in signals:
+        fire("archive_path_traversal", "an archive entry escapes the package folder")
+    if "integrity.mismatch" in signals:
+        fire("integrity_mismatch", "the bytes differ from the registry's integrity record")
+
+    # Loading crypto or zlib is ordinary; it is not a sign of hidden code.
+    hidden_code = _files_with(
+        findings,
+        lambda s: (
+            (s.startswith("obf.") and s != "obf.crypto_or_compression") or s == "code.dynamic_eval"
+        ),
+    )
+    if "hooks.runs_js" in signals and hidden_code & install_time_files:
+        fire(
+            "install_hook_runs_obfuscated_js",
+            "install-time JavaScript is obfuscated or runs strings as code: "
+            + ", ".join(sorted(hidden_code & install_time_files)[:3]),
+        )
+
+    payload_files = _files_with(findings, lambda s: s == "obf.base64_payload")
+    eval_files = _files_with(findings, lambda s: s == "code.dynamic_eval")
+    if payload_files & eval_files:
+        fire(
+            "encoded_eval_same_file",
+            "a file carries a base64 payload and runs strings as code: "
+            + ", ".join(sorted(payload_files & eval_files)[:3]),
+        )
+    return hits
