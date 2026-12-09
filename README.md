@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/boom-stack-logo.png" alt="BOOM STACK" width="620">
+  <img src="assets/BOOM%20STACK%20LOGO.png" alt="BOOM STACK" width="620">
 </p>
 
 <h1 align="center">BOOM STACK</h1>
@@ -126,8 +126,10 @@ active Python interpreter.
 ```text
 .
 ├── assets/
-│   ├── BOOM_STACK_pitch.mp4
-│   ├── boom-stack-logo.png
+│   ├── BOOM STACK LOGO.png
+│   ├── BOOM STACK.mp4
+│   ├── BOOM_STACK_The_Gatekeeper.mp4
+│   ├── BOOM_STACK_teaser.mp4
 │   └── boom-stack-walkthrough.gif
 ├── pyproject.toml
 └── src/
