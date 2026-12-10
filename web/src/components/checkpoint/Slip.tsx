@@ -11,7 +11,7 @@ export function Slip({ report, className }: { report: Report; className?: string
   const findings = Array.isArray(report.findings) ? report.findings : [];
   const critical = findings.filter((f) => f?.severity === "critical").length;
   const integrity = (report.stages ?? []).find((s) => s?.id === "integrity")?.detail;
-  const score = Number(report.risk?.score);
+  const score = typeof report.risk?.score === "number" ? report.risk.score : NaN;
   return (
     <aside data-slip aria-label="Example verdict" className={cn("relative", className)}>
       <div className="paper perforated-bottom w-[20rem] max-w-full rotate-[1.5deg] px-6 pb-28 pt-6 shadow-[0_30px_60px_-20px_rgb(0_0_0/0.6)]">

@@ -54,7 +54,8 @@ export function Conveyor({ report, mode, pin }: Props) {
         if (!el || model.stages.length === 0 || (mode === "scroll" && !pin)) return;
         setStep("start");
         const tl = buildTimeline(el, model, setStep, mode === "scroll" && pin ? scrollVars(pin) : {});
-        if (mode === "ride") tl.timeScale(1.5).play();
+        // A ride takes about three seconds, however many stations the report has.
+        if (mode === "ride") tl.timeScale(Math.max(1, tl.duration() / 3)).play();
         return () => setStep("done");
       });
     },
@@ -68,7 +69,7 @@ export function Conveyor({ report, mode, pin }: Props) {
   const notes = verdictNotes(report).filter((note) => !note.startsWith("Rule "));
 
   return (
-    <div ref={root}>
+    <div ref={root} className="overflow-x-clip">
       {/* Wide screens with motion: the belt. Screen readers get the list below instead. */}
       <div className="hidden md:motion-safe:block" aria-hidden="true">
         <div data-track className="relative mt-12 h-[13.5rem]">
@@ -175,7 +176,7 @@ export function Conveyor({ report, mode, pin }: Props) {
 }
 
 function Summary({ report, notes }: { report: Report; notes: string[] }) {
-  const score = Number(report.risk?.score);
+  const score = typeof report.risk?.score === "number" ? report.risk.score : NaN;
   const decision = report.decision ?? {};
   return (
     <div className="space-y-1.5">
