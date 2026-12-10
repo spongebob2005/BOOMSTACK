@@ -15,17 +15,17 @@ export function Walkthrough() {
   const sample = samples.find((s) => s.id === id)!;
 
   return (
-    <section ref={setSection} id="walk" aria-labelledby="walk-title" className="flex min-h-svh flex-col justify-center py-16 md:py-10">
+    <section ref={setSection} id="walk" aria-labelledby="walk-title" className="flex min-h-svh flex-col justify-center py-6 md:py-10">
       <div className="mx-auto w-full max-w-[76rem] px-6 md:px-10">
         <div className="flex flex-wrap items-end justify-between gap-x-10 gap-y-4">
           <div>
             <h2 id="walk-title" className="text-[clamp(2rem,1.3rem+2.4vw,3.3rem)] font-bold leading-[0.95] tracking-[-0.02em] text-balance [font-stretch:82%]">
               Follow one package through the checkpoint.
             </h2>
-            <p className="mt-3 max-w-[52ch] text-fog">{sample.note} Every station shows what that real run reported.</p>
+            <p className="mt-3 max-w-[52ch] text-[0.95rem] text-fog md:text-base">{sample.note} Every station shows what that real run reported.</p>
           </div>
           <Tabs value={id} onValueChange={setId}>
-            <TabsList variant="line" aria-label="Choose a run" className="h-auto flex-wrap gap-2">
+            <TabsList variant="line" aria-label="Choose a run" className="h-auto flex-wrap justify-start gap-x-2 gap-y-1 group-data-horizontal/tabs:h-auto">
               {RUNS.map((run) => (
                 <TabsTrigger key={run.id} value={run.id} className="h-auto min-h-10 flex-none pointer-coarse:min-h-11 whitespace-normal px-3 text-left text-[0.95rem] text-fog data-[state=active]:text-chalk">
                   {run.tab}
@@ -34,7 +34,7 @@ export function Walkthrough() {
             </TabsList>
           </Tabs>
         </div>
-        <p className="mt-6 w-fit max-w-full overflow-x-auto rounded-md border border-steel bg-bay-deep/70 px-4 py-2 font-mono text-sm">
+        <p className="mt-4 w-fit max-w-full overflow-x-auto whitespace-nowrap rounded-md border border-steel bg-bay-deep/70 px-4 py-2 font-mono text-xs md:mt-6 md:text-sm">
           <span className="text-hazard-ink" aria-hidden="true">$ </span>
           {sample.command}
         </p>

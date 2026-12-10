@@ -10,9 +10,9 @@ import { Stamp } from "./Stamp";
 
 gsap.registerPlugin(useGSAP, ScrollTrigger);
 
-// Motion only on wide screens for people who have not asked for less of it. The same condition is
-// written in CSS as md:motion-safe, so the drawing and the motion always agree.
-export const MOTION = "(min-width: 768px) and (prefers-reduced-motion: no-preference)";
+// Motion for everyone who has not asked for less of it, phones included. The same condition is
+// written in CSS as motion-safe, so the drawing and the motion always agree.
+export const MOTION = "(prefers-reduced-motion: no-preference)";
 
 const LAMP: Record<Station["status"], string> = {
   ok: "bg-allow shadow-[0_0_14px_var(--color-allow)]",
@@ -79,9 +79,10 @@ export function Conveyor({ report, mode, pin }: Props) {
 
   return (
     <div ref={root} className="overflow-x-clip">
-      {/* Wide screens with motion: the belt. Screen readers get the list below instead. */}
-      <div className="hidden md:motion-safe:block" aria-hidden="true">
-        <div data-track className="relative mt-12 h-[13.5rem]">
+      {/* With motion: the belt (on phones without the names under each post, which the readout
+          gives instead). Screen readers get the list below. */}
+      <div className="hidden motion-safe:block" aria-hidden="true">
+        <div data-track className="relative mt-8 h-[8rem] md:mt-12 md:h-[13.5rem]">
           <ol className="absolute inset-0 grid" style={columns}>
             {model.stages.map((stage, i) => {
               const dim = stage.light === "none" && i > model.stop;
@@ -99,10 +100,10 @@ export function Conveyor({ report, mode, pin }: Props) {
                     )}
                   </span>
                   <span className={cn("h-[4.6rem] w-px", dim ? "bg-steel/60" : "bg-gradient-to-b from-steel-light to-transparent")} />
-                  <span className={cn("absolute top-[8.7rem] px-1 text-center text-[0.82rem] font-semibold leading-tight", dim ? "text-steel-light" : "text-chalk")}>
+                  <span className={cn("absolute top-[8.7rem] px-1 text-center max-md:hidden text-[0.82rem] font-semibold leading-tight", dim ? "text-steel-light" : "text-chalk")}>
                     {stage.label}
                   </span>
-                  <span data-word={stage.light} className={cn("absolute top-[10.1rem] text-[0.75rem]", dim ? "text-steel-light" : WORD[stage.status])}>
+                  <span data-word={stage.light} className={cn("absolute top-[10.1rem] text-[0.75rem] max-md:hidden", dim ? "text-steel-light" : WORD[stage.status])}>
                     {stage.word}
                   </span>
                 </li>
@@ -116,13 +117,13 @@ export function Conveyor({ report, mode, pin }: Props) {
 
           {/* The gate, just after Policy: the logo's arch with a hazard shutter. */}
           <div
-            className="absolute top-[1.2rem] h-[5.3rem] w-12 -translate-x-1/2 overflow-hidden rounded-t-xl border-x-[6px] border-t-[6px] border-chalk"
+            className="absolute top-[1.2rem] h-[5.3rem] w-8 -translate-x-1/2 overflow-hidden rounded-t-xl border-x-4 border-t-4 border-chalk md:w-12 md:border-x-[6px] md:border-t-[6px]"
             style={{ left: `${((model.gate + 1) / Math.max(n, 1)) * 100}%` }}
           >
             <div data-shutter className={cn("hazard h-full w-full will-change-transform", model.gateOpen && "-translate-y-full")} />
           </div>
 
-          <div data-crate className={cn("absolute top-[3.6rem] w-14 -translate-x-1/2 will-change-transform", !model.gateOpen && "-ml-[22px]")} style={{ left: at(model.stop) }}>
+          <div data-crate className={cn("absolute top-[3.6rem] w-10 -translate-x-1/2 will-change-transform md:w-14", !model.gateOpen && "-ml-[22px]")} style={{ left: at(model.stop) }}>
             <div className="grid gap-[3px]">
               <span className="h-[0.8rem] rounded-[3px] bg-chalk" />
               <span className="h-[0.8rem] rounded-[3px] bg-chalk/80" />
@@ -131,32 +132,33 @@ export function Conveyor({ report, mode, pin }: Props) {
           </div>
         </div>
 
-        <div className="relative mt-2 grid min-h-[9rem] grid-cols-[8.5rem_minmax(0,1fr)] items-start gap-x-6 border-t border-steel pt-6">
+        <div className="relative mt-2 grid min-h-[9rem] grid-cols-[minmax(0,1fr)] content-start items-start gap-x-6 gap-y-1 border-t border-steel pt-4 md:grid-cols-[8.5rem_minmax(0,1fr)] md:pt-6">
           <p data-readout className="tabular pt-1.5 text-sm font-medium text-fog">
             {typeof step === "number" ? `Station ${String(step + 1).padStart(2, "0")} of ${n}` : step === "start" ? "At the entrance" : "Verdict"}
           </p>
-          <div className="max-w-[60ch] pr-44">
+          <div className="max-w-[60ch] md:pr-44">
             {current ? (
               <>
-                <p className="text-2xl font-bold [font-stretch:85%]">
+                <p className="text-xl font-bold [font-stretch:85%] md:text-2xl">
                   {current.label} <span className={cn("ml-2 text-base font-medium", WORD[current.status])}>{current.word}</span>
                 </p>
-                <p className="untrusted mt-2 font-mono text-[0.95rem] text-fog">{current.detail}</p>
+                <p className="untrusted mt-2 line-clamp-3 font-mono text-sm text-fog md:line-clamp-none md:text-[0.95rem]">{current.detail}</p>
               </>
             ) : step === "start" ? (
-              <p className="text-2xl font-bold text-fog [font-stretch:85%]">{mode === "scroll" ? "Scroll to send the package through." : "The package arrives."}</p>
+              <p className="text-xl font-bold text-fog [font-stretch:85%] md:text-2xl">{mode === "scroll" ? "Scroll to send the package through." : "The package arrives."}</p>
             ) : (
               <Summary report={report} notes={notes} />
             )}
           </div>
-          <div data-stamp className="pointer-events-none absolute right-2 top-5">
-            <Stamp report={report} size="lg" />
+          {/* Phones: the stamp lands on the left of the belt, clear of the crate; wide screens: beside the readout. */}
+          <div data-stamp className="pointer-events-none absolute bottom-full left-0 mb-1 md:bottom-auto md:left-auto md:right-2 md:top-5 md:mb-0">
+            <Stamp report={report} size="lg" className="max-md:text-[2.4rem]" />
           </div>
         </div>
       </div>
 
       {/* Phones, reduced motion and screen readers: the same stations as a list. */}
-      <div className="md:motion-safe:sr-only">
+      <div className="motion-safe:sr-only">
         <ol className="mt-8 border-l border-steel" aria-label="Inspection stages">
           {model.stages.map((stage) => (
             <li key={stage.key} className="relative pb-6 pl-6">

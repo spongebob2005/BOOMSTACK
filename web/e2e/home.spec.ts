@@ -88,11 +88,20 @@ test.describe("home with reduced motion", () => {
 
 test.describe("home on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 } });
-  test("shows the stations as a list, pins nothing and never scrolls sideways", async ({ page }) => {
+  test("runs the same belt as a wide screen, stamps Block and never scrolls sideways", async ({ page }) => {
     const errors = watchErrors(page);
     await page.goto("index.html");
-    await expect(page.locator("#walk ol[aria-label='Inspection stages']")).toBeVisible();
-    await expect(page.locator(".pin-spacer")).toHaveCount(0);
+    await expect(page.locator(".pin-spacer")).toHaveCount(1);
+    await scrollWalk(page, 0.995);
+    expect(await visible(page, "#walk [data-stamp]")).toBe(true);
+    await expect(page.locator("#walk [data-stamp]")).toHaveText("Block");
+    await expect(page.locator("#walk [data-readout]")).toHaveText("Verdict");
+    // The pinned section fits the phone's screen: the tabs and the readout are not cut off or covered.
+    const tab = page.getByRole("tab", { name: "express 5.2.1, installed" });
+    const command = page.locator("#walk p.font-mono").first();
+    expect((await tab.boundingBox())!.y + (await tab.boundingBox())!.height).toBeLessThanOrEqual((await command.boundingBox())!.y);
+    const readout = await page.locator("#walk [data-readout]").boundingBox();
+    expect(readout!.y + readout!.height).toBeLessThanOrEqual(844);
     await expectNoSidewaysScroll(page);
     expect(errors).toEqual([]);
   });
