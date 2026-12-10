@@ -1,0 +1,7 @@
+{
+  // The website's stylesheet uses Tailwind CSS v4 at-rules (@theme, @apply) that VS Code's
+  // built-in CSS checker reports as unknown; the Tailwind CSS extension's mode understands them.
+  "files.associations": {
+    "*.css": "tailwindcss"
+  }
+}
