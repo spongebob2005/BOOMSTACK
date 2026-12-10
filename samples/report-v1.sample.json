@@ -41,6 +41,13 @@
       "detail": "bs-fixture-install-remote@1.0.0 -> 1.0.0"
     },
     {
+      "id": "advisories",
+      "label": "Advisory lookup",
+      "status": "ok",
+      "duration_ms": 0,
+      "detail": "OSV: no advisories for bs-fixture-install-remote@1.0.0"
+    },
+    {
       "id": "acquisition",
       "label": "Acquisition",
       "status": "ok",
@@ -475,7 +482,7 @@
     "rule_id": "block-critical",
     "policy_version": "sample-1",
     "policy_source": "samples/policy.sample.toml",
-    "policy_sha256": "c00b64bee85956d34ab809368d423ded0c7be782f54e09fab5f391fa892e8477",
+    "policy_sha256": "ec23c9c4dd0628f39a902ba8a95b6cce41f9221640e5c80b4c77d1ce5e8edf2d",
     "exception_id": "reviewed-hook-present",
     "confirmed_by_user": null,
     "effective_action": "block"

@@ -16,6 +16,7 @@ from boomstack.acquisition.acquire import acquire_registry
 from boomstack.acquisition.fetch import RequestsFetcher, UrlRefused
 from boomstack.acquisition.integrity import verify
 from boomstack.acquisition.unpack import read_archive
+from boomstack.advisories import AdvisoryCache, InvalidAnswer, OsvClient, parse_osv_page
 from boomstack.config import load_config
 from boomstack.ecosystems.npm.registry import (
     PackageNotFound,
@@ -225,6 +226,85 @@ def test_metadata_plugin_never_fails_on_arbitrary_history(doc, version):
     identity = PackageIdentity("npm", "express", version, REGISTRY)
     context = AnalysisContext(identity, contents, extract(contents, CONFIG.limits), doc, NOW)
     list(MetadataAnomalyPlugin().analyse(context))
+
+
+# Advisory lookup: OSV's answers come over the network, the cache file from disk.
+
+
+def osv_like():
+    """Answers shaped roughly like OSV's, so the per-advisory checks are reached too."""
+    advisory = st.fixed_dictionaries(
+        {},
+        optional={
+            "id": st.sampled_from(["MAL-2025-1", "GHSA-a-b", "x"]) | json_values,
+            "summary": st.text(max_size=20) | json_values,
+            "database_specific": st.fixed_dictionaries(
+                {},
+                optional={
+                    "cwe_ids": st.lists(st.sampled_from(["CWE-506", "CWE-79"])) | json_values
+                },
+            )
+            | json_values,
+        },
+    )
+    return st.fixed_dictionaries(
+        {},
+        optional={
+            "vulns": st.lists(advisory, max_size=3) | json_values,
+            "next_page_token": st.none() | st.text(max_size=5) | json_values,
+        },
+    )
+
+
+@FUZZ
+@given(doc=osv_like() | json_values)
+def test_osv_answer_parser_only_raises_invalid_answer(doc):
+    try:
+        advisories, _ = parse_osv_page(doc)
+    except InvalidAnswer:
+        return
+    assert all(a.malicious for a in advisories if a.id.startswith("MAL-"))
+
+
+class _Response:
+    def __init__(self, status, body):
+        self.status_code, self.headers, self._body = status, {}, body
+
+    def iter_content(self, size):
+        yield self._body
+
+    def close(self):
+        pass
+
+
+class _Session:
+    def __init__(self, status, body):
+        self.response, self.auth = _Response(status, body), None
+
+    def post(self, url, **kwargs):
+        return self.response
+
+
+@FUZZ
+@given(
+    status=st.sampled_from([200, 200, 200, 404, 500]),
+    body=st.binary(max_size=200) | (osv_like() | json_values).map(lambda d: json.dumps(d).encode()),
+)
+def test_osv_lookup_always_ends_in_a_result(status, body):
+    osv = OsvClient(connect_timeout_s=1, read_timeout_s=1, session=_Session(status, body))
+    result = osv.lookup("express", "5.2.1")
+    assert result.status in ("ok", "failed")
+    if result.status == "failed":
+        assert result.failure_signal in ("advisory.unreachable", "advisory.invalid_answer")
+
+
+@FUZZ
+@given(content=st.binary(max_size=300) | json_values.map(lambda d: json.dumps(d).encode()))
+def test_advisory_cache_reader_never_raises(content, tmp_path_factory):
+    path = tmp_path_factory.mktemp("cache") / "osv-cache.json"
+    path.write_bytes(content)
+    cached = AdvisoryCache(path).load("express", "5.2.1")
+    assert cached is None or isinstance(cached, tuple)
 
 
 @FUZZ

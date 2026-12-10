@@ -1,0 +1,379 @@
+"""The known-malicious lookup: OSV answers, failures, the answer cache and the scan around them.
+
+OSV answers are replayed from ``tests/fixtures/osv``, recorded from the live API; no test here
+uses the network.
+"""
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+import requests
+
+from boomstack.advisories import (
+    OSV_QUERY_URL,
+    AdvisoryCache,
+    AdvisoryResult,
+    InvalidAnswer,
+    OsvClient,
+    parse_osv_page,
+)
+from boomstack.config import ConfigError, load_config
+from boomstack.policy.engine import PolicyError, is_waivable, load_policy
+from boomstack.report import build_report, render_text
+from boomstack.scan import run_scan
+from tests.conftest import REGISTRY, StaticAdvisories, serve
+from tests.fixtures.build_fixtures import build
+
+RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "osv"
+NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+
+
+def recorded(name: str) -> bytes:
+    return (RECORDED / f"{name}.json").read_bytes()
+
+
+class FakeResponse:
+    def __init__(self, status=200, body=b"", headers=None, error=None):
+        self.status_code = status
+        self.headers = headers or {}
+        self._body = body
+        self._error = error
+
+    def iter_content(self, size):
+        if self._error:
+            raise self._error
+        yield self._body
+
+    def close(self):
+        pass
+
+
+class FakeSession:
+    """Answers each POST with the next response (or raises the next error); records the calls."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.calls = []
+        self.auth = None
+
+    def post(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def client(*answers, cache=None, max_age=timedelta(hours=168), now=NOW):
+    session = FakeSession(*answers)
+    osv = OsvClient(
+        connect_timeout_s=5,
+        read_timeout_s=30,
+        cache=cache,
+        cache_max_age=max_age,
+        session=session,
+        clock=lambda: now,
+    )
+    return osv, session
+
+
+# Reading OSV answers
+
+
+def test_malware_is_recognised_by_mal_id_or_by_cwe_506():
+    flatmap, _ = parse_osv_page(json.loads(recorded("flatmap-stream-0.1.1")))
+    assert {a.id for a in flatmap if a.malicious} == {
+        "MAL-2025-20690",
+        "GHSA-9x64-5r7x-2q53",
+        "GHSA-mh6f-8j2x-4483",
+    }
+    crossenv, _ = parse_osv_page(json.loads(recorded("crossenv-1.0.0")))
+    assert [(a.id, a.malicious) for a in crossenv] == [("GHSA-c2m4-w5hm-vqjw", True)]
+    assert crossenv[0].summary == "crossenv is malware"
+
+
+def test_ordinary_vulnerabilities_are_not_malware():
+    lodash, token = parse_osv_page(json.loads(recorded("lodash-4.17.15")))
+    assert len(lodash) == 5 and not any(a.malicious for a in lodash)
+    assert token is None
+    assert parse_osv_page(json.loads(recorded("express-5.2.1"))) == ([], None)
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        [],
+        {"vulns": {}},
+        {"vulns": ["x"]},
+        {"vulns": [{"summary": "no id"}]},
+        {"vulns": [{"id": "MAL-1<script>"}]},
+        {"vulns": [{"id": "GHSA-a-b", "summary": 3}]},
+        {"vulns": [{"id": "GHSA-a-b", "database_specific": []}]},
+        {"vulns": [{"id": "GHSA-a-b", "database_specific": {"cwe_ids": "CWE-506"}}]},
+        {"vulns": [{"id": "GHSA-a-b", "database_specific": {"cwe_ids": [506]}}]},
+        {"vulns": [], "next_page_token": 7},
+        {"vulns": [], "next_page_token": ""},
+    ],
+)
+def test_a_malformed_part_fails_the_whole_answer(document):
+    # Skipping an unreadable advisory could drop the one that marks the package as malicious.
+    with pytest.raises(InvalidAnswer):
+        parse_osv_page(document)
+
+
+# Asking OSV
+
+
+def test_the_query_names_the_exact_version_and_follows_no_redirect():
+    osv, session = client(FakeResponse(body=recorded("express-5.2.1")))
+    assert osv.lookup("express", "5.2.1") == AdvisoryResult("ok")
+    url, kwargs = session.calls[0]
+    assert url == OSV_QUERY_URL
+    assert kwargs["json"] == {
+        "package": {"name": "express", "ecosystem": "npm"},
+        "version": "5.2.1",
+    }
+    assert kwargs["allow_redirects"] is False
+    assert kwargs["timeout"] == (5, 30)
+    assert session.auth is not None  # no credentials from ~/.netrc
+
+
+def test_pages_are_followed_and_joined():
+    first = {"vulns": [{"id": "GHSA-a-b"}], "next_page_token": "next"}
+    second = {"vulns": [{"id": "GHSA-a-b"}, {"id": "MAL-2025-1"}]}
+    osv, session = client(
+        FakeResponse(body=json.dumps(first).encode()),
+        FakeResponse(body=json.dumps(second).encode()),
+    )
+    result = osv.lookup("p", "1.0.0")
+    assert [a.id for a in result.advisories] == ["GHSA-a-b", "MAL-2025-1"]
+    assert session.calls[1][1]["json"]["page_token"] == "next"  # noqa: S105 - a page token
+
+
+def test_endless_paging_is_a_failed_lookup():
+    page = json.dumps({"vulns": [], "next_page_token": "again"}).encode()
+    osv, _ = client(*[FakeResponse(body=page) for _ in range(10)])
+    result = osv.lookup("p", "1.0.0")
+    assert (result.status, result.failure_signal) == ("failed", "advisory.invalid_answer")
+
+
+@pytest.mark.parametrize(
+    ("answer", "signal", "detail"),
+    [
+        (requests.ConnectTimeout(), "advisory.unreachable", "OSV did not answer in time"),
+        (requests.ReadTimeout(), "advisory.unreachable", "OSV did not answer in time"),
+        (requests.ConnectionError(), "advisory.unreachable", "network error: ConnectionError"),
+        (FakeResponse(status=503), "advisory.unreachable", "OSV answered HTTP 503"),
+        (FakeResponse(status=302), "advisory.unreachable", "OSV answered HTTP 302"),
+        (
+            FakeResponse(error=requests.ReadTimeout()),
+            "advisory.unreachable",
+            "OSV did not finish its answer in time",
+        ),
+        (FakeResponse(body=b"<html>"), "advisory.invalid_answer", "the answer is not valid JSON"),
+        (FakeResponse(body=b"[" * 100_000), "advisory.invalid_answer", "not valid JSON"),
+        (
+            FakeResponse(headers={"Content-Length": str(10**9)}),
+            "advisory.invalid_answer",
+            "over the cap",
+        ),
+    ],
+)
+def test_every_failure_is_a_failed_lookup_with_its_own_signal(answer, signal, detail):
+    osv, _ = client(answer)
+    result = osv.lookup("p", "1.0.0")
+    assert (result.status, result.failure_signal) == ("failed", signal)
+    assert detail in result.detail
+    assert result.advisories == ()
+
+
+# The answer cache
+
+
+def test_a_recent_cached_answer_stands_in_when_osv_is_unreachable(tmp_path):
+    cache = AdvisoryCache(tmp_path / "osv-cache.json")
+    osv, _ = client(FakeResponse(body=recorded("crossenv-1.0.0")), cache=cache)
+    assert osv.lookup("crossenv", "1.0.0").malicious
+
+    later = NOW + timedelta(hours=2)
+    offline, _ = client(requests.ConnectTimeout(), cache=cache, now=later)
+    result = offline.lookup("crossenv", "1.0.0")
+    assert result.status == "ok" and result.recorded_at == NOW
+    assert [a.id for a in result.malicious] == ["GHSA-c2m4-w5hm-vqjw"]
+    assert "used because OSV did not answer in time" in result.detail
+
+
+@pytest.mark.parametrize("age", [timedelta(hours=169), timedelta(hours=-1)])
+def test_a_stale_or_future_cached_answer_is_not_used(tmp_path, age):
+    cache = AdvisoryCache(tmp_path / "osv-cache.json")
+    cache.store("express", "5.2.1", [], NOW)
+    offline, _ = client(requests.ConnectTimeout(), cache=cache, now=NOW + age)
+    assert offline.lookup("express", "5.2.1").status == "failed"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"not json",
+        b'{"schema": "other", "entries": {}}',
+        b'{"schema": "boomstack.osv-cache/v1", "entries": {"express@5.2.1": {"recorded_at": 1}}}',
+        b'{"schema": "boomstack.osv-cache/v1", "entries": {"express@5.2.1": '
+        b'{"recorded_at": "2026-12-10T11:00:00", "advisories": []}}}',
+        b'{"schema": "boomstack.osv-cache/v1", "entries": {"express@5.2.1": '
+        b'{"recorded_at": "2026-12-10T11:00:00+00:00", "advisories": [{"id": "x"}]}}}',
+    ],
+)
+def test_a_damaged_cache_can_fail_a_lookup_but_never_pass_one(tmp_path, content):
+    path = tmp_path / "osv-cache.json"
+    path.write_bytes(content)
+    offline, _ = client(requests.ConnectTimeout(), cache=AdvisoryCache(path))
+    assert offline.lookup("express", "5.2.1").status == "failed"
+
+
+def test_a_cache_that_cannot_be_written_does_not_fail_the_lookup(tmp_path):
+    blocked = tmp_path / "osv-cache.json"
+    blocked.mkdir()  # a folder where the file should be
+    osv, _ = client(FakeResponse(body=b"{}"), cache=AdvisoryCache(blocked))
+    assert osv.lookup("express", "5.2.1").status == "ok"
+
+
+# The lookup inside a scan
+
+
+def registry_scan(config, name, *, advisories, version="1.0.0", mode="developer", policy=None):
+    # The tarball is the harmless benign fixture; a known-malicious version never reaches it.
+    fetcher = serve(name, {version: build("bs-fixture-benign")})
+    policy = policy or load_policy()
+    run = run_scan(
+        f"{name}@{version}", config, policy, mode, fetcher=fetcher, advisories=advisories, now=NOW
+    )
+    return run, build_report(run, config, policy), fetcher
+
+
+def test_a_recorded_malware_answer_blocks_before_the_download(config):
+    osv, _ = client(FakeResponse(body=recorded("crossenv-1.0.0")))
+    run, report, fetcher = registry_scan(config, "crossenv", advisories=osv)
+
+    assert report["decision"]["action"] == "block"
+    assert report["decision"]["rule_id"] == "block-known-malicious"
+    assert report["exit_code"] == 4
+    assert fetcher.requests == [f"{REGISTRY}/crossenv"]  # the tarball was never requested
+    stages = {s["id"]: s for s in report["stages"]}
+    assert stages["advisories"]["status"] == "ok"
+    assert "GHSA-c2m4-w5hm-vqjw" in stages["advisories"]["detail"]
+    assert stages["acquisition"]["status"] == "skipped"
+    (finding,) = [f for f in report["findings"] if f["signal_id"] == "advisory.known_malicious"]
+    assert finding["severity"] == "critical"
+    assert finding["evidence"][0]["location"] == "https://osv.dev/vulnerability/GHSA-c2m4-w5hm-vqjw"
+    assert "the package was not downloaded" in " ".join(report["risk"]["incomplete_reasons"])
+    assert "Advisory:  OSV lists crossenv@1.0.0 as malicious" in render_text(report)
+
+
+@pytest.mark.parametrize(("mode", "action"), [("developer", "warn"), ("ci", "block")])
+def test_a_timed_out_lookup_leaves_the_scan_incomplete(config, mode, action):
+    osv, _ = client(requests.ReadTimeout())
+    run, report, fetcher = registry_scan(config, "bs-fixture-benign", advisories=osv, mode=mode)
+
+    assert not run.evaluation.assessment.complete
+    assert report["risk"]["band"] == "unknown"
+    assert (report["decision"]["action"], report["decision"]["rule_id"]) == (
+        action,
+        "incomplete-scan",
+    )
+    assert "OSV lookup failed: OSV did not answer in time" in report["risk"]["incomplete_reasons"]
+    stages = {s["id"]: s for s in report["stages"]}
+    assert stages["advisories"]["status"] == "failed"
+    # The package itself is still downloaded and analysed; only the verdict stays open.
+    assert stages["features"]["status"] == "ok"
+    assert any(f["signal_id"] == "advisory.unreachable" for f in report["findings"])
+
+
+def test_a_cached_answer_completes_the_scan_and_says_so(config):
+    cached = AdvisoryResult("ok", detail="answer recorded at 2026-12-10 09:00 UTC", recorded_at=NOW)
+    _, report, _ = registry_scan(config, "bs-fixture-benign", advisories=StaticAdvisories(cached))
+    assert report["decision"]["action"] == "allow"
+    assert {s["id"]: s for s in report["stages"]}["advisories"]["status"] == "warn"
+    assert any("cached OSV answer" in note for note in report["limitations"])
+
+
+def test_known_vulnerabilities_are_reported_but_not_scored(config):
+    advisories = tuple(parse_osv_page(json.loads(recorded("lodash-4.17.15")))[0])
+    lookup = StaticAdvisories(AdvisoryResult("ok", advisories))
+    _, report, _ = registry_scan(config, "bs-fixture-benign", advisories=lookup)
+    (finding,) = [f for f in report["findings"] if f["signal_id"] == "advisory.vulnerable"]
+    assert (finding["severity"], finding["contribution"]) == ("info", 0.0)
+    assert report["decision"]["action"] == "allow"
+
+
+def test_a_local_file_is_never_looked_up(config, tmp_path):
+    path = tmp_path / "expresz-1.0.0.tgz"
+    path.write_bytes(build("expresz"))
+    lookup = StaticAdvisories()
+    policy = load_policy()
+    run = run_scan(str(path), config, policy, "developer", advisories=lookup, now=NOW)
+    report = build_report(run, config, policy)
+    assert lookup.lookups == []
+    assert {s["id"]: s for s in report["stages"]}["advisories"]["status"] == "skipped"
+
+
+def test_the_lookup_can_be_turned_off(tmp_path):
+    override = tmp_path / "config.toml"
+    override.write_text("[advisories]\nenabled = false\n", encoding="utf-8")
+    config = load_config(override)
+    _, report, _ = registry_scan(config, "bs-fixture-benign", advisories=None)
+    assert {s["id"]: s for s in report["stages"]}["advisories"]["status"] == "disabled"
+    assert any("turned off" in note for note in report["limitations"])
+    assert report["decision"]["action"] == "allow"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[advisories]\nenabled = 1\n",
+        "[advisories]\ncache_max_age_hours = 0\n",
+        "[advisories]\ncache_max_age_hours = true\n",
+        "[advisories]\nurl = 'https://example.test'\n",
+    ],
+)
+def test_advisory_settings_are_validated(tmp_path, text):
+    override = tmp_path / "config.toml"
+    override.write_text(text, encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(override)
+
+
+def test_advisory_signals_cannot_be_waived(tmp_path):
+    assert not is_waivable("advisory.known_malicious")
+    assert not is_waivable("advisory.*")
+    policy = tmp_path / "policy.toml"
+    policy.write_text(
+        'version = "t"\n'
+        "[[exception]]\n"
+        'package = "crossenv@1.0.0"\n'
+        'allow_signals = ["advisory.known_malicious"]\n'
+        'reason = "reviewed"\n'
+        "expires = 2027-01-01\n"
+        '[[rule]]\nid = "default"\naction = "allow"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(PolicyError):
+        load_policy(policy)
+
+
+def test_a_custom_policy_without_the_rule_still_blocks_known_malware(config, tmp_path):
+    # A critical advisory alone reaches the block band, so the rule is a guarantee, not the
+    # only line of defence.
+    policy = tmp_path / "policy.toml"
+    policy.write_text(
+        'version = "t"\n'
+        '[[rule]]\nid = "block-critical"\nwhen = { band = "critical" }\naction = "block"\n'
+        '[[rule]]\nid = "default"\naction = "allow"\n',
+        encoding="utf-8",
+    )
+    osv, _ = client(FakeResponse(body=recorded("flatmap-stream-0.1.1")))
+    _, report, _ = registry_scan(
+        config, "flatmap-stream", version="0.1.1", advisories=osv, policy=load_policy(policy)
+    )
+    assert (report["decision"]["action"], report["risk"]["band"]) == ("block", "critical")

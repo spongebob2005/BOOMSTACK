@@ -21,7 +21,7 @@ from boomstack.config import load_config
 from boomstack.policy.engine import load_policy
 from boomstack.report import build_report, dump_report
 from boomstack.scan import run_scan
-from tests.conftest import REGISTRY, FakeFetcher, packument
+from tests.conftest import REGISTRY, FakeFetcher, StaticAdvisories, packument
 from tests.fixtures.build_fixtures import build
 
 SAMPLE_PATH = Path("samples/report-v1.sample.json")
@@ -55,7 +55,15 @@ def _zero_durations(value: Any) -> Any:
 def sample_report() -> dict[str, Any]:
     config = load_config()
     policy = load_policy(POLICY_PATH)
-    run = run_scan(f"{NAME}@1.0.0", config, policy, "developer", fetcher=_registry(), now=NOW)
+    run = run_scan(
+        f"{NAME}@1.0.0",
+        config,
+        policy,
+        "developer",
+        fetcher=_registry(),
+        advisories=StaticAdvisories(),  # no OSV request: the sample must not depend on the network
+        now=NOW,
+    )
     return _zero_durations(build_report(run, config, policy))
 
 

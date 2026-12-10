@@ -1,4 +1,4 @@
-"""Shared test helpers. Nothing in the test suite uses the network."""
+"""Shared test helpers. Nothing in the test suite uses the network, OSV included."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import pytest
 
 from boomstack.acquisition.fetch import NotFound
 from boomstack.acquisition.integrity import compute_sri
+from boomstack.advisories import AdvisoryResult
 from boomstack.config import load_config
 
 REGISTRY = "https://registry.npmjs.org"
@@ -28,6 +29,18 @@ class FakeFetcher:
         if isinstance(body, Exception):
             raise body
         return body
+
+
+class StaticAdvisories:
+    """A known-malicious lookup with one fixed answer; records every lookup."""
+
+    def __init__(self, result: AdvisoryResult | None = None) -> None:
+        self.result = result or AdvisoryResult("ok")
+        self.lookups: list[tuple[str, str]] = []
+
+    def lookup(self, name: str, version: str) -> AdvisoryResult:
+        self.lookups.append((name, version))
+        return self.result
 
 
 def packument(name: str, tarballs: dict[str, bytes], latest: str | None = None) -> dict:
@@ -63,6 +76,15 @@ def serve(name: str, tarballs: dict[str, bytes], **kwargs) -> FakeFetcher:
 @pytest.fixture
 def config():
     return load_config()
+
+
+@pytest.fixture(autouse=True)
+def no_osv(monkeypatch):
+    """Scans in tests never ask OSV: they see a lookup with no advisories unless given their own."""
+    monkeypatch.setattr(
+        "boomstack.scan.default_advisories",
+        lambda config: StaticAdvisories() if config.advisories.enabled else None,
+    )
 
 
 @pytest.fixture(autouse=True)

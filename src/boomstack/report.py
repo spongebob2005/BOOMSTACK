@@ -40,6 +40,7 @@ TOOL_NAME = "boomstack"
 STAGES: tuple[tuple[str, str], ...] = (
     ("interception", "Interception"),
     ("resolution", "Resolution"),
+    ("advisories", "Advisory lookup"),
     ("acquisition", "Acquisition"),
     ("integrity", "Integrity"),
     ("features", "Features"),
@@ -70,6 +71,7 @@ EXIT_MEANINGS = {
 }
 
 _NOT_RUN = "not run: an earlier stage stopped the scan"
+LOCAL_ADVISORY_NOTE = "local file: not looked up, because its name is only its own claim"
 ML_REASON = "no trained model in this build"
 _STATUS_ORDER: tuple[StageStatus, ...] = ("disabled", "skipped", "ok", "warn", "failed")
 _SHA1_HEX_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
@@ -102,14 +104,14 @@ def build_report(run: ScanRun, config: Config, policy: Policy) -> dict[str, Any]
         "mode": run.mode,
         "target": {"kind": run.target.kind, "spec": run.target.spec, "path": run.target.path},
         "package": _package(run),
-        "stages": _stages(run),
+        "stages": _stages(run, config),
         "features": _features(run),
         "plugins": _plugins(run),
         "findings": _findings(run, config),
         "risk": _risk(run, config),
         "decision": _decision(run, policy, effective, confirmed),
         "install": None,
-        "limitations": _limitations(run),
+        "limitations": _limitations(run, config),
         "exit_code": exit_code,
         "duration_ms": run.duration_ms,
     }
@@ -256,7 +258,21 @@ def _from_acquisition(stage_id: str, results: list[StageResult]) -> dict[str, An
     )
 
 
-def _stages(run: ScanRun) -> list[dict[str, Any]]:
+def _advisory_stage(
+    run: ScanRun, config: Config, recorded: dict[str, list[StageResult]]
+) -> dict[str, Any]:
+    if run.target.kind == "local":
+        return _stage("advisories", "skipped", 0, LOCAL_ADVISORY_NOTE)
+    if "advisories" in recorded:
+        return _from_acquisition("advisories", recorded["advisories"])
+    if run.acquisition.resolution is None:
+        return _stage("advisories", "skipped", 0, _NOT_RUN)
+    if not config.advisories.enabled:
+        return _stage("advisories", "disabled", 0, "turned off in configuration")
+    return _stage("advisories", "skipped", 0, "no lookup was run")
+
+
+def _stages(run: ScanRun, config: Config) -> list[dict[str, Any]]:
     evaluation = run.evaluation
     assessment = evaluation.assessment
     decision = evaluation.decision
@@ -271,6 +287,7 @@ def _stages(run: ScanRun) -> list[dict[str, Any]]:
         stages.append(_stage("resolution", "skipped", 0, "local file: nothing to resolve"))
     else:
         stages.append(_from_acquisition("resolution", recorded.get("resolution", [])))
+    stages.append(_advisory_stage(run, config, recorded))
     # Reading the archive belongs to acquisition: it is how the package becomes readable.
     acquisition = _from_acquisition(
         "acquisition", recorded.get("acquisition", []) + recorded.get("unpack", [])
@@ -444,16 +461,23 @@ def _findings(run: ScanRun, config: Config) -> list[dict[str, Any]]:
     return report
 
 
+def _failed_stage_reason(result: StageResult) -> str:
+    if not result.detail:
+        return f"{result.name} failed"
+    # The advisory stage's detail already says what failed ("OSV lookup failed: ...").
+    if result.name == "advisories":
+        return result.detail
+    return f"{result.name} failed: {result.detail}"
+
+
 def _incomplete_reasons(run: ScanRun) -> list[str]:
     evaluation = run.evaluation
     if evaluation.assessment.complete:
         return []
     acquisition = run.acquisition
-    reasons = [
-        f"{r.name} failed: {r.detail}" if r.detail else f"{r.name} failed"
-        for r in acquisition.stages
-        if r.status == "failed"
-    ]
+    reasons = [_failed_stage_reason(r) for r in acquisition.stages if r.status == "failed"]
+    if acquisition.advisories is not None and acquisition.advisories.malicious:
+        reasons.append("the package was not downloaded: OSV lists it as malicious")
     if acquisition.contents is not None and not acquisition.contents.complete:
         reasons.append("reading the archive stopped at a safety limit")
     if any(f.signal_id == "manifest.identity_mismatch" for f in acquisition.findings):
@@ -520,7 +544,7 @@ def _plural(count: int, one: str, many: str) -> str:
     return f"{count} {one if count == 1 else many}"
 
 
-def _limitations(run: ScanRun) -> list[str]:
+def _limitations(run: ScanRun, config: Config) -> list[str]:
     evaluation = run.evaluation
     notes = [
         "The risk weights and the t1 and t2 thresholds are placeholders that have not been "
@@ -535,6 +559,15 @@ def _limitations(run: ScanRun) -> list[str]:
             "The package was read from a local file, so its name and version are what its own "
             "package.json claims; nothing checked them against a registry."
         )
+        notes.append(
+            "Known-malicious advisories were not looked up for the local file: an answer for a "
+            "name the file gives itself would prove nothing."
+        )
+    advisory = run.acquisition.advisories
+    if advisory is not None and advisory.recorded_at is not None:
+        notes.append(f"The advisory lookup used a cached OSV answer: {advisory.detail}.")
+    elif advisory is None and run.target.kind == "registry" and not config.advisories.enabled:
+        notes.append("The known-malicious lookup in OSV is turned off in configuration.")
     extraction = evaluation.extraction
     if extraction is None:
         notes.append("The package contents were not analysed because acquisition did not finish.")
@@ -627,7 +660,8 @@ def _wrap(pieces: list[tuple[str, str]], first: str) -> list[str]:
     lines, plain, styled = [], first, first
     for index, (piece, painted) in enumerate(pieces):
         joiner = " > " if index else ""
-        if index and len(plain) + len(joiner) + len(piece) > _LINE_WIDTH:
+        # Room is kept for the " >" that ends a line when the next piece moves down.
+        if index and len(plain) + len(joiner) + len(piece) + len(" >") > _LINE_WIDTH:
             lines.append(styled + " >")
             plain, styled, joiner = _INDENT, _INDENT, ""
         plain += joiner + piece
@@ -660,6 +694,11 @@ def render_text(report: dict[str, Any], *, color: bool = False) -> str:
     lines.append(f"BOOM STACK {command}: {identity} (npm, {where}, {report['mode']} mode)")
     integrity_text, integrity_style = _integrity_line(package)
     lines.append(f"Integrity: {paint(integrity_text, integrity_style)}")
+    advisory = next((st for st in report["stages"] if st["id"] == "advisories"), None)
+    if advisory is not None:
+        malicious = any(f["signal_id"] == "advisory.known_malicious" for f in report["findings"])
+        style = _VERDICT_STYLE["block"] if malicious else _STAGE_STYLE.get(advisory["status"])
+        lines.append(f"Advisory:  {paint(s(advisory['detail']), style)}")
 
     decision = report["decision"]
     verdict = decision["action"].upper()
