@@ -10,9 +10,10 @@ looks for malicious packages rather than vulnerable ones, so those are listed fo
 add nothing to the score.
 
 OSV's answers are untrusted network data. An answer that cannot be read in full is a failed lookup,
-never a clean one, and a failed lookup leaves the scan incomplete. When OSV cannot be reached, the
-answer of an earlier successful lookup of the same version is used if it is recent enough, and the
-report says that it came from the cache and when it was recorded.
+never a clean one, and a failed lookup leaves the scan incomplete. Only when OSV cannot be reached
+at all is the answer of an earlier successful lookup of the same version used, if it is recent
+enough, and the report says that it came from the cache and when it was recorded. A malformed
+answer is not replaced by a cached one: OSV did answer, and what it said cannot be read.
 """
 
 from __future__ import annotations
@@ -39,7 +40,8 @@ PLUGIN_ID = "known-malicious"
 PLUGIN_VERSION = "0.1.0"
 MALWARE_CWE = "CWE-506"
 
-CACHE_SCHEMA = "boomstack.osv-cache/v1"
+# v2 stores each advisory's CWE ids instead of a malicious flag; v1 files are read as empty.
+CACHE_SCHEMA = "boomstack.osv-cache/v2"
 # Enough for every version a team scans in a while; the oldest answers are dropped first.
 _MAX_CACHE_ENTRIES = 5000
 _MAX_ANSWER_BYTES = 8 * 1024 * 1024  # lodash 4.17.15 with five advisories was 27 KB in Dec 2026
@@ -68,7 +70,13 @@ class InvalidAnswer(AdvisoryError):
 class Advisory:
     id: str
     summary: str  # from OSV: untrusted text, rendered only as an evidence excerpt
-    malicious: bool
+    cwe_ids: tuple[str, ...] = ()
+
+    @property
+    def malicious(self) -> bool:
+        # Always derived from the id and CWE ids, never stored, so no source (an OSV answer or
+        # the cache file) can carry a flag that contradicts the advisory it describes.
+        return self.id.startswith("MAL-") or MALWARE_CWE in self.cwe_ids
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,8 +154,7 @@ def _advisory(entry: Any) -> Advisory:
         cwes = []
     if not isinstance(cwes, list) or not all(isinstance(c, str) for c in cwes):
         raise InvalidAnswer(f"advisory {advisory_id} has malformed 'cwe_ids'")
-    malicious = advisory_id.startswith("MAL-") or MALWARE_CWE in cwes
-    return Advisory(advisory_id, summary.strip(), malicious)
+    return Advisory(advisory_id, summary.strip(), tuple(cwes))
 
 
 def _no_auth(request: requests.PreparedRequest) -> requests.PreparedRequest:
@@ -180,6 +187,10 @@ class OsvClient:
     def lookup(self, name: str, version: str) -> AdvisoryResult:
         try:
             advisories = self._query(name, version)
+        except InvalidAnswer as exc:
+            # OSV answered and the answer is unreadable: an older cached answer must not stand in
+            # for it, or a current answer that marks the version malicious could be replaced.
+            return _failed(exc)
         except AdvisoryError as exc:
             return self._from_cache(name, version, exc)
         if self._cache is not None:
@@ -249,7 +260,7 @@ class OsvClient:
         return bytes(body)
 
     def _from_cache(self, name: str, version: str, error: AdvisoryError) -> AdvisoryResult:
-        failed = AdvisoryResult("failed", detail=str(error), failure_signal=error.signal_id)
+        failed = _failed(error)
         if self._cache is None:
             return failed
         cached = self._cache.load(name, version)
@@ -269,6 +280,10 @@ class OsvClient:
         )
 
 
+def _failed(error: AdvisoryError) -> AdvisoryResult:
+    return AdvisoryResult("failed", detail=str(error), failure_signal=error.signal_id)
+
+
 def default_cache_path() -> Path:
     return Path.home() / ".boomstack" / "osv-cache.json"
 
@@ -277,7 +292,13 @@ class AdvisoryCache:
     """Answers of successful lookups in one JSON file, keyed by ``name@version``.
 
     Only answers that OSV actually gave are stored. An unreadable or malformed file, or entry, is
-    treated as no answer at all, so a damaged cache can make a lookup fail but never pass.
+    treated as no answer at all, so a damaged cache can make a lookup fail but never pass. Each
+    advisory keeps its id and CWE ids, and whether it marks the version as malicious is worked out
+    from them again on every read, so an entry cannot contradict itself.
+
+    The file lives in the user's own home folder. Anyone who can write it can also write a false
+    answer; that is why a cached answer is used only when OSV cannot be reached, only for a limited
+    time, and always named as cached in the report.
     """
 
     def __init__(self, path: Path) -> None:
@@ -289,19 +310,11 @@ class AdvisoryCache:
             return None
         try:
             recorded_at = datetime.fromisoformat(entry["recorded_at"])
-            advisories = [
-                Advisory(item["id"], item["summary"], item["malicious"])
-                for item in entry["advisories"]
-            ]
+            items = entry["advisories"]
+            if recorded_at.tzinfo is None or not isinstance(items, list):
+                return None
+            advisories = [_cached_advisory(item) for item in items]
         except (KeyError, TypeError, ValueError):
-            return None
-        if recorded_at.tzinfo is None or not all(
-            isinstance(a.id, str)
-            and _ID_RE.match(a.id)
-            and isinstance(a.summary, str)
-            and isinstance(a.malicious, bool)
-            for a in advisories
-        ):
             return None
         return advisories, recorded_at
 
@@ -311,7 +324,7 @@ class AdvisoryCache:
         entries[f"{name}@{version}"] = {
             "recorded_at": now.astimezone(UTC).isoformat(),
             "advisories": [
-                {"id": a.id, "summary": a.summary, "malicious": a.malicious} for a in advisories
+                {"id": a.id, "summary": a.summary, "cwe_ids": list(a.cwe_ids)} for a in advisories
             ],
         }
         while len(entries) > _MAX_CACHE_ENTRIES:
@@ -342,6 +355,20 @@ class AdvisoryCache:
             return {}
         entries = document.get("entries")
         return dict(entries) if isinstance(entries, dict) else {}
+
+
+def _cached_advisory(item: Any) -> Advisory:
+    """One stored advisory, validated as strictly as OSV's own answer; raises ValueError if not."""
+    if not isinstance(item, dict) or set(item) != {"id", "summary", "cwe_ids"}:
+        raise ValueError("a cached advisory has unexpected fields")
+    advisory_id, summary, cwes = item["id"], item["summary"], item["cwe_ids"]
+    if not isinstance(advisory_id, str) or not _ID_RE.match(advisory_id):
+        raise ValueError("a cached advisory has no valid id")
+    if not isinstance(summary, str):
+        raise ValueError("a cached advisory has a summary that is not text")
+    if not isinstance(cwes, list) or not all(isinstance(c, str) for c in cwes):
+        raise ValueError("a cached advisory has malformed CWE ids")
+    return Advisory(advisory_id, summary, tuple(cwes))
 
 
 def advisory_findings(result: AdvisoryResult, spec: str) -> list[PluginFinding]:

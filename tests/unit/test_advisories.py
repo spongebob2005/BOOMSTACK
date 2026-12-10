@@ -213,16 +213,55 @@ def test_a_stale_or_future_cached_answer_is_not_used(tmp_path, age):
     assert offline.lookup("express", "5.2.1").status == "failed"
 
 
+def cache_file(path, advisories, schema="boomstack.osv-cache/v2"):
+    entry = {"recorded_at": "2026-12-10T11:00:00+00:00", "advisories": advisories}
+    path.write_text(json.dumps({"schema": schema, "entries": {"express@5.2.1": entry}}), "utf-8")
+    return AdvisoryCache(path)
+
+
+def test_a_malformed_answer_is_never_replaced_by_a_cached_one(tmp_path):
+    cache = AdvisoryCache(tmp_path / "osv-cache.json")
+    cache.store("express", "5.2.1", [], NOW)
+    osv, _ = client(FakeResponse(body=b"<html>"), cache=cache, now=NOW + timedelta(hours=1))
+    result = osv.lookup("express", "5.2.1")
+    assert (result.status, result.failure_signal) == ("failed", "advisory.invalid_answer")
+    assert result.recorded_at is None
+
+
+def test_a_cached_mal_id_is_malicious_whatever_else_the_file_says(tmp_path):
+    cache = cache_file(tmp_path / "c.json", [{"id": "MAL-2025-1", "summary": "", "cwe_ids": []}])
+    offline, _ = client(requests.ConnectTimeout(), cache=cache, now=NOW + timedelta(hours=1))
+    assert [a.id for a in offline.lookup("express", "5.2.1").malicious] == ["MAL-2025-1"]
+
+
+def test_a_cached_flag_that_contradicts_the_advisory_is_rejected(tmp_path):
+    forged = {"id": "MAL-2025-1", "summary": "", "cwe_ids": [], "malicious": False}
+    cache = cache_file(tmp_path / "c.json", [forged])
+    offline, _ = client(requests.ConnectTimeout(), cache=cache, now=NOW + timedelta(hours=1))
+    assert offline.lookup("express", "5.2.1").status == "failed"
+
+
+def test_a_cache_written_in_the_old_format_is_not_used(tmp_path):
+    old = [{"id": "MAL-2025-1", "summary": "", "malicious": False}]
+    cache = cache_file(tmp_path / "c.json", old, schema="boomstack.osv-cache/v1")
+    assert cache.load("express", "5.2.1") is None
+
+
 @pytest.mark.parametrize(
     "content",
     [
         b"not json",
         b'{"schema": "other", "entries": {}}',
-        b'{"schema": "boomstack.osv-cache/v1", "entries": {"express@5.2.1": {"recorded_at": 1}}}',
-        b'{"schema": "boomstack.osv-cache/v1", "entries": {"express@5.2.1": '
+        b'{"schema": "boomstack.osv-cache/v2", "entries": {"express@5.2.1": {"recorded_at": 1}}}',
+        b'{"schema": "boomstack.osv-cache/v2", "entries": {"express@5.2.1": '
         b'{"recorded_at": "2026-12-10T11:00:00", "advisories": []}}}',
-        b'{"schema": "boomstack.osv-cache/v1", "entries": {"express@5.2.1": '
+        b'{"schema": "boomstack.osv-cache/v2", "entries": {"express@5.2.1": '
         b'{"recorded_at": "2026-12-10T11:00:00+00:00", "advisories": [{"id": "x"}]}}}',
+        b'{"schema": "boomstack.osv-cache/v2", "entries": {"express@5.2.1": '
+        b'{"recorded_at": "2026-12-10T11:00:00+00:00", "advisories": '
+        b'[{"id": "GHSA-1", "summary": "", "cwe_ids": "CWE-506"}]}}}',
+        b'{"schema": "boomstack.osv-cache/v2", "entries": {"express@5.2.1": '
+        b'{"recorded_at": "2026-12-10T11:00:00+00:00", "advisories": {}}}}',
     ],
 )
 def test_a_damaged_cache_can_fail_a_lookup_but_never_pass_one(tmp_path, content):

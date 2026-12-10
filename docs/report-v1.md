@@ -177,7 +177,8 @@ text above leaves a choice:
   adds an `advisory.unreachable` or `advisory.invalid_answer` finding (info) and leaves the scan
   incomplete; the package is still downloaded and analysed. When OSV cannot be reached, a cached
   answer for the same version (at most `advisories.cache_max_age_hours` old) is used instead: the
-  stage is then `warn` and `limitations` says when the answer was recorded. A local file is never
+  stage is then `warn` and `limitations` says when the answer was recorded. An answer OSV gave but
+  that cannot be read (`advisory.invalid_answer`) is never replaced by a cached one. A local file is never
   looked up (stage `skipped`), and the stage is `disabled` when the lookup is turned off in
   configuration. Advisory findings cannot be waived by a policy exception.
 - **Stages.** Reading the archive is part of `acquisition`. `rules` is timed together with `risk`, so
