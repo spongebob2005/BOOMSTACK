@@ -58,6 +58,13 @@ export function Conveyor({ report, mode, pin }: Props) {
         const tl = buildTimeline(el, model, setStep, mode === "scroll" && pin ? scrollVars(pin) : {});
         // A ride takes about three seconds, however many stations the report has.
         if (mode === "ride") tl.timeScale(Math.max(1, tl.duration() / 3)).play();
+        // Rebuilt mid-pin (the run changed while the page sits inside the walkthrough): measure the
+        // new trigger and put the playhead where the scroll already is, before the next scroll event.
+        const trigger = tl.scrollTrigger;
+        if (trigger) {
+          ScrollTrigger.refresh();
+          tl.progress(trigger.progress);
+        }
         return () => setStep("done");
       });
     },

@@ -45,6 +45,19 @@ test.describe("home on a wide screen", () => {
     expect(await installLamp.evaluate((el) => Number(getComputedStyle(el).opacity))).toBeGreaterThan(0.5);
   });
 
+  test("switching runs mid-scroll keeps the belt where the scroll is", async ({ page }) => {
+    await page.goto("index.html");
+    await scrollWalk(page, 0.45);
+    await expect(page.locator("#walk [data-readout]")).toHaveText(/^Station \d+ of \d+$/);
+    await page.getByRole("tab", { name: "express 5.2.1, installed" }).click();
+    await page.waitForTimeout(1200);
+    // No scrolling since the switch: the new run must already sit mid-way, not at its verdict.
+    await expect(page.locator("#walk [data-readout]")).toHaveText(/^Station \d+ of \d+$/);
+    expect(await visible(page, "#walk [data-stamp]")).toBe(false);
+    const installLamp = page.locator('#walk [data-post]:has-text("Install gate") [data-lamp]');
+    expect(await installLamp.evaluate((el) => Number(getComputedStyle(el).opacity))).toBeLessThan(0.5);
+  });
+
   test("scrolling back to the start resets the walkthrough", async ({ page }) => {
     await page.goto("index.html");
     await scrollWalk(page, 0.995);

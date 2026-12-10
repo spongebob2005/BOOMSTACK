@@ -34,7 +34,8 @@ const fromSample = (id: string): Shown | null => {
   const sample = samples.find((s) => s.id === id);
   return sample ? { id: sample.id, report: sample.report, title: sample.title, note: sample.note } : null;
 };
-const fromHash = () => fromSample(decodeURIComponent(window.location.hash.slice(1)));
+// Sample ids are plain ASCII, so the hash is compared as written: decoding would throw on a mangled "%".
+const fromHash = () => fromSample(window.location.hash.slice(1));
 
 export function Viewer() {
   const [shown, setShown] = useState<Shown>(() => fromHash() ?? fromSample(samples[0].id)!);

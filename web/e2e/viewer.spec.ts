@@ -190,3 +190,10 @@ test("mono text never asks for a weight that is not loaded (only 400 and 500 shi
     expect(heavy).toBe(0);
   }
 });
+
+test("a mangled address still opens the viewer on the first example", async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.goto("report.html#%E0%A4%A");
+  await expect(page.locator("[data-record]")).toHaveAttribute("data-record", "install-script");
+  expect(errors).toEqual([]);
+});
