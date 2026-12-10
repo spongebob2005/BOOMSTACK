@@ -7,8 +7,8 @@ import { samples } from "@/report/samples";
 
 function Section({ id, title, lede, children }: { id: string; title: string; lede?: ReactNode; children: ReactNode }) {
   return (
-    <section id={id} aria-labelledby={`${id}-title`} className="mx-auto max-w-[76rem] scroll-mt-6 px-6 py-20 md:px-10 md:py-24">
-      <h2 id={`${id}-title`} className="max-w-[22ch] text-[clamp(2rem,1.3rem+2.4vw,3.3rem)] font-bold leading-[0.95] tracking-[-0.02em] text-balance [font-stretch:82%]">
+    <section id={id} aria-labelledby={`${id}-title`} className="mx-auto max-w-304 scroll-mt-6 px-6 py-20 md:px-10 md:py-24">
+      <h2 id={`${id}-title`} className="max-w-[22ch] text-[clamp(2rem,1.3rem+2.4vw,3.3rem)] font-bold leading-[0.95] tracking-[-0.02em] text-balance font-stretch-82%">
         {title}
       </h2>
       {lede && <div className="mt-5 max-w-[62ch] space-y-4 text-lg leading-relaxed text-ink-soft">{lede}</div>}
@@ -18,7 +18,10 @@ function Section({ id, title, lede, children }: { id: string; title: string; led
 }
 
 const STEPS = [
-  ["Download the exact version", "It fetches the package archive from the registry over HTTPS and checks its hash against the one the registry published."],
+  [
+    "Look it up, then download it",
+    "It asks OSV whether the exact version is a known malicious package, and blocks it without downloading if so. Otherwise it fetches the archive over HTTPS and checks its hash against the one the registry published.",
+  ],
   ["Read it in memory", "The archive is opened in memory, within size limits. The package is never written to disk, and its code never runs."],
   ["Look for risky behaviour", "It extracts features from the install scripts, the JavaScript, the name and the registry history, and four plugins look for risk in them."],
   ["Score it and decide", "The findings become a risk score between 0 and 1, and your policy turns the score into allow, warn or block."],
@@ -39,7 +42,7 @@ const PLUGINS = [
   },
   {
     name: "Typosquatting",
-    text: "Whether the name is one or two edits away from one of 379 popular npm packages, counting swapped letters and swapped separators. A similar name is a reason to look, not proof.",
+    text: "Whether the name is one or two edits away from one of 430 popular npm packages, counting swapped letters and swapped separators. A similar name is a reason to look, not proof.",
     signals: ["name.edit_distance", "name.separator_swap"],
   },
   {
@@ -68,13 +71,13 @@ export function HowItWorks() {
         {STEPS.map(([title, text], i) => (
           <li key={title} className="border-t-2 border-ink pt-4">
             <p className="tabular font-mono text-sm text-ink-soft">{String(i + 1).padStart(2, "0")}</p>
-            <h3 className="mt-2 text-xl font-bold [font-stretch:85%]">{title}</h3>
+            <h3 className="mt-2 text-xl font-bold font-stretch-85%">{title}</h3>
             <p className="mt-2 leading-relaxed text-ink-soft">{text}</p>
           </li>
         ))}
       </ol>
 
-      <h3 className="mt-20 text-2xl font-bold [font-stretch:85%]">What the four plugins look for</h3>
+      <h3 className="mt-20 text-2xl font-bold font-stretch-85%">What the four plugins look for</h3>
       <p className="mt-3 max-w-[62ch] leading-relaxed text-ink-soft">
         Before any plugin runs, the download itself is checked: its hash against the registry's record, and the archive for paths that
         escape the package folder, links, special files and sizes past a safety limit.
@@ -122,7 +125,10 @@ export function Decides() {
       title="A package passes only when everything checks out."
       lede={
         <>
-          <p>A package is allowed only when its bytes match the registry, the scan finished, and the risk score stays below 0.40.</p>
+          <p>
+            A package is allowed only when OSV does not list it as malicious, its bytes match the registry, the scan finished, and the
+            risk score stays below 0.40.
+          </p>
           <p>
             Each finding contributes its severity weight times its confidence. Within a group of related signals only the strongest counts,
             and the groups combine by noisy-OR into the plugin score. Rules for known attack patterns set a floor, and the higher of the
@@ -134,7 +140,7 @@ export function Decides() {
       <p className="w-fit rounded-md bg-paper-shade px-5 py-3 font-mono text-lg">s = max(s_rule, s_plugin)</p>
       <div className="mt-12 grid grid-cols-[minmax(0,1fr)] gap-12 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
         <div>
-          <h3 className="text-xl font-bold [font-stretch:85%]">Bands and the default policy</h3>
+          <h3 className="text-xl font-bold font-stretch-85%">Bands and the default policy</h3>
           <Table className="mt-4 tabular">
             <TableHeader>
               <TableRow>
@@ -160,7 +166,7 @@ export function Decides() {
           </p>
         </div>
         <div>
-          <h3 className="text-xl font-bold [font-stretch:85%]">Rules that set a floor</h3>
+          <h3 className="text-xl font-bold font-stretch-85%">Rules that set a floor</h3>
           <div className="mt-4 overflow-x-auto">
             <Table className="tabular">
               <TableHeader>
@@ -256,7 +262,7 @@ export function Outcomes() {
       }
     >
       <div className="overflow-x-auto">
-        <Table className="tabular min-w-[56rem]">
+        <Table className="tabular min-w-4xl">
           <TableHeader>
             <TableRow>
               <TableHead>Run</TableHead>
@@ -315,7 +321,7 @@ export function ExitCodes() {
       title="Exit codes a pipeline can act on."
       lede={<p>CI pipelines can act on the exit code alone; people read the terminal report; tools read the JSON.</p>}
     >
-      <Table className="tabular max-w-[48rem]">
+      <Table className="tabular max-w-3xl">
         <TableHeader>
           <TableRow>
             <TableHead className="w-16">Code</TableHead>
@@ -336,7 +342,8 @@ export function ExitCodes() {
 }
 
 const LIMITS = [
-  "No accuracy, precision or false-positive figures yet: they need an evaluation on labelled data.",
+  "No accuracy, precision or false-positive figures yet: they need an evaluation on labelled data. The fixture benchmark only shows what the handmade test packages get.",
+  "The known-malicious check finds only versions OSV already lists. A local .tgz is not looked up, because its name is only its own claim.",
   "The weights and the thresholds t1 = 0.40 and t2 = 0.75 were chosen by hand, so a real package can be blocked as a false positive.",
   "There is no machine-learning model: decisions come from rules and plugins only.",
   "Dependencies are not scanned. They are installed with scripts off, and the report counts them.",
@@ -349,7 +356,7 @@ const LIMITS = [
 export function Limits() {
   return (
     <Section id="limits" title="What it does not do yet." lede={<p>Each report also lists the limits that apply to its own run.</p>}>
-      <ul className="grid max-w-[62rem] grid-cols-[minmax(0,1fr)] gap-x-10 gap-y-4 md:grid-cols-2">
+      <ul className="grid max-w-248 grid-cols-[minmax(0,1fr)] gap-x-10 gap-y-4 md:grid-cols-2">
         {LIMITS.map((limit) => (
           <li key={limit} className="border-t border-paper-line pt-3 leading-relaxed">
             {limit}

@@ -17,6 +17,8 @@ security hole.
 Some signals cannot be waived by an exception: integrity, acquisition, archive and analysis
 signals and an identity mismatch mean the bytes are not what the registry published, the archive
 is hostile, or the scan did not finish, and no review of a package's behaviour changes that.
+Advisory signals cannot be waived either: a reviewer's reading of the code does not outweigh a
+published malicious-package advisory, and a lookup that failed is a scan that did not finish.
 
 A local tarball names itself: its package.json says what it is, and nothing checks that claim. An
 unverified identity therefore never matches an exception, and matches a ``package`` condition only
@@ -54,9 +56,9 @@ DEFAULT_POLICY_RESOURCE = "policy/default_policy.toml"
 ACTIONS: tuple[str, ...] = ("allow", "warn", "block")
 BANDS: tuple[str, ...] = ("low", "medium", "high", "critical", "unknown")
 # Facts about the bytes and the scan rather than behaviour a reviewer can accept: a tampered or
-# hostile archive, a mismatched identity, or a scan that could not finish.
+# hostile archive, a mismatched identity, a published advisory, or a scan that could not finish.
 NON_WAIVABLE_SIGNALS = frozenset({"manifest.identity_mismatch"})
-NON_WAIVABLE_FAMILIES = frozenset({"acquisition", "integrity", "archive", "analysis"})
+NON_WAIVABLE_FAMILIES = frozenset({"acquisition", "integrity", "archive", "analysis", "advisory"})
 
 _RULE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _SIGNAL_RE = re.compile(r"^[a-z][a-z0-9_]*\.(?:[a-z][a-z0-9_]*|\*)$")

@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
 from .acquisition.acquire import Acquisition, acquire_local, acquire_registry
 from .acquisition.fetch import Fetcher, RequestsFetcher
+from .advisories import AdvisoryCache, AdvisoryLookup, OsvClient, default_cache_path
 from .config import Config
 from .ecosystems.npm.spec import parse_spec
 from .evaluate import Evaluation, evaluate
@@ -60,6 +61,18 @@ def classify_target(text: str) -> Target:
     return Target("registry", stripped, None)
 
 
+def default_advisories(config: Config) -> AdvisoryLookup | None:
+    """The known-malicious lookup a scan uses: OSV with the answer cache, or None if turned off."""
+    if not config.advisories.enabled:
+        return None
+    return OsvClient(
+        connect_timeout_s=config.limits.connect_timeout_s,
+        read_timeout_s=config.limits.read_timeout_s,
+        cache=AdvisoryCache(default_cache_path()),
+        cache_max_age=timedelta(hours=config.advisories.cache_max_age_hours),
+    )
+
+
 def run_scan(
     text: str,
     config: Config,
@@ -67,9 +80,14 @@ def run_scan(
     mode: Mode,
     *,
     fetcher: Fetcher | None = None,
+    advisories: AdvisoryLookup | None = None,
     now: datetime | None = None,
 ) -> ScanRun:
-    """Scan one target. ``now`` fixes the clock the plugins and the report see, for tests."""
+    """Scan one target. ``now`` fixes the clock the plugins and the report see, for tests.
+
+    ``advisories`` replaces the configured known-malicious lookup; a local file is never looked
+    up, because its name is only what its own package.json claims.
+    """
     started_at = now or datetime.now(UTC)
     started = time.perf_counter()
 
@@ -86,7 +104,8 @@ def run_scan(
             connect_timeout_s=config.limits.connect_timeout_s,
             read_timeout_s=config.limits.read_timeout_s,
         )
-        acquisition = acquire_registry(spec, config, fetcher)
+        lookup = advisories if advisories is not None else default_advisories(config)
+        acquisition = acquire_registry(spec, config, fetcher, lookup)
         requested_name = spec.name
 
     evaluation = evaluate(

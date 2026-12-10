@@ -80,7 +80,7 @@ def test_default_policy_is_eq_2(band, complete, mode, action, rule):
     policy = load_policy()
     decision = decide(policy, assessment(band, complete), mode, identity_verified=True)
     assert (decision.action, decision.rule_id, decision.mode) == (action, rule, mode)
-    assert decision.policy_version == "default-0.1"
+    assert decision.policy_version == "default-0.2"
     assert len(decision.policy_sha256) == 64
 
 

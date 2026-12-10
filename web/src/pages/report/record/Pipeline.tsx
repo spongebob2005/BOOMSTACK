@@ -8,7 +8,7 @@ export function Pipeline({ report }: { report: Report }) {
   return (
     <Part id="rec-pipeline" path="stages" title="Pipeline">
       <div className="overflow-x-auto">
-        <table className="w-full text-left text-[0.95rem] md:min-w-[40rem]">
+        <table className="w-full text-left text-[0.95rem] md:min-w-160">
           <thead className="text-ink-soft">
             <tr className="border-b border-paper-line">
               {["Stage", "Status", "What happened", "Time"].map((h) => (
@@ -24,8 +24,8 @@ export function Pipeline({ report }: { report: Report }) {
               return (
                 <F key={i} as="tr" path="stages[]" className="border-b border-paper-line align-top last:border-0">
                   <th scope="row" className="py-2.5 pr-4 font-semibold">
-                    <F path="stages[].label" className="[overflow-wrap:break-word]">{orNone(stage.label)}</F>{" "}
-                    <F path="stages[].id" as="code" className="block [overflow-wrap:break-word] font-mono text-[0.78rem] font-normal text-ink-soft">
+                    <F path="stages[].label" className="wrap-break-word">{orNone(stage.label)}</F>{" "}
+                    <F path="stages[].id" as="code" className="block wrap-break-word font-mono text-[0.78rem] font-normal text-ink-soft">
                       {orNone(stage.id)}
                     </F>
                     {/* Phones have no Time column: the time sits under the stage instead. */}

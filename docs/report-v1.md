@@ -42,7 +42,9 @@ for local files and for mismatches), `sha256`, `size_bytes`, `file_count`.
 ### 6.3 `stages[]`
 
 `{ id, label, status, duration_ms, detail }`. Fixed ids in order: `interception`, `resolution`,
-`acquisition`, `integrity`, `features`, `plugins`, `rules`, `ml`, `risk`, `policy`, `install`, `audit`.
+`advisories`, `acquisition`, `integrity`, `features`, `plugins`, `rules`, `ml`, `risk`, `policy`,
+`install`, `audit`. (`advisories` was added with the known-malicious lookup; reports written
+before it do not have that stage.)
 `status`: `"ok" | "warn" | "failed" | "skipped" | "disabled"`. `ml` is `"disabled"` in this version;
 `install` is `"skipped"` for `scan`. **The landing page draws the paper's Fig. 1 from this array.**
 
@@ -164,8 +166,21 @@ text above leaves a choice:
   `counted` and the keys of `risk.family_scores` follow the group.
 - **`in_script`** is true for every `hooks.*` finding (a hook runs at install by definition), and for
   other findings whose file is run by a hook or reached from one through local requires.
-- **Stage labels** are Interception, Resolution, Acquisition, Integrity, Features, Plugins, Rule
-  engine, ML model, Risk scoring, Policy, Install gate and Audit log.
+- **Stage labels** are Interception, Resolution, Advisory lookup, Acquisition, Integrity, Features,
+  Plugins, Rule engine, ML model, Risk scoring, Policy, Install gate and Audit log.
+- **Advisory lookup.** After resolution, the exact name and version are looked up in OSV
+  (https://osv.dev). An advisory with a `MAL-` id (OpenSSF malicious packages) or tagged CWE-506
+  (embedded malicious code) gives an `advisory.known_malicious` finding (critical, plugin id
+  `known-malicious`); the tarball is then not downloaded, `acquisition` is `skipped` and the default
+  policy blocks with rule `block-known-malicious`. Other advisories give one
+  `advisory.vulnerable` finding (info, not scored). A lookup that fails makes the stage `failed`,
+  adds an `advisory.unreachable` or `advisory.invalid_answer` finding (info) and leaves the scan
+  incomplete; the package is still downloaded and analysed. When OSV cannot be reached, a cached
+  answer for the same version (at most `advisories.cache_max_age_hours` old) is used instead: the
+  stage is then `warn` and `limitations` says when the answer was recorded. An answer OSV gave but
+  that cannot be read (`advisory.invalid_answer`) is never replaced by a cached one. A local file is never
+  looked up (stage `skipped`), and the stage is `disabled` when the lookup is turned off in
+  configuration. Advisory findings cannot be waived by a policy exception.
 - **Stages.** Reading the archive is part of `acquisition`. `rules` is timed together with `risk`, so
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
   `audit` is `ok` when the CLI wrote the audit event (its `detail` names the event id) and `failed`

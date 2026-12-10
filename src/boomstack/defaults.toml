@@ -25,6 +25,13 @@ max_js_total_mb = 40
 # Install: npm is stopped if `install npm --execute` runs longer than this
 npm_install_timeout_s = 600
 
+[advisories]
+# Known-malicious lookup in OSV (https://osv.dev) for the exact name and version, before the
+# tarball is downloaded. If OSV cannot be reached, the scan is incomplete, unless an earlier
+# answer for the same version is in ~/.boomstack/osv-cache.json and at most this many hours old.
+enabled = true
+cache_max_age_hours = 168
+
 [risk]
 # Risk index with the machine-learning term disabled: s = max(s_rule, s_plugin).
 aggregation = "max"

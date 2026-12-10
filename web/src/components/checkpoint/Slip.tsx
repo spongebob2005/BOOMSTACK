@@ -16,7 +16,7 @@ export function Slip({ report, className }: { report: Report; className?: string
     <aside data-slip aria-label="Example verdict" className={cn("relative", className)}>
       <div className="paper perforated-bottom w-[20rem] max-w-full rotate-[1.5deg] px-6 pb-28 pt-6 shadow-[0_30px_60px_-20px_rgb(0_0_0/0.6)]">
         <p className="untrusted font-mono text-[0.8rem] text-ink-soft">$ {commandLine(report)}</p>
-        <p className="untrusted mt-4 text-xl font-bold leading-tight [font-stretch:85%]">
+        <p className="untrusted mt-4 text-xl font-bold leading-tight font-stretch-85%">
           {name}
           {version && <span className="ml-2 font-mono text-sm font-normal text-ink-soft">{version}</span>}
         </p>

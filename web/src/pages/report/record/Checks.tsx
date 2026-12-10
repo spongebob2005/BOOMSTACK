@@ -28,7 +28,7 @@ export function Checks({ report }: { report: Report }) {
     <Part id="rec-checks" path="plugins" title="Plugins">
       <Note>A required plugin that fails makes the risk unknown. An optional one that is skipped is listed under what was not checked.</Note>
       <div className="overflow-x-auto">
-        <table className="w-full text-left text-[0.95rem] md:min-w-[40rem]">
+        <table className="w-full text-left text-[0.95rem] md:min-w-160">
           <thead className="text-ink-soft">
             <tr className="border-b border-paper-line">
               {["Plugin", "Version", "Kind", "Result", "Time", "Error"].map((h) => (
@@ -44,7 +44,7 @@ export function Checks({ report }: { report: Report }) {
               return (
                 <F key={i} as="tr" path="plugins[]" className="border-b border-paper-line align-top last:border-0">
                   <th scope="row" className="py-2.5 pr-4">
-                    <F path="plugins[].id" as="code" className="font-mono font-medium [overflow-wrap:break-word] text-[0.85rem]">{orNone(plugin.id)}</F>
+                    <F path="plugins[].id" as="code" className="font-mono font-medium wrap-break-word text-[0.85rem]">{orNone(plugin.id)}</F>
                   </th>
                   <F as="td" path="plugins[].version" className="untrusted py-2.5 pr-4">{orNone(plugin.version)}</F>
                   <F as="td" path="plugins[].mandatory" className="py-2.5 pr-4">

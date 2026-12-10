@@ -15,7 +15,14 @@
 #   reason = "native build reviewed by the team"
 #   expires = 2027-03-01
 
-version = "default-0.1"
+version = "default-0.2"
+
+[[rule]]
+# A version that OSV lists as malicious is blocked whatever its score: it was never downloaded,
+# so there is no analysis to weigh against the advisory.
+id = "block-known-malicious"
+when = { signal = "advisory.known_malicious" }
+action = "block"
 
 [[rule]]
 id = "block-integrity-mismatch"

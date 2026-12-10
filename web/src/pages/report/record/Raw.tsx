@@ -11,7 +11,7 @@ export function Raw({ report }: { report: Report }) {
         <AccordionItem value="raw" className="border-0">
           <AccordionTrigger className="min-h-12 text-lg font-bold focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-paper">View the JSON report</AccordionTrigger>
           <AccordionContent>
-            <pre className="untrusted max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-lg bg-ink p-4 font-mono text-[0.8rem] text-chalk">
+            <pre className="untrusted max-h-128 overflow-auto whitespace-pre-wrap rounded-lg bg-ink p-4 font-mono text-[0.8rem] text-chalk">
               {JSON.stringify(report, null, 2)}
             </pre>
           </AccordionContent>

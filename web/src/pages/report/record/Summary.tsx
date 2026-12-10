@@ -36,8 +36,8 @@ export function Summary({ report }: { report: Report }) {
   return (
     <header aria-labelledby="rec-summary-title" className="space-y-8">
       <div className="flex flex-wrap items-start justify-between gap-x-10 gap-y-6">
-        <div className="min-w-0 max-w-[48rem]">
-          <h2 id="rec-summary-title" className="untrusted text-[clamp(1.8rem,1.2rem+2vw,2.8rem)] font-bold leading-[1.02] tracking-[-0.015em] [font-stretch:82%]">
+        <div className="min-w-0 max-w-3xl">
+          <h2 id="rec-summary-title" className="untrusted text-[clamp(1.8rem,1.2rem+2vw,2.8rem)] font-bold leading-[1.02] tracking-[-0.015em] font-stretch-82%">
             {subject(report)}
           </h2>
           <p className="mt-3">

@@ -1,6 +1,6 @@
 {
   "schema": "boomstack.report/v1",
-  "generated_at": "2026-12-10T00:22:49.316Z",
+  "generated_at": "2026-12-10T10:51:46.426Z",
   "tool": {
     "name": "boomstack",
     "version": "0.2.0"
@@ -41,10 +41,17 @@
       "detail": "local file: nothing to resolve"
     },
     {
+      "id": "advisories",
+      "label": "Advisory lookup",
+      "status": "skipped",
+      "duration_ms": 0,
+      "detail": "local file: not looked up, because its name is only its own claim"
+    },
+    {
       "id": "acquisition",
       "label": "Acquisition",
       "status": "ok",
-      "duration_ms": 0,
+      "duration_ms": 1,
       "detail": "local file, 216 bytes; 1 file read in memory, nothing written to disk"
     },
     {
@@ -65,7 +72,7 @@
       "id": "plugins",
       "label": "Plugins",
       "status": "ok",
-      "duration_ms": 0,
+      "duration_ms": 1,
       "detail": "3 ran, 1 skipped, 0 failed; 0 findings"
     },
     {
@@ -108,7 +115,7 @@
       "label": "Audit log",
       "status": "ok",
       "duration_ms": 0,
-      "detail": "event 56797c28d65441b5b7528537ab5f5516 appended to ~/.boomstack/events.log"
+      "detail": "event 9bade89fb57d443bb60f27bb65138629 appended to ~/.boomstack/events.log"
     }
   ],
   "features": {
@@ -167,7 +174,7 @@
       "version": "0.1.0",
       "mandatory": false,
       "status": "no_finding",
-      "duration_ms": 0,
+      "duration_ms": 1,
       "error": null
     },
     {
@@ -243,9 +250,9 @@
   "decision": {
     "action": "block",
     "rule_id": "block-critical",
-    "policy_version": "default-0.1",
+    "policy_version": "default-0.2",
     "policy_source": "builtin",
-    "policy_sha256": "c88cbd8d470fcb54fc4d3cefda3fc8dddbb4eafe0ebd7694b3554ee9a53d894f",
+    "policy_sha256": "4232e91cdd46690cf7449f461c138565131e79593aafee8defb5b012f45ef151",
     "exception_id": null,
     "confirmed_by_user": null,
     "effective_action": "block"
@@ -257,8 +264,9 @@
     "Only this package was checked; its dependencies were not scanned.",
     "Nothing was installed: scan only downloads and reads the package.",
     "The package was read from a local file, so its name and version are what its own package.json claims; nothing checked them against a registry.",
+    "Known-malicious advisories were not looked up for the local file: an answer for a name the file gives itself would prove nothing.",
     "The metadata-anomaly plugin was skipped: no registry history for a local tarball."
   ],
   "exit_code": 4,
-  "duration_ms": 0
+  "duration_ms": 4
 }
