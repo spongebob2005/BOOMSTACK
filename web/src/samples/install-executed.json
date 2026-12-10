@@ -1,0 +1,365 @@
+{
+  "schema": "boomstack.report/v1",
+  "generated_at": "2026-12-10T00:22:50.000Z",
+  "tool": {
+    "name": "boomstack",
+    "version": "0.2.0"
+  },
+  "command": "install",
+  "mode": "developer",
+  "target": {
+    "kind": "registry",
+    "spec": "express@5.2.1",
+    "path": null
+  },
+  "package": {
+    "ecosystem": "npm",
+    "name": "express",
+    "version": "5.2.1",
+    "registry": "https://registry.npmjs.org",
+    "tarball_url": "https://registry.npmjs.org/express/-/express-5.2.1.tgz",
+    "integrity": "sha512-hIS4idWWai69NezIdRt2xFVofaF4j+6INOpJlVOLDO8zXGpUVEVzIYk12UUi2JzjEzWL3IOAxcTubgz9Po0yXw==",
+    "integrity_source": "registry",
+    "integrity_verified": true,
+    "sha256": "1773a16c02b4422653479b9c4d211268f7022bdac0d817b5698535bb485dd005",
+    "size_bytes": 22560,
+    "file_count": 10
+  },
+  "stages": [
+    {
+      "id": "interception",
+      "label": "Interception",
+      "status": "ok",
+      "duration_ms": 0,
+      "detail": "scan express@5.2.1"
+    },
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "status": "ok",
+      "duration_ms": 63,
+      "detail": "express@5.2.1 -> 5.2.1"
+    },
+    {
+      "id": "acquisition",
+      "label": "Acquisition",
+      "status": "ok",
+      "duration_ms": 14,
+      "detail": "22560 bytes downloaded; 10 files read in memory, nothing written to disk"
+    },
+    {
+      "id": "integrity",
+      "label": "Integrity",
+      "status": "ok",
+      "duration_ms": 0,
+      "detail": "sha512: verified"
+    },
+    {
+      "id": "features",
+      "label": "Features",
+      "status": "ok",
+      "duration_ms": 15,
+      "detail": "7 JavaScript files analysed, 28 features"
+    },
+    {
+      "id": "plugins",
+      "label": "Plugins",
+      "status": "ok",
+      "duration_ms": 0,
+      "detail": "4 ran, 0 skipped, 0 failed; 3 findings"
+    },
+    {
+      "id": "rules",
+      "label": "Rule engine",
+      "status": "ok",
+      "duration_ms": 0,
+      "detail": "none fired"
+    },
+    {
+      "id": "ml",
+      "label": "ML model",
+      "status": "disabled",
+      "duration_ms": 0,
+      "detail": "no trained model in this build"
+    },
+    {
+      "id": "risk",
+      "label": "Risk scoring",
+      "status": "ok",
+      "duration_ms": 0,
+      "detail": "score 0.10, band low"
+    },
+    {
+      "id": "policy",
+      "label": "Policy",
+      "status": "ok",
+      "duration_ms": 0,
+      "detail": "allow by rule default"
+    },
+    {
+      "id": "install",
+      "label": "Install gate",
+      "status": "ok",
+      "duration_ms": 0,
+      "detail": "installed with scripts disabled; package-lock.json has express@5.2.1 with the scanned integrity"
+    },
+    {
+      "id": "audit",
+      "label": "Audit log",
+      "status": "ok",
+      "duration_ms": 0,
+      "detail": "event 034c0093de4949dc88263c6a98fba07f appended to ~/.boomstack/events.log"
+    }
+  ],
+  "features": {
+    "schema": "npm-features-v1",
+    "extractor_version": "0.1.0",
+    "values": {
+      "hasInstallScript": false,
+      "useFileSystem": true,
+      "useFileSystemInScript": false,
+      "containSuspicousString": false,
+      "includeIP": false,
+      "includeDomain": 0,
+      "includeDomainInScript": 0,
+      "useNetwork": true,
+      "useNetworkInScript": false,
+      "useProcess": false,
+      "useProcessInScript": false,
+      "useProcessEnv": true,
+      "useProcessEnvInScript": false,
+      "useOperatingSystem": false,
+      "useEval": false,
+      "includeObfuscatedCode": false,
+      "includeBase64String": false,
+      "includeBase64StringInScript": false,
+      "includeByteString": false,
+      "useBase64Conversion": false,
+      "useBase64ConversionInScript": false,
+      "useBuffer": true,
+      "useEncryptAndEncode": false,
+      "hasImplicitInstallScript": false,
+      "scriptRemoteExec": false,
+      "scriptInlineNode": false,
+      "scriptReadsSecrets": false,
+      "useDynamicFunction": false
+    }
+  },
+  "plugins": [
+    {
+      "id": "install-hooks",
+      "version": "0.1.0",
+      "mandatory": true,
+      "status": "no_finding",
+      "duration_ms": 0,
+      "error": null
+    },
+    {
+      "id": "code-behaviour",
+      "version": "0.1.0",
+      "mandatory": true,
+      "status": "finding",
+      "duration_ms": 0,
+      "error": null
+    },
+    {
+      "id": "typosquat",
+      "version": "0.1.0",
+      "mandatory": false,
+      "status": "no_finding",
+      "duration_ms": 0,
+      "error": null
+    },
+    {
+      "id": "metadata-anomaly",
+      "version": "0.1.0",
+      "mandatory": false,
+      "status": "no_finding",
+      "duration_ms": 0,
+      "error": null
+    }
+  ],
+  "findings": [
+    {
+      "id": "f1",
+      "plugin_id": "code-behaviour",
+      "plugin_version": "0.1.0",
+      "signal_id": "net.outbound",
+      "family": "net",
+      "group": "capability",
+      "severity": "low",
+      "confidence": 1.0,
+      "weight": 0.1,
+      "contribution": 0.1,
+      "in_script": false,
+      "counted": true,
+      "suppressed_by": null,
+      "explanation": "The code loads a network module.",
+      "evidence": [
+        {
+          "kind": "file",
+          "location": "package/lib/application.js:19",
+          "excerpt": "var http = require('node:http');"
+        },
+        {
+          "kind": "file",
+          "location": "package/lib/request.js:17",
+          "excerpt": "var isIP = require('node:net').isIP;"
+        },
+        {
+          "kind": "file",
+          "location": "package/lib/request.js:19",
+          "excerpt": "var http = require('node:http');"
+        },
+        {
+          "kind": "file",
+          "location": "package/lib/response.js:20",
+          "excerpt": "var http = require('node:http');"
+        },
+        {
+          "kind": "file",
+          "location": "package/lib/utils.js:15",
+          "excerpt": "var { METHODS } = require('node:http');"
+        }
+      ]
+    },
+    {
+      "id": "f2",
+      "plugin_id": "code-behaviour",
+      "plugin_version": "0.1.0",
+      "signal_id": "env.read",
+      "family": "env",
+      "group": "capability",
+      "severity": "info",
+      "confidence": 1.0,
+      "weight": 0.0,
+      "contribution": 0.0,
+      "in_script": false,
+      "counted": false,
+      "suppressed_by": null,
+      "explanation": "The code reads environment variables.",
+      "evidence": [
+        {
+          "kind": "file",
+          "location": "package/lib/application.js:91",
+          "excerpt": "var env = process.env.NODE_ENV || 'development';"
+        }
+      ]
+    },
+    {
+      "id": "f3",
+      "plugin_id": "code-behaviour",
+      "plugin_version": "0.1.0",
+      "signal_id": "fs.access",
+      "family": "fs",
+      "group": "capability",
+      "severity": "info",
+      "confidence": 1.0,
+      "weight": 0.0,
+      "contribution": 0.0,
+      "in_script": false,
+      "counted": false,
+      "suppressed_by": null,
+      "explanation": "The code loads a file-system module.",
+      "evidence": [
+        {
+          "kind": "file",
+          "location": "package/lib/application.js:24",
+          "excerpt": "var resolve = require('node:path').resolve;"
+        },
+        {
+          "kind": "file",
+          "location": "package/lib/response.js:23",
+          "excerpt": "var path = require('node:path');"
+        },
+        {
+          "kind": "file",
+          "location": "package/lib/response.js:24",
+          "excerpt": "var pathIsAbsolute = require('node:path').isAbsolute;"
+        },
+        {
+          "kind": "file",
+          "location": "package/lib/view.js:17",
+          "excerpt": "var path = require('node:path');"
+        },
+        {
+          "kind": "file",
+          "location": "package/lib/view.js:18",
+          "excerpt": "var fs = require('node:fs');"
+        }
+      ]
+    }
+  ],
+  "risk": {
+    "score": 0.1,
+    "band": "low",
+    "complete": true,
+    "incomplete_reasons": [],
+    "components": {
+      "s_rule": 0.0,
+      "s_plugin": 0.1,
+      "s_ml": null
+    },
+    "aggregation": "max(s_rule, s_plugin)",
+    "ml": {
+      "enabled": false,
+      "reason": "no trained model in this build"
+    },
+    "family_scores": {
+      "capability": 0.1
+    },
+    "rules_fired": [],
+    "thresholds": {
+      "medium": 0.2,
+      "t1": 0.4,
+      "t2": 0.75,
+      "calibrated": false
+    },
+    "reasons": [
+      "net.outbound (low) at package/lib/application.js:19"
+    ]
+  },
+  "decision": {
+    "action": "allow",
+    "rule_id": "default",
+    "policy_version": "default-0.1",
+    "policy_source": "builtin",
+    "policy_sha256": "c88cbd8d470fcb54fc4d3cefda3fc8dddbb4eafe0ebd7694b3554ee9a53d894f",
+    "exception_id": null,
+    "confirmed_by_user": null,
+    "effective_action": "allow"
+  },
+  "install": {
+    "attempted": true,
+    "argv": [
+      "/usr/bin/npm",
+      "install",
+      "express@5.2.1",
+      "--ignore-scripts",
+      "--save-exact",
+      "--no-audit",
+      "--no-fund",
+      "--registry=https://registry.npmjs.org/"
+    ],
+    "npm_version": "12.2.3",
+    "exit_code": 0,
+    "scripts": "ignored",
+    "post_check": {
+      "status": "passed",
+      "lock_version": "5.2.1",
+      "lock_integrity": "sha512-hIS4idWWai69NezIdRt2xFVofaF4j+6INOpJlVOLDO8zXGpUVEVzIYk12UUi2JzjEzWL3IOAxcTubgz9Po0yXw==",
+      "detail": "package-lock.json has express@5.2.1 with the scanned integrity"
+    },
+    "unscanned_packages": 67,
+    "detail": "npm install finished"
+  },
+  "limitations": [
+    "The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
+    "No machine-learning model is used in this version: the score comes from rules and plugins only.",
+    "Only this package was checked; its dependencies were not scanned.",
+    "Installed express@5.2.1 with install scripts disabled.",
+    "67 other packages were installed or changed without being scanned; their install scripts did not run either."
+  ],
+  "exit_code": 0,
+  "duration_ms": 95
+}

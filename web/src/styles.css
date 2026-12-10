@@ -1,0 +1,314 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/* The checkpoint theme. The page is an inspection floor (dark, measured grid) with the printed
+   inspection report torn off it (light paper). shadcn's tokens follow whichever surface a
+   component sits on: :root is the floor, .paper is the report. */
+
+/* Fallbacks sized to the web fonts' metrics (measured in Chromium: Bricolage averages 0.439em per
+   character, ascent 0.93, descent 0.27; Arial 0.467em; Plex Mono and Courier New both 0.6em), so
+   text keeps its line breaks and line heights when the real fonts swap in. */
+@font-face {
+  font-family: "Bricolage Fallback";
+  src: local("Arial"), local("Liberation Sans"), local("Helvetica");
+  size-adjust: 93.94%;
+  ascent-override: 99%;
+  descent-override: 28.74%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Plex Mono Fallback";
+  src: local("Courier New"), local("Liberation Mono"), local("Courier");
+  size-adjust: 100%;
+  ascent-override: 103%;
+  descent-override: 28%;
+  line-gap-override: 0%;
+}
+
+@theme {
+  --font-display: "Bricolage Grotesque Variable", "Bricolage Fallback", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Bricolage Grotesque Variable", "Bricolage Fallback", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Plex Mono Fallback", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+
+  /* The inspection floor */
+  --color-bay: #0c1a2b;
+  --color-bay-deep: #08121f;
+  --color-steel: #2a3d55;
+  --color-steel-light: #50667f;
+  --color-fog: #93a4ba;
+  --color-chalk: #eef3f8;
+
+  /* The printed report */
+  --color-paper: #eef1f4;
+  --color-paper-shade: #e2e7ed;
+  --color-paper-line: #cdd5df;
+  --color-ink: #0b1220;
+  --color-ink-soft: #46546a;
+
+  /* Attention: only the gate, the primary action and Block's stripe */
+  --color-hazard: #ff5a1f;
+  --color-hazard-ink: #ff8a5c;
+
+  /* Verdicts on the floor */
+  --color-allow: #3ecf8e;
+  --color-warn: #f5b400;
+  --color-block: #ff6b6b;
+  --color-unknown: #b79cff;
+
+  /* Verdicts on paper (WCAG AA on --color-paper) */
+  --color-allow-ink: #15703a;
+  --color-warn-ink: #8a4b06;
+  --color-block-ink: #b3181f;
+  --color-high-ink: #b23a0a;
+  --color-unknown-ink: #6d28d9;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+:root {
+  --background: var(--color-bay);
+  --foreground: var(--color-chalk);
+  --card: var(--color-bay-deep);
+  --card-foreground: var(--color-chalk);
+  --popover: var(--color-bay-deep);
+  --popover-foreground: var(--color-chalk);
+  --primary: var(--color-hazard);
+  --primary-foreground: var(--color-ink);
+  --secondary: var(--color-steel);
+  --secondary-foreground: var(--color-chalk);
+  --muted: var(--color-steel);
+  --muted-foreground: var(--color-fog);
+  --accent: var(--color-steel);
+  --accent-foreground: var(--color-chalk);
+  --destructive: var(--color-block);
+  --border: var(--color-steel);
+  --input: var(--color-steel-light);
+  --ring: var(--color-hazard);
+  --radius: 0.5rem;
+  --stamp-gap: var(--color-bay);
+  --tag-hole: var(--color-bay);
+  --tag-bg: var(--color-chalk);
+  --tag-fg: var(--color-ink);
+  /* Verdict and severity colours for whichever surface a component sits on. */
+  --tone-allow: var(--color-allow);
+  --tone-warn: var(--color-warn);
+  --tone-block: var(--color-block);
+  --tone-unknown: var(--color-unknown);
+  --tone-other: var(--color-fog);
+  --tone-high: #ff9466;
+  color-scheme: dark;
+}
+
+.paper {
+  --background: var(--color-paper);
+  --foreground: var(--color-ink);
+  --card: #ffffff;
+  --card-foreground: var(--color-ink);
+  --primary: var(--color-ink);
+  --primary-foreground: var(--color-paper);
+  --secondary: var(--color-paper-shade);
+  --secondary-foreground: var(--color-ink);
+  --muted: var(--color-paper-shade);
+  --muted-foreground: var(--color-ink-soft);
+  --accent: var(--color-paper-shade);
+  --accent-foreground: var(--color-ink);
+  --destructive: var(--color-block-ink);
+  --border: var(--color-paper-line);
+  --input: var(--color-ink-soft);
+  --ring: var(--color-block-ink);
+  --stamp-gap: var(--color-paper);
+  --tag-hole: var(--color-paper);
+  --tag-bg: var(--color-ink);
+  --tag-fg: var(--color-paper);
+  --tone-allow: var(--color-allow-ink);
+  --tone-warn: var(--color-warn-ink);
+  --tone-block: var(--color-block-ink);
+  --tone-unknown: var(--color-unknown-ink);
+  --tone-other: var(--color-ink-soft);
+  --tone-high: var(--color-high-ink);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  color-scheme: light;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html {
+    background: var(--color-bay-deep);
+    color: var(--color-chalk);
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+  /* Taps fire at once (no double-tap-zoom wait); a long press on a control doesn't select its label. */
+  a[href],
+  button,
+  label,
+  [role="tab"] {
+    touch-action: manipulation;
+  }
+  button,
+  [role="tab"] {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  code,
+  pre,
+  kbd {
+    font-family: var(--font-mono);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    html {
+      scroll-behavior: smooth;
+    }
+  }
+}
+
+/* A measuring grid on the inspection floor: fine lines every 24px, a stronger one every 120px. */
+.floor-grid {
+  background-color: var(--color-bay);
+  background-image:
+    linear-gradient(rgb(147 180 220 / 0.09) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(147 180 220 / 0.09) 1px, transparent 1px),
+    linear-gradient(rgb(147 180 220 / 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(147 180 220 / 0.035) 1px, transparent 1px);
+  background-size: 120px 120px, 120px 120px, 24px 24px, 24px 24px;
+  background-position: -1px -1px;
+}
+
+/* Belt tread. It moves with the crate, never on its own. */
+.tread {
+  background-color: #1b2a3e;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12), inset 0 -2px 0 rgb(0 0 0 / 0.35);
+}
+/* The belt's ridges, on a strip wider than the belt: the strip slides (a transform), so the belt
+   never repaints while it runs. */
+.tread-stripes {
+  background-image: repeating-linear-gradient(100deg, transparent 0 14px, rgb(147 180 220 / 0.18) 14px 16px);
+}
+
+/* Hazard stripes: only on the gate's shutter. */
+.hazard {
+  background-image: repeating-linear-gradient(-45deg, var(--color-hazard) 0 8px, var(--color-ink) 8px 16px);
+}
+
+/* A rubber stamp: condensed capitals in a double frame, a little crooked, with inked edges. */
+.stamp {
+  display: inline-grid;
+  place-items: center;
+  padding: 0.18em 0.5em 0.12em;
+  border: 0.09em solid currentColor;
+  box-shadow: inset 0 0 0 0.05em var(--stamp-gap), inset 0 0 0 0.1em currentColor;
+  border-radius: 0.12em;
+  font-weight: 800;
+  font-stretch: 75%;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+  rotate: -8deg;
+  filter: url(#ink);
+}
+
+/* Signal ids are shipping tags: an angled end with a punched hole. */
+.tag {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0.2rem 0.6rem 0.2rem 1.15rem;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  clip-path: polygon(0.55rem 0, 100% 0, 100% 100%, 0.55rem 100%, 0 50%);
+  background: var(--tag-bg);
+  color: var(--tag-fg);
+}
+.tag::before {
+  content: "";
+  position: absolute;
+  left: 0.5rem;
+  top: 50%;
+  width: 0.3rem;
+  height: 0.3rem;
+  border-radius: 50%;
+  translate: 0 -50%;
+  background: var(--tag-hole);
+}
+
+/* The report tears off the floor along a perforated edge. */
+.perforated {
+  mask: radial-gradient(circle at 12px 0, transparent 7px, #000 7.5px) top / 24px 100% repeat-x;
+}
+.perforated-bottom {
+  mask: radial-gradient(circle at 10px 100%, transparent 6px, #000 6.5px) bottom / 20px 100% repeat-x;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Text from a package can be one unbroken string: it wraps anywhere instead of widening the page. */
+.untrusted {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+@media (prefers-contrast: more) {
+  .floor-grid {
+    background-image: none;
+  }
+}
+
+/* Tone classes: the only way a verdict, band, status or severity becomes a colour. */
+.tone-allow { color: var(--tone-allow); }
+.tone-warn { color: var(--tone-warn); }
+.tone-block { color: var(--tone-block); }
+.tone-unknown { color: var(--tone-unknown); }
+.tone-other { color: var(--tone-other); }
+.tone-high { color: var(--tone-high); }

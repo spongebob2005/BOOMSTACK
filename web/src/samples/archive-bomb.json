@@ -1,0 +1,260 @@
+{
+  "schema": "boomstack.report/v1",
+  "generated_at": "2026-12-10T00:22:49.178Z",
+  "tool": {
+    "name": "boomstack",
+    "version": "0.2.0"
+  },
+  "command": "scan",
+  "mode": "developer",
+  "target": {
+    "kind": "local",
+    "spec": null,
+    "path": "./fixtures/bs-fixture-bomb-1.0.0.tgz"
+  },
+  "package": {
+    "ecosystem": "npm",
+    "name": "bs-fixture-bomb",
+    "version": "1.0.0",
+    "registry": null,
+    "tarball_url": null,
+    "integrity": "sha512-b20OyufIZ3ZYOcRo/3rq0HpeTiVWEZXoh7yd3tYukekgEScN1gqd3CJZGUzBdtt42CpC10Una7iVAy0E5pJx7w==",
+    "integrity_source": "computed",
+    "integrity_verified": false,
+    "sha256": "55ef3dfdc18bd2f1f248f0e50bd9b397f084d65079b221731099603f9196242e",
+    "size_bytes": 196,
+    "file_count": 1
+  },
+  "stages": [
+    {
+      "id": "interception",
+      "label": "Interception",
+      "status": "ok",
+      "duration_ms": 0,
+      "detail": "scan ./fixtures/bs-fixture-bomb-1.0.0.tgz"
+    },
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "status": "skipped",
+      "duration_ms": 0,
+      "detail": "local file: nothing to resolve"
+    },
+    {
+      "id": "acquisition",
+      "label": "Acquisition",
+      "status": "warn",
+      "duration_ms": 0,
+      "detail": "local file, 196 bytes; 1 file read in memory, nothing written to disk"
+    },
+    {
+      "id": "integrity",
+      "label": "Integrity",
+      "status": "warn",
+      "duration_ms": 0,
+      "detail": "computed sha512; not checked against a registry"
+    },
+    {
+      "id": "features",
+      "label": "Features",
+      "status": "ok",
+      "duration_ms": 0,
+      "detail": "0 JavaScript files analysed, 28 features"
+    },
+    {
+      "id": "plugins",
+      "label": "Plugins",
+      "status": "ok",
+      "duration_ms": 0,
+      "detail": "3 ran, 1 skipped, 0 failed; 0 findings"
+    },
+    {
+      "id": "rules",
+      "label": "Rule engine",
+      "status": "ok",
+      "duration_ms": 0,
+      "detail": "none fired"
+    },
+    {
+      "id": "ml",
+      "label": "ML model",
+      "status": "disabled",
+      "duration_ms": 0,
+      "detail": "no trained model in this build"
+    },
+    {
+      "id": "risk",
+      "label": "Risk scoring",
+      "status": "warn",
+      "duration_ms": 0,
+      "detail": "score 0.55, band unknown, scan incomplete"
+    },
+    {
+      "id": "policy",
+      "label": "Policy",
+      "status": "ok",
+      "duration_ms": 0,
+      "detail": "warn by rule incomplete-scan"
+    },
+    {
+      "id": "install",
+      "label": "Install gate",
+      "status": "skipped",
+      "duration_ms": 0,
+      "detail": "scan does not install"
+    },
+    {
+      "id": "audit",
+      "label": "Audit log",
+      "status": "ok",
+      "duration_ms": 0,
+      "detail": "event a5fd67a81445436d854be8a725482275 appended to ~/.boomstack/events.log"
+    }
+  ],
+  "features": {
+    "schema": "npm-features-v1",
+    "extractor_version": "0.1.0",
+    "values": {
+      "hasInstallScript": false,
+      "useFileSystem": false,
+      "useFileSystemInScript": false,
+      "containSuspicousString": false,
+      "includeIP": false,
+      "includeDomain": 0,
+      "includeDomainInScript": 0,
+      "useNetwork": false,
+      "useNetworkInScript": false,
+      "useProcess": false,
+      "useProcessInScript": false,
+      "useProcessEnv": false,
+      "useProcessEnvInScript": false,
+      "useOperatingSystem": false,
+      "useEval": false,
+      "includeObfuscatedCode": false,
+      "includeBase64String": false,
+      "includeBase64StringInScript": false,
+      "includeByteString": false,
+      "useBase64Conversion": false,
+      "useBase64ConversionInScript": false,
+      "useBuffer": false,
+      "useEncryptAndEncode": false,
+      "hasImplicitInstallScript": false,
+      "scriptRemoteExec": false,
+      "scriptInlineNode": false,
+      "scriptReadsSecrets": false,
+      "useDynamicFunction": false
+    }
+  },
+  "plugins": [
+    {
+      "id": "install-hooks",
+      "version": "0.1.0",
+      "mandatory": true,
+      "status": "no_finding",
+      "duration_ms": 0,
+      "error": null
+    },
+    {
+      "id": "code-behaviour",
+      "version": "0.1.0",
+      "mandatory": true,
+      "status": "no_finding",
+      "duration_ms": 0,
+      "error": null
+    },
+    {
+      "id": "typosquat",
+      "version": "0.1.0",
+      "mandatory": false,
+      "status": "no_finding",
+      "duration_ms": 0,
+      "error": null
+    },
+    {
+      "id": "metadata-anomaly",
+      "version": "0.1.0",
+      "mandatory": false,
+      "status": "skipped",
+      "duration_ms": 0,
+      "error": null
+    }
+  ],
+  "findings": [
+    {
+      "id": "f1",
+      "plugin_id": "acquisition",
+      "plugin_version": "0.1.0",
+      "signal_id": "archive.limit_exceeded",
+      "family": "archive",
+      "group": "archive",
+      "severity": "high",
+      "confidence": 1.0,
+      "weight": 0.55,
+      "contribution": 0.55,
+      "in_script": false,
+      "counted": true,
+      "suppressed_by": null,
+      "explanation": "Reading stopped: declared size over 200 MB.",
+      "evidence": [
+        {
+          "kind": "file",
+          "location": "package/huge.bin",
+          "excerpt": ""
+        }
+      ]
+    }
+  ],
+  "risk": {
+    "score": 0.55,
+    "band": "unknown",
+    "complete": false,
+    "incomplete_reasons": [
+      "reading the archive stopped at a safety limit"
+    ],
+    "components": {
+      "s_rule": 0.0,
+      "s_plugin": 0.55,
+      "s_ml": null
+    },
+    "aggregation": "max(s_rule, s_plugin)",
+    "ml": {
+      "enabled": false,
+      "reason": "no trained model in this build"
+    },
+    "family_scores": {
+      "archive": 0.55
+    },
+    "rules_fired": [],
+    "thresholds": {
+      "medium": 0.2,
+      "t1": 0.4,
+      "t2": 0.75,
+      "calibrated": false
+    },
+    "reasons": [
+      "archive.limit_exceeded (high) at package/huge.bin",
+      "the scan is incomplete: some checks did not finish"
+    ]
+  },
+  "decision": {
+    "action": "warn",
+    "rule_id": "incomplete-scan",
+    "policy_version": "default-0.1",
+    "policy_source": "builtin",
+    "policy_sha256": "c88cbd8d470fcb54fc4d3cefda3fc8dddbb4eafe0ebd7694b3554ee9a53d894f",
+    "exception_id": null,
+    "confirmed_by_user": null,
+    "effective_action": "block"
+  },
+  "install": null,
+  "limitations": [
+    "The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
+    "No machine-learning model is used in this version: the score comes from rules and plugins only.",
+    "Only this package was checked; its dependencies were not scanned.",
+    "Nothing was installed: scan only downloads and reads the package.",
+    "The package was read from a local file, so its name and version are what its own package.json claims; nothing checked them against a registry.",
+    "The metadata-anomaly plugin was skipped: no registry history for a local tarball."
+  ],
+  "exit_code": 3,
+  "duration_ms": 0
+}
