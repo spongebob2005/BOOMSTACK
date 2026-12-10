@@ -37,7 +37,7 @@ export function Header({ current }: { current: "home" | "report" }) {
               <a
                 href={link.href}
                 aria-current={"page" in link && link.page === current ? "page" : undefined}
-                className="block rounded px-3 py-2.5 text-[0.95rem] text-fog transition-colors duration-150 hover:text-chalk aria-[current=page]:text-chalk md:p-0"
+                className="block rounded px-3 py-2.5 text-[0.95rem] text-fog transition-colors duration-150 hover:text-chalk aria-[current=page]:text-chalk md:px-0 md:py-0.5"
                 onClick={() => setOpen(false)}
               >
                 {link.label}

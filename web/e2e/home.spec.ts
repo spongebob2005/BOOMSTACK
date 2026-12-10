@@ -84,3 +84,10 @@ test.describe("home on a phone", () => {
     expect(errors).toEqual([]);
   });
 });
+
+test("every section of both pages is inside the main landmark", async ({ page }) => {
+  await page.goto("index.html");
+  for (const id of ["walk", "how", "decides", "gate", "outcomes", "exit-codes", "limits"]) await expect(page.locator(`main #${id}`)).toHaveCount(1);
+  await page.goto("report.html");
+  await expect(page.locator("main [data-record]")).toHaveCount(1);
+});

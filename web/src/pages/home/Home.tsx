@@ -17,15 +17,15 @@ export function Home() {
         <main id="main">
           <Hero />
           <Walkthrough />
+          <div className="paper perforated">
+            <HowItWorks />
+            <Decides />
+            <Gate />
+            <Outcomes />
+            <ExitCodes />
+            <Limits />
+          </div>
         </main>
-      </div>
-      <div className="paper perforated">
-        <HowItWorks />
-        <Decides />
-        <Gate />
-        <Outcomes />
-        <ExitCodes />
-        <Limits />
       </div>
       <Footer />
     </>

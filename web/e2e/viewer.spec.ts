@@ -158,3 +158,22 @@ test("counts of one read in the singular", async ({ page }) => {
   await expect(record.getByText("1 other package (a dependency)")).toBeVisible();
   await expect(record.getByText("1 value read from the code", { exact: false })).toBeVisible();
 });
+
+test("changing the report is announced, and the alert region waits empty", async ({ page }) => {
+  await page.goto("report.html");
+  await expect(page.getByRole("alert")).toBeAttached();
+  await expect(page.getByRole("alert")).toBeEmpty();
+  await page.getByRole("button", { name: "Archive too big to finish" }).click();
+  await expect(page.getByRole("status")).toHaveText("Showing Archive too big to finish.");
+  await openFile(page, "typo.json", JSON.stringify(sample("typosquat")));
+  await expect(page.getByRole("status")).toHaveText("Showing typo.json.");
+});
+
+test("the file button shows a focus ring when the file input has focus", async ({ page }) => {
+  await page.goto("report.html");
+  await page.getByLabel("Open a report file").focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  const label = page.locator("label", { hasText: "Open a report file" });
+  expect(await label.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe("none");
+});

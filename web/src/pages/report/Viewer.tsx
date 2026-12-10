@@ -39,6 +39,7 @@ const fromHash = () => fromSample(decodeURIComponent(window.location.hash.slice(
 export function Viewer() {
   const [shown, setShown] = useState<Shown>(() => fromHash() ?? fromSample(samples[0].id)!);
   const [error, setError] = useState<string | null>(null);
+  const [announced, setAnnounced] = useState(false); // nothing to announce on first load
 
   // The address names the sample, so a link like report.html#typosquat opens it.
   useEffect(() => {
@@ -46,6 +47,7 @@ export function Viewer() {
       const next = fromHash();
       if (next) {
         setShown(next);
+        setAnnounced(true);
         setError(null);
       }
     };
@@ -58,6 +60,7 @@ export function Viewer() {
     if (!next) return;
     window.history.replaceState(null, "", `#${id}`);
     setShown(next);
+    setAnnounced(true);
     setError(null);
   };
 
@@ -88,6 +91,7 @@ export function Viewer() {
       }
       window.history.replaceState(null, "", window.location.pathname);
       setShown({ id: "file", report: parsed as Report, title: file.name, note: "Opened from your computer. It was read in this browser and not uploaded." });
+      setAnnounced(true);
       setError(null);
     };
     reader.readAsText(file);
@@ -135,11 +139,13 @@ export function Viewer() {
                 Open a report file
               </label>
             </div>
-            {error && (
-              <p role="alert" className="mt-4 w-fit max-w-full rounded-md border border-block bg-bay-deep px-4 py-2.5 text-chalk">
-                {error}
-              </p>
-            )}
+            {/* Both regions stay mounted so screen readers hear each change in them. */}
+            <div role="alert">
+              {error && <p className="mt-4 w-fit max-w-full rounded-md border border-block bg-bay-deep px-4 py-2.5 text-chalk">{error}</p>}
+            </div>
+            <p role="status" className="sr-only">
+              {announced ? `Showing ${shown.title}.` : ""}
+            </p>
 
             <div className="mt-10">
               <p className="untrusted font-semibold">{shown.title}</p>
@@ -151,29 +157,29 @@ export function Viewer() {
               <Conveyor key={shown.id === "file" ? `file-${shown.title}-${report.generated_at ?? ""}` : shown.id} report={report} mode="ride" />
             </div>
           </div>
+        <article id="record" data-record={shown.id} aria-label="Inspection record" className="paper perforated">
+          <div className="mx-auto max-w-[76rem] space-y-14 px-6 py-16 md:px-10 md:py-20">
+            <Summary report={report} />
+            <Pipeline report={report} />
+            <Risk report={report} />
+            <Findings report={report} />
+            <Checks report={report} />
+            <Package report={report} />
+            <Features report={report} />
+            <Install report={report} />
+            <Limitations report={report} />
+            <Raw report={report} />
+            <p className="text-ink-soft">
+              Every field is described in the{" "}
+              <a href={REPORT_FORMAT} className="font-medium text-ink underline underline-offset-4 hover:no-underline">
+                report format, boomstack.report/v1
+              </a>
+              .
+            </p>
+          </div>
+        </article>
         </main>
       </div>
-      <article id="record" data-record={shown.id} aria-label="Inspection record" className="paper perforated">
-        <div className="mx-auto max-w-[76rem] space-y-14 px-6 py-16 md:px-10 md:py-20">
-          <Summary report={report} />
-          <Pipeline report={report} />
-          <Risk report={report} />
-          <Findings report={report} />
-          <Checks report={report} />
-          <Package report={report} />
-          <Features report={report} />
-          <Install report={report} />
-          <Limitations report={report} />
-          <Raw report={report} />
-          <p className="text-ink-soft">
-            Every field is described in the{" "}
-            <a href={REPORT_FORMAT} className="font-medium text-ink underline underline-offset-4 hover:no-underline">
-              report format, boomstack.report/v1
-            </a>
-            .
-          </p>
-        </div>
-      </article>
       <Footer />
     </>
   );
