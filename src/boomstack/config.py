@@ -73,11 +73,18 @@ class RiskSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class AdvisorySettings:
+    enabled: bool
+    cache_max_age_hours: int
+
+
+@dataclass(frozen=True, slots=True)
 class Config:
     registry: str
     limits: Limits
     risk: RiskSettings
     sources: tuple[str, ...]  # files the values came from, in load order
+    advisories: AdvisorySettings
 
 
 def load_config(override: Path | None = None) -> Config:
@@ -213,6 +220,18 @@ def _build(data: Mapping[str, Any], sources: tuple[str, ...]) -> Config:
     _exact_keys(rules_table, RULE_IDS, "risk.rules")
     rule_scores = {r: _unit(rules_table[r], f"risk.rules.{r}") for r in RULE_IDS}
 
+    advisories_table = data["advisories"]
+    _exact_keys(advisories_table, tuple(AdvisorySettings.__dataclass_fields__), "advisories")
+    enabled = advisories_table["enabled"]
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"advisories.enabled must be true or false, got {enabled!r}")
+    advisories = AdvisorySettings(
+        enabled=enabled,
+        cache_max_age_hours=_positive_int(
+            advisories_table["cache_max_age_hours"], "advisories.cache_max_age_hours"
+        ),
+    )
+
     return Config(
         registry=registry,
         limits=limits,
@@ -223,4 +242,5 @@ def _build(data: Mapping[str, Any], sources: tuple[str, ...]) -> Config:
             rule_scores=MappingProxyType(rule_scores),
         ),
         sources=sources,
+        advisories=advisories,
     )

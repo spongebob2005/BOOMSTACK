@@ -25,9 +25,9 @@ export function Hero() {
   );
 
   return (
-    <div ref={root} className="mx-auto grid overflow-x-clip max-w-[76rem] grid-cols-[minmax(0,1fr)] items-center gap-x-12 gap-y-16 px-6 pb-24 pt-14 md:px-10 md:pt-20 lg:grid-cols-[minmax(0,1fr)_20rem]">
+    <div ref={root} className="mx-auto grid overflow-x-clip max-w-304 grid-cols-[minmax(0,1fr)] items-center gap-x-12 gap-y-16 px-6 pb-24 pt-14 md:px-10 md:pt-20 lg:grid-cols-[minmax(0,1fr)_20rem]">
       <div>
-        <h1 data-rise className="max-w-[13ch] text-[clamp(3rem,1.2rem+7.4vw,7.4rem)] font-extrabold leading-[0.92] tracking-[-0.025em] text-balance [font-stretch:78%]">
+        <h1 data-rise className="max-w-[13ch] text-[clamp(3rem,1.2rem+7.4vw,7.4rem)] font-extrabold leading-[0.92] tracking-tight text-balance font-stretch-78%">
           Check an npm package before you install it.
         </h1>
         <p data-rise className="mt-8 max-w-[56ch] text-lg leading-relaxed text-fog md:text-xl">

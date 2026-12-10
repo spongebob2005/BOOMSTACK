@@ -108,8 +108,8 @@ export function Viewer() {
       <div className="floor-grid">
         <Header current="report" />
         <main>
-          <div className="mx-auto max-w-[76rem] px-6 pb-16 pt-10 md:px-10 md:pt-14">
-            <h1 className="text-[clamp(2.4rem,1.4rem+3.6vw,4.4rem)] font-extrabold leading-[0.95] tracking-[-0.02em] [font-stretch:78%]">Report viewer</h1>
+          <div className="mx-auto max-w-304 px-6 pb-16 pt-10 md:px-10 md:pt-14">
+            <h1 className="text-[clamp(2.4rem,1.4rem+3.6vw,4.4rem)] font-extrabold leading-[0.95] tracking-[-0.02em] font-stretch-78%">Report viewer</h1>
             <p className="mt-4 max-w-[60ch] text-lg leading-relaxed text-fog">
               Pick a real run, or open a <code translate="no" className="font-mono text-[0.9em] text-chalk">--json-out</code> file of your own. The file is read in your
               browser and never uploaded.
@@ -135,7 +135,7 @@ export function Viewer() {
                   </button>
                 );
               })}
-              <label className="inline-flex min-h-11 cursor-pointer items-center rounded-full bg-hazard px-5 text-[0.92rem] font-semibold text-ink transition-[scale] duration-150 active:scale-[0.97] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-chalk">
+              <label className="inline-flex min-h-11 cursor-pointer items-center rounded-full bg-hazard px-5 text-[0.92rem] font-semibold text-ink transition-[scale] duration-150 active:scale-[0.97] has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-chalk">
                 <input type="file" accept=".json,application/json" className="sr-only" onChange={open} />
                 Open a report file
               </label>
@@ -159,7 +159,7 @@ export function Viewer() {
             </div>
           </div>
         <article id="record" data-record={shown.id} aria-label="Inspection record" className="paper perforated">
-          <div className="mx-auto max-w-[76rem] space-y-14 px-6 py-16 md:px-10 md:py-20">
+          <div className="mx-auto max-w-304 space-y-14 px-6 py-16 md:px-10 md:py-20">
             <Summary report={report} />
             <Pipeline report={report} />
             <Risk report={report} />

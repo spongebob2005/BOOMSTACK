@@ -1,11 +1,15 @@
 """From a package spec or a local tarball to verified, inventoried archive contents.
 
-The stages run in a fixed order: resolution (registry only), download, integrity, reading. A stage
-that fails stops the chain and is recorded as a finding with ``complete = False``, so later stages
-never analyse bytes that were not verified. Errors the user must fix (an unknown package or
-version, an unreadable local path) are raised instead, for the CLI to report as usage errors.
-Anything else the registry sends that cannot be used, malformed or contradictory, is a failed
-stage, never an exception: registry data is untrusted input.
+The stages run in a fixed order: resolution (registry only), advisory lookup (registry only),
+download, integrity, reading. A stage that fails stops the chain and is recorded as a finding with
+``complete = False``, so later stages never analyse bytes that were not verified. Errors the user
+must fix (an unknown package or version, an unreadable local path) are raised instead, for the CLI
+to report as usage errors. Anything else the registry sends that cannot be used, malformed or
+contradictory, is a failed stage, never an exception: registry data is untrusted input.
+
+The advisory lookup is the exception to stopping: when it fails, the package is still downloaded
+and analysed, but the scan stays incomplete. When it names the version as malicious, the chain
+stops before the download, so known-malicious code is never fetched.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..advisories import AdvisoryLookup, AdvisoryResult, advisory_findings
 from ..config import Config
 from ..ecosystems.npm.registry import (
     PackageNotFound,
@@ -65,6 +70,7 @@ class Acquisition:
     findings: tuple[PluginFinding, ...]
     stages: tuple[StageResult, ...]
     complete: bool
+    advisories: AdvisoryResult | None = None  # None when no lookup ran
 
 
 class _Stages:
@@ -92,10 +98,16 @@ def _failure(signal: str, location: str, explanation: str, detail: str) -> Plugi
     )
 
 
-def acquire_registry(spec: PackageSpec, config: Config, fetcher: Fetcher) -> Acquisition:
-    """Resolve ``spec`` on the configured registry, download, verify and read it.
+def acquire_registry(
+    spec: PackageSpec,
+    config: Config,
+    fetcher: Fetcher,
+    advisories: AdvisoryLookup | None = None,
+) -> Acquisition:
+    """Resolve ``spec`` on the configured registry, look it up, download, verify and read it.
 
-    Raises ``PackageNotFound`` or ``VersionNotFound`` when the spec names nothing published.
+    ``advisories`` is the known-malicious lookup; with None no lookup runs. Raises
+    ``PackageNotFound`` or ``VersionNotFound`` when the spec names nothing published.
     """
     stages = _Stages()
     limits = config.limits
@@ -135,6 +147,30 @@ def acquire_registry(spec: PackageSpec, config: Config, fetcher: Fetcher) -> Acq
     stages.record("resolution", "ok", f"{spec} -> {resolution.version}")
 
     identity = PackageIdentity("npm", resolution.name, resolution.version, config.registry)
+    advisory: AdvisoryResult | None = None
+    findings: list[PluginFinding] = []
+    if advisories is not None:
+        advisory = advisories.lookup(resolution.name, resolution.version)
+        findings.extend(advisory_findings(advisory, identity.spec))
+        if advisory.status == "failed":
+            status: StageStatus = "failed"
+        else:
+            status = "warn" if advisory.recorded_at is not None else "ok"
+        stages.record("advisories", status, advisory.describe(identity.spec))
+        if advisory.malicious:
+            stages.record("acquisition", "skipped", "not downloaded: OSV lists it as malicious")
+            # Complete stays False: nothing was analysed. The advisory alone decides the block.
+            return Acquisition(
+                None,
+                None,
+                resolution,
+                tuple(findings),
+                tuple(stages.done),
+                complete=False,
+                advisories=advisory,
+            )
+    looked_up = advisory is None or advisory.status == "ok"
+
     try:
         data = fetcher.get(
             resolution.tarball_url,
@@ -149,12 +185,21 @@ def acquire_registry(spec: PackageSpec, config: Config, fetcher: Fetcher) -> Acq
             "The package tarball could not be downloaded safely, so it was not checked.",
             str(exc),
         )
-        return Acquisition(None, None, resolution, (finding,), tuple(stages.done), complete=False)
+        return Acquisition(
+            None,
+            None,
+            resolution,
+            (*findings, finding),
+            tuple(stages.done),
+            complete=False,
+            advisories=advisory,
+        )
     stages.record("acquisition", "ok", f"{len(data)} bytes downloaded")
 
     check = verify(data, resolution.integrity, resolution.shasum)
     finding = integrity_finding(check)
-    findings = [finding] if finding else []
+    if finding:
+        findings.append(finding)
     artifact = PackageArtifact(
         identity=identity,
         resolved_url=resolution.tarball_url,
@@ -169,10 +214,16 @@ def acquire_registry(spec: PackageSpec, config: Config, fetcher: Fetcher) -> Acq
         stages.record("integrity", "failed", "bytes do not match the registry's record")
         # The bytes are not what the registry published: they are neither read nor installed.
         return Acquisition(
-            artifact, None, resolution, tuple(findings), tuple(stages.done), complete=False
+            artifact,
+            None,
+            resolution,
+            tuple(findings),
+            tuple(stages.done),
+            complete=False,
+            advisories=advisory,
         )
-    status = "ok" if check.status == "verified" else "warn"
-    stages.record("integrity", status, f"{check.algorithm or 'no hash'}: {check.status}")
+    integrity_status = "ok" if check.status == "verified" else "warn"
+    stages.record("integrity", integrity_status, f"{check.algorithm or 'no hash'}: {check.status}")
 
     contents = read_archive(data, limits)
     findings.extend(contents.findings)
@@ -183,7 +234,13 @@ def acquire_registry(spec: PackageSpec, config: Config, fetcher: Fetcher) -> Acq
         complete = False
     stages.record("unpack", "ok" if complete else "warn", f"{len(contents.files)} entries")
     return Acquisition(
-        artifact, contents, resolution, tuple(findings), tuple(stages.done), complete
+        artifact,
+        contents,
+        resolution,
+        tuple(findings),
+        tuple(stages.done),
+        complete and looked_up,
+        advisories=advisory,
     )
 
 

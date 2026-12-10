@@ -1,7 +1,8 @@
 """Regenerate src/boomstack/data/popular_npm.txt, the names the typosquat check compares against.
 
 Method: a hand-curated seed of widely used npm packages (frameworks, build tools, common
-utilities and their frequent dependencies) is checked against npm's public downloads API
+utilities and their frequent dependencies), plus popular packages whose names sit close to a
+seed name, is checked against npm's public downloads API
 (https://api.npmjs.org/downloads/point/last-month/...). Names below the download threshold are
 dropped, and the rest are written sorted by downloads, with the date and threshold in the header,
 so the list is reproducible and citable. BoomStack never fetches this list at scan time.
@@ -16,6 +17,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -25,6 +27,7 @@ OUTPUT = Path(__file__).resolve().parents[1] / "src" / "boomstack" / "data" / "p
 API = "https://api.npmjs.org/downloads/point/last-month/"
 MIN_MONTHLY_DOWNLOADS = 1_000_000
 BULK_LIMIT = 128  # the API's limit for one bulk query (unscoped names only)
+RATE_LIMIT_RETRIES = 4
 
 SEED = """
 express react react-dom vue angular @angular/core svelte next nuxt preact jquery lodash
@@ -72,28 +75,58 @@ google-auth-library googleapis electron react-native expo react-router react-rou
 @tanstack/react-query swr formik react-hook-form framer-motion gsap socket.io-parser
 """.split()  # noqa: SIM905 - a word list is easier to review than quoted strings
 
+# Widely used packages whose names are within the typosquat check's reach of a name above
+# (safer-buffer is one edit from safe-buffer, color from colors). Unlisted, each was reported as a
+# look-alike, and some got Warn. They were found by running the check over the package names in
+# real dependency trees and keeping those the downloads API puts over the threshold, repeated
+# until no new ones appeared (each added name can sit close to others, as bson does to json).
+NEIGHBOURS = """
+is-stream safer-buffer gaxios extend is-promise object.assign color recharts dir-glob asap
+synckit pend through commondir buffers colord uid jsprim tsutils sockjs utila ext
+@aws-sdk/client-ssm cookies arr-flatten babel-runtime mquery aws-cdk parse-url yazl babel-types
+jsdoc listr json3 tslint map-limit prompt uid-number uglify-es json brace sqlite cookie-es jsbn
+bson isstream map-visit p-is-promise cjson fstream streamx
+""".split()  # noqa: SIM905
+
+
+def _get(url: str) -> requests.Response:
+    """GET with a bounded wait on rate limiting.
+
+    Any other failure stops the run: a name silently missing from the list would itself be
+    reported as a look-alike of its neighbours, so a partial list is worse than none.
+    """
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        response = requests.get(url, timeout=30)
+        if response.status_code != 429 or attempt == RATE_LIMIT_RETRIES:
+            break
+        retry_after = response.headers.get("Retry-After", "")
+        time.sleep(min(int(retry_after), 60) if retry_after.isdigit() else 2 ** (attempt + 1))
+    return response
+
 
 def downloads(names: list[str]) -> dict[str, int]:
     found: dict[str, int] = {}
     unscoped = [n for n in names if not n.startswith("@")]
     for start in range(0, len(unscoped), BULK_LIMIT):
         batch = unscoped[start : start + BULK_LIMIT]
-        response = requests.get(API + ",".join(batch), timeout=30)
+        response = _get(API + ",".join(batch))
         response.raise_for_status()
         for name, entry in json.loads(response.text).items():
             if isinstance(entry, dict) and isinstance(entry.get("downloads"), int):
                 found[name] = entry["downloads"]
     for name in (n for n in names if n.startswith("@")):
-        response = requests.get(API + urllib.parse.quote(name, safe="@"), timeout=30)
-        if response.status_code == 200:
-            entry = json.loads(response.text)
-            if isinstance(entry.get("downloads"), int):
-                found[name] = entry["downloads"]
+        response = _get(API + urllib.parse.quote(name, safe="@"))
+        if response.status_code == 404:  # no such package: dropped like a name below the threshold
+            continue
+        response.raise_for_status()
+        entry = json.loads(response.text)
+        if isinstance(entry.get("downloads"), int):
+            found[name] = entry["downloads"]
     return found
 
 
 def main() -> int:
-    names = sorted(set(SEED))
+    names = sorted(set(SEED) | set(NEIGHBOURS))
     counts = downloads(names)
     kept = sorted(
         (n for n in names if counts.get(n, 0) >= MIN_MONTHLY_DOWNLOADS),

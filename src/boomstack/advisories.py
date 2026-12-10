@@ -1,0 +1,425 @@
+"""Known-malicious lookup: what OSV says about one exact npm name and version.
+
+The lookup runs after the version is resolved and before its tarball is downloaded, so a version
+that an advisory names as malicious is blocked without its code ever being fetched.
+
+OSV (https://osv.dev) merges the OpenSSF malicious-packages feed, whose ids start with ``MAL-``,
+and GitHub's advisory database, which tags malware with CWE-506 (embedded malicious code). Either
+marks the version as known malicious. Other advisories are ordinary vulnerabilities: BoomStack
+looks for malicious packages rather than vulnerable ones, so those are listed for information and
+add nothing to the score.
+
+OSV's answers are untrusted network data. An answer that cannot be read in full is a failed lookup,
+never a clean one, and a failed lookup leaves the scan incomplete. Only when OSV cannot be reached
+at all is the answer of an earlier successful lookup of the same version used, if it is recent
+enough, and the report says that it came from the cache and when it was recorded. A malformed
+answer is not replaced by a cached one: OSV did answer, and what it said cannot be read.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Literal, Protocol
+
+import requests
+
+from . import __version__
+from .models import Evidence, PluginFinding, Severity
+from .untrusted import parse_json
+
+OSV_QUERY_URL = "https://api.osv.dev/v1/query"
+OSV_ADVISORY_URL = "https://osv.dev/vulnerability/"
+PLUGIN_ID = "known-malicious"
+PLUGIN_VERSION = "0.1.0"
+MALWARE_CWE = "CWE-506"
+
+# v2 stores each advisory's CWE ids instead of a malicious flag; v1 files are read as empty.
+CACHE_SCHEMA = "boomstack.osv-cache/v2"
+# Enough for every version a team scans in a while; the oldest answers are dropped first.
+_MAX_CACHE_ENTRIES = 5000
+_MAX_ANSWER_BYTES = 8 * 1024 * 1024  # lodash 4.17.15 with five advisories was 27 KB in Dec 2026
+_MAX_PAGES = 10
+_MAX_PAGE_TOKEN_CHARS = 2000
+_MAX_EVIDENCE = 5
+_CHUNK_BYTES = 64 * 1024
+# OSV ids such as MAL-2025-20690, GHSA-c2m4-w5hm-vqjw or CVE-2017-16074. Ids are shown in reports
+# and used in URLs, so anything else is rejected rather than escaped.
+_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9._:-]{1,80}$")
+
+
+class AdvisoryError(Exception):
+    """OSV could not be asked: network error, timeout or an error status."""
+
+    signal_id = "advisory.unreachable"
+
+
+class InvalidAnswer(AdvisoryError):
+    """OSV answered, but the answer cannot be read in full."""
+
+    signal_id = "advisory.invalid_answer"
+
+
+@dataclass(frozen=True, slots=True)
+class Advisory:
+    id: str
+    summary: str  # from OSV: untrusted text, rendered only as an evidence excerpt
+    cwe_ids: tuple[str, ...] = ()
+
+    @property
+    def malicious(self) -> bool:
+        # Always derived from the id and CWE ids, never stored, so no source (an OSV answer or
+        # the cache file) can carry a flag that contradicts the advisory it describes.
+        return self.id.startswith("MAL-") or MALWARE_CWE in self.cwe_ids
+
+
+@dataclass(frozen=True, slots=True)
+class AdvisoryResult:
+    status: Literal["ok", "failed"]
+    advisories: tuple[Advisory, ...] = ()
+    detail: str = ""  # why the lookup failed, or why a cached answer was used
+    failure_signal: str = ""  # the signal of a failed lookup
+    recorded_at: datetime | None = None  # set when the answer came from the cache
+
+    @property
+    def malicious(self) -> tuple[Advisory, ...]:
+        return tuple(a for a in self.advisories if a.malicious)
+
+    @property
+    def vulnerable(self) -> tuple[Advisory, ...]:
+        return tuple(a for a in self.advisories if not a.malicious)
+
+    def describe(self, spec: str) -> str:
+        """One line for the report's advisory stage."""
+        if self.status == "failed":
+            return f"OSV lookup failed: {self.detail}"
+        if self.malicious:
+            ids = ", ".join(a.id for a in self.malicious[:_MAX_EVIDENCE])
+            text = f"OSV lists {spec} as malicious ({ids})"
+        elif self.vulnerable:
+            count = len(self.vulnerable)
+            text = f"OSV: no malicious-package advisory; {count} known vulnerabilities"
+        else:
+            text = f"OSV: no advisories for {spec}"
+        return f"{text}; {self.detail}" if self.detail else text
+
+
+class AdvisoryLookup(Protocol):
+    def lookup(self, name: str, version: str) -> AdvisoryResult:
+        """What is known about this exact version. Never raises; failures are a result."""
+        ...
+
+
+def parse_osv_page(document: Any) -> tuple[list[Advisory], str | None]:
+    """The advisories and the next page token of one decoded OSV answer.
+
+    Raises ``InvalidAnswer`` if any part is malformed: skipping an unreadable advisory could drop
+    the one that marks the package as malicious.
+    """
+    if not isinstance(document, dict):
+        raise InvalidAnswer("the answer is not a JSON object")
+    vulns = document.get("vulns", [])
+    if not isinstance(vulns, list):
+        raise InvalidAnswer("'vulns' is not a list")
+    token = document.get("next_page_token")
+    if token is not None and (
+        not isinstance(token, str) or not token or len(token) > _MAX_PAGE_TOKEN_CHARS
+    ):
+        raise InvalidAnswer("'next_page_token' is not a usable token")
+    return [_advisory(entry) for entry in vulns], token
+
+
+def _advisory(entry: Any) -> Advisory:
+    if not isinstance(entry, dict):
+        raise InvalidAnswer("an advisory is not a JSON object")
+    advisory_id = entry.get("id")
+    if not isinstance(advisory_id, str) or not _ID_RE.match(advisory_id):
+        raise InvalidAnswer("an advisory has no valid id")
+    summary = entry.get("summary", "")
+    if not isinstance(summary, str):
+        raise InvalidAnswer(f"advisory {advisory_id} has a summary that is not text")
+    specific = entry.get("database_specific")
+    if specific is None:
+        specific = {}
+    if not isinstance(specific, dict):
+        raise InvalidAnswer(f"advisory {advisory_id} has malformed 'database_specific'")
+    cwes = specific.get("cwe_ids")
+    if cwes is None:
+        cwes = []
+    if not isinstance(cwes, list) or not all(isinstance(c, str) for c in cwes):
+        raise InvalidAnswer(f"advisory {advisory_id} has malformed 'cwe_ids'")
+    return Advisory(advisory_id, summary.strip(), tuple(cwes))
+
+
+def _no_auth(request: requests.PreparedRequest) -> requests.PreparedRequest:
+    return request
+
+
+class OsvClient:
+    """Asks OSV's query API, with the answer cache as a fallback when OSV cannot be reached."""
+
+    def __init__(
+        self,
+        *,
+        connect_timeout_s: float,
+        read_timeout_s: float,
+        cache: AdvisoryCache | None = None,
+        cache_max_age: timedelta = timedelta(0),
+        session: requests.Session | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._timeout = (connect_timeout_s, read_timeout_s)
+        self._cache = cache
+        self._cache_max_age = cache_max_age
+        self._clock = clock
+        self._session = session or requests.Session()
+        # As for the registry: an explicit no-op auth stops requests from sending credentials it
+        # would otherwise read from ~/.netrc. The lookup never needs to authenticate.
+        self._session.auth = _no_auth
+        self._headers = {"Accept": "application/json", "User-Agent": f"boomstack/{__version__}"}
+
+    def lookup(self, name: str, version: str) -> AdvisoryResult:
+        try:
+            advisories = self._query(name, version)
+        except InvalidAnswer as exc:
+            # OSV answered and the answer is unreadable: an older cached answer must not stand in
+            # for it, or a current answer that marks the version malicious could be replaced.
+            return _failed(exc)
+        except AdvisoryError as exc:
+            return self._from_cache(name, version, exc)
+        if self._cache is not None:
+            self._cache.store(name, version, advisories, self._clock())
+        return AdvisoryResult("ok", tuple(advisories))
+
+    def _query(self, name: str, version: str) -> list[Advisory]:
+        advisories: list[Advisory] = []
+        seen: set[str] = set()
+        token: str | None = None
+        for _ in range(_MAX_PAGES):
+            body: dict[str, Any] = {
+                "package": {"name": name, "ecosystem": "npm"},
+                "version": version,
+            }
+            if token:
+                body["page_token"] = token
+            page, token = parse_osv_page(self._post(body))
+            for advisory in page:
+                if advisory.id not in seen:
+                    seen.add(advisory.id)
+                    advisories.append(advisory)
+            if token is None:
+                return advisories
+        raise InvalidAnswer(f"the answer has more than {_MAX_PAGES} pages")
+
+    def _post(self, body: dict[str, Any]) -> Any:
+        try:
+            response = self._session.post(
+                OSV_QUERY_URL,
+                json=body,
+                headers=self._headers,
+                stream=True,
+                allow_redirects=False,
+                timeout=self._timeout,
+            )
+        except requests.Timeout as exc:
+            raise AdvisoryError("OSV did not answer in time") from exc
+        except requests.RequestException as exc:
+            raise AdvisoryError(f"network error: {type(exc).__name__}") from exc
+        try:
+            raw = self._read_body(response)
+        except requests.Timeout as exc:
+            raise AdvisoryError("OSV did not finish its answer in time") from exc
+        except requests.RequestException as exc:
+            raise AdvisoryError(f"network error while reading: {type(exc).__name__}") from exc
+        finally:
+            response.close()
+        try:
+            return parse_json(raw)
+        except ValueError as exc:
+            raise InvalidAnswer("the answer is not valid JSON") from exc
+
+    @staticmethod
+    def _read_body(response: requests.Response) -> bytes:
+        # Redirects are not followed: an answer from a host nobody chose is no answer.
+        if response.status_code != 200:
+            raise AdvisoryError(f"OSV answered HTTP {response.status_code}")
+        declared = response.headers.get("Content-Length", "")
+        if declared.isdigit() and int(declared) > _MAX_ANSWER_BYTES:
+            raise InvalidAnswer(f"the answer declares {declared} bytes, over the cap")
+        body = bytearray()
+        for chunk in response.iter_content(_CHUNK_BYTES):
+            body += chunk
+            if len(body) > _MAX_ANSWER_BYTES:
+                raise InvalidAnswer(f"the answer exceeded {_MAX_ANSWER_BYTES} bytes")
+        return bytes(body)
+
+    def _from_cache(self, name: str, version: str, error: AdvisoryError) -> AdvisoryResult:
+        failed = _failed(error)
+        if self._cache is None:
+            return failed
+        cached = self._cache.load(name, version)
+        if cached is None:
+            return failed
+        advisories, recorded_at = cached
+        age = self._clock() - recorded_at
+        # A time in the future means the clock or the file is wrong; neither answer is trusted.
+        if not timedelta(0) <= age <= self._cache_max_age:
+            return failed
+        stamp = recorded_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+        return AdvisoryResult(
+            "ok",
+            tuple(advisories),
+            detail=f"answer recorded at {stamp}, used because {error}",
+            recorded_at=recorded_at,
+        )
+
+
+def _failed(error: AdvisoryError) -> AdvisoryResult:
+    return AdvisoryResult("failed", detail=str(error), failure_signal=error.signal_id)
+
+
+def default_cache_path() -> Path:
+    return Path.home() / ".boomstack" / "osv-cache.json"
+
+
+class AdvisoryCache:
+    """Answers of successful lookups in one JSON file, keyed by ``name@version``.
+
+    Only answers that OSV actually gave are stored. An unreadable or malformed file, or entry, is
+    treated as no answer at all, so a damaged cache can make a lookup fail but never pass. Each
+    advisory keeps its id and CWE ids, and whether it marks the version as malicious is worked out
+    from them again on every read, so an entry cannot contradict itself.
+
+    The file lives in the user's own home folder. Anyone who can write it can also write a false
+    answer; that is why a cached answer is used only when OSV cannot be reached, only for a limited
+    time, and always named as cached in the report.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def load(self, name: str, version: str) -> tuple[list[Advisory], datetime] | None:
+        entry = self._entries().get(f"{name}@{version}")
+        if not isinstance(entry, dict):
+            return None
+        try:
+            recorded_at = datetime.fromisoformat(entry["recorded_at"])
+            items = entry["advisories"]
+            if recorded_at.tzinfo is None or not isinstance(items, list):
+                return None
+            advisories = [_cached_advisory(item) for item in items]
+        except (KeyError, TypeError, ValueError):
+            return None
+        return advisories, recorded_at
+
+    def store(self, name: str, version: str, advisories: Sequence[Advisory], now: datetime) -> None:
+        entries = self._entries()
+        entries.pop(f"{name}@{version}", None)  # re-inserted last, as the newest
+        entries[f"{name}@{version}"] = {
+            "recorded_at": now.astimezone(UTC).isoformat(),
+            "advisories": [
+                {"id": a.id, "summary": a.summary, "cwe_ids": list(a.cwe_ids)} for a in advisories
+            ],
+        }
+        while len(entries) > _MAX_CACHE_ENTRIES:
+            entries.pop(next(iter(entries)))
+        document = {"schema": CACHE_SCHEMA, "entries": entries}
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            # Written to a temporary file and renamed, so a crash never leaves half a file.
+            fd, temp = tempfile.mkstemp(dir=self.path.parent, prefix=".osv-cache-", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(document, handle, ensure_ascii=True)
+                os.replace(temp, self.path)
+            except BaseException:
+                Path(temp).unlink(missing_ok=True)
+                raise
+        except OSError:
+            # The cache only helps when OSV is unreachable later; failing to write it must not
+            # fail a scan whose lookup succeeded.
+            return
+
+    def _entries(self) -> dict[str, Any]:
+        try:
+            document = parse_json(self.path.read_bytes())
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(document, dict) or document.get("schema") != CACHE_SCHEMA:
+            return {}
+        entries = document.get("entries")
+        return dict(entries) if isinstance(entries, dict) else {}
+
+
+def _cached_advisory(item: Any) -> Advisory:
+    """One stored advisory, validated as strictly as OSV's own answer; raises ValueError if not."""
+    if not isinstance(item, dict) or set(item) != {"id", "summary", "cwe_ids"}:
+        raise ValueError("a cached advisory has unexpected fields")
+    advisory_id, summary, cwes = item["id"], item["summary"], item["cwe_ids"]
+    if not isinstance(advisory_id, str) or not _ID_RE.match(advisory_id):
+        raise ValueError("a cached advisory has no valid id")
+    if not isinstance(summary, str):
+        raise ValueError("a cached advisory has a summary that is not text")
+    if not isinstance(cwes, list) or not all(isinstance(c, str) for c in cwes):
+        raise ValueError("a cached advisory has malformed CWE ids")
+    return Advisory(advisory_id, summary, tuple(cwes))
+
+
+def advisory_findings(result: AdvisoryResult, spec: str) -> list[PluginFinding]:
+    """Findings for a failed lookup, a known-malicious version, or known vulnerabilities."""
+    if result.status == "failed":
+        return [
+            _finding(
+                result.failure_signal or AdvisoryError.signal_id,
+                Severity.INFO,
+                [Evidence("url", OSV_QUERY_URL, result.detail)],
+                "The known-malicious lookup in OSV did not finish, so the scan is incomplete.",
+            )
+        ]
+    findings = []
+    if result.malicious:
+        ids = ", ".join(a.id for a in result.malicious[:_MAX_EVIDENCE])
+        findings.append(
+            _finding(
+                "advisory.known_malicious",
+                Severity.CRITICAL,
+                _evidence(result.malicious),
+                f"OSV lists {spec} as a malicious package ({ids}); it was not downloaded.",
+            )
+        )
+    if result.vulnerable:
+        findings.append(
+            _finding(
+                "advisory.vulnerable",
+                Severity.INFO,
+                _evidence(result.vulnerable),
+                f"OSV lists {len(result.vulnerable)} known vulnerabilities for {spec}. BoomStack "
+                "looks for malicious packages, so these are reported for information only.",
+            )
+        )
+    return findings
+
+
+def _evidence(advisories: Sequence[Advisory]) -> list[Evidence]:
+    return [Evidence("url", OSV_ADVISORY_URL + a.id, a.summary) for a in advisories[:_MAX_EVIDENCE]]
+
+
+def _finding(
+    signal: str, severity: Severity, evidence: list[Evidence], explanation: str
+) -> PluginFinding:
+    return PluginFinding(
+        plugin_id=PLUGIN_ID,
+        plugin_version=PLUGIN_VERSION,
+        status="finding",
+        signal_id=signal,
+        severity=severity,
+        confidence=1.0,
+        evidence=tuple(evidence),
+        explanation=explanation,
+    )

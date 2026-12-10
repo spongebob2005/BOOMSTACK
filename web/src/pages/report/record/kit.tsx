@@ -60,7 +60,7 @@ export function F({ path, as = "span", className, children, ...rest }: { path: s
 
 export function Badge({ path, tone, children, className }: { path?: string; tone: string; children: ReactNode; className?: string }) {
   const classes = cn(
-    "inline-flex max-w-full items-center rounded-full border border-current px-2 py-px text-[0.8rem] font-semibold leading-5 [overflow-wrap:break-word]",
+    "inline-flex max-w-full items-center rounded-full border border-current px-2 py-px text-[0.8rem] font-semibold leading-5 wrap-break-word",
     `tone-${tone}`,
     className,
   );
@@ -104,7 +104,7 @@ export function Facts({ children, className }: { children: ReactNode; className?
 export function Part({ id, path, title, children }: { id: string; path: string; title: ReactNode; children: ReactNode }) {
   return (
     <section id={id} data-field={path} aria-labelledby={`${id}-title`} className="scroll-mt-6 border-t-2 border-ink pt-5">
-      <h2 id={`${id}-title`} className="text-2xl font-bold leading-tight [font-stretch:85%]">
+      <h2 id={`${id}-title`} className="text-2xl font-bold leading-tight font-stretch-85%">
         {title}
       </h2>
       <div className="mt-4 space-y-5">{children}</div>
@@ -115,4 +115,4 @@ export function Part({ id, path, title, children }: { id: string; path: string; 
 export const Note = ({ children }: { children: ReactNode }) => <p className="max-w-[68ch] leading-relaxed text-ink-soft">{children}</p>;
 export const Missing = ({ what }: { what: string }) => <Note>{what} is not in this report.</Note>;
 export const Sub = ({ children }: { children: ReactNode }) => <h3 className="text-lg font-bold">{children}</h3>;
-export const Hash = ({ children }: { children: ReactNode }) => <code translate="no" className="font-mono text-[0.82rem] [overflow-wrap:anywhere]">{children}</code>;
+export const Hash = ({ children }: { children: ReactNode }) => <code translate="no" className="font-mono text-[0.82rem] wrap-anywhere">{children}</code>;

@@ -14,6 +14,11 @@ reason = "the presence of an install hook was reviewed; what it runs was not"
 expires = 2027-06-30
 
 [[rule]]
+id = "block-known-malicious"
+when = { signal = "advisory.known_malicious" }
+action = "block"
+
+[[rule]]
 id = "block-integrity-mismatch"
 when = { signal = "integrity.mismatch" }
 action = "block"

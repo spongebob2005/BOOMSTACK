@@ -82,7 +82,7 @@ export function Conveyor({ report, mode, pin }: Props) {
       {/* With motion: the belt (on phones without the names under each post, which the readout
           gives instead). Screen readers get the list below. */}
       <div className="hidden motion-safe:block" aria-hidden="true">
-        <div data-track className="relative mt-8 h-[8rem] md:mt-12 md:h-[13.5rem]">
+        <div data-track className="relative mt-8 h-32 md:mt-12 md:h-54">
           <ol className="absolute inset-0 grid" style={columns}>
             {model.stages.map((stage, i) => {
               const dim = stage.light === "none" && i > model.stop;
@@ -99,8 +99,8 @@ export function Conveyor({ report, mode, pin }: Props) {
                       <span data-lamp={stage.light} className={cn("absolute inset-0 rounded-full", LAMP[stage.status])} />
                     )}
                   </span>
-                  <span className={cn("h-[4.6rem] w-px", dim ? "bg-steel/60" : "bg-gradient-to-b from-steel-light to-transparent")} />
-                  <span className={cn("absolute top-[8.7rem] px-1 text-center max-md:hidden text-[0.82rem] font-semibold leading-tight", dim ? "text-steel-light" : "text-chalk")}>
+                  <span className={cn("h-[4.6rem] w-px", dim ? "bg-steel/60" : "bg-linear-to-b from-steel-light to-transparent")} />
+                  <span className={cn("absolute top-[8.7rem] px-1 text-center text-[0.82rem] font-semibold leading-tight max-md:hidden", dim ? "text-steel-light" : "text-chalk")}>
                     {stage.label}
                   </span>
                   <span data-word={stage.light} className={cn("absolute top-[10.1rem] text-[0.75rem] max-md:hidden", dim ? "text-steel-light" : WORD[stage.status])}>
@@ -123,7 +123,7 @@ export function Conveyor({ report, mode, pin }: Props) {
             <div data-shutter className={cn("hazard h-full w-full will-change-transform", model.gateOpen && "-translate-y-full")} />
           </div>
 
-          <div data-crate className={cn("absolute top-[3.6rem] w-10 -translate-x-1/2 will-change-transform md:w-14", !model.gateOpen && "-ml-[22px]")} style={{ left: at(model.stop) }}>
+          <div data-crate className={cn("absolute top-[3.6rem] w-10 -translate-x-1/2 will-change-transform md:w-14", !model.gateOpen && "ml-[-22px]")} style={{ left: at(model.stop) }}>
             <div className="grid gap-[3px]">
               <span className="h-[0.8rem] rounded-[3px] bg-chalk" />
               <span className="h-[0.8rem] rounded-[3px] bg-chalk/80" />
@@ -132,20 +132,20 @@ export function Conveyor({ report, mode, pin }: Props) {
           </div>
         </div>
 
-        <div className="relative mt-2 grid min-h-[9rem] grid-cols-[minmax(0,1fr)] content-start items-start gap-x-6 gap-y-1 border-t border-steel pt-4 md:grid-cols-[8.5rem_minmax(0,1fr)] md:pt-6">
+        <div className="relative mt-2 grid min-h-36 grid-cols-[minmax(0,1fr)] content-start items-start gap-x-6 gap-y-1 border-t border-steel pt-4 md:grid-cols-[8.5rem_minmax(0,1fr)] md:pt-6">
           <p data-readout className="tabular pt-1.5 text-sm font-medium text-fog">
             {typeof step === "number" ? `Station ${String(step + 1).padStart(2, "0")} of ${n}` : step === "start" ? "At the entrance" : "Verdict"}
           </p>
           <div className="max-w-[60ch] md:pr-44">
             {current ? (
               <>
-                <p className="text-xl font-bold [font-stretch:85%] md:text-2xl">
+                <p className="text-xl font-bold font-stretch-85% md:text-2xl">
                   {current.label} <span className={cn("ml-2 text-base font-medium", WORD[current.status])}>{current.word}</span>
                 </p>
                 <p className="untrusted mt-2 line-clamp-3 font-mono text-sm text-fog md:line-clamp-none md:text-[0.95rem]">{current.detail}</p>
               </>
             ) : step === "start" ? (
-              <p className="text-xl font-bold text-fog [font-stretch:85%] md:text-2xl">{mode === "scroll" ? "Scroll to send the package through." : "The package arrives."}</p>
+              <p className="text-xl font-bold text-fog font-stretch-85% md:text-2xl">{mode === "scroll" ? "Scroll to send the package through." : "The package arrives."}</p>
             ) : (
               <Summary report={report} notes={notes} />
             )}
@@ -164,7 +164,7 @@ export function Conveyor({ report, mode, pin }: Props) {
             <li key={stage.key} className="relative pb-6 pl-6">
               <span
                 className={cn(
-                  "absolute -left-[0.45rem] top-1.5 size-3.5 rounded-full border border-steel-light bg-bay",
+                  "absolute left-[-0.45rem] top-1.5 size-3.5 rounded-full border border-steel-light bg-bay",
                   stage.light !== "none" && LAMP[stage.status],
                   (stage.status === "skipped" || stage.status === "disabled") && "border-dashed",
                 )}
