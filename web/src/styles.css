@@ -363,6 +363,32 @@
   background: var(--color-ink);
   transform-origin: left center;
 }
+/* Step 05, where npm finally runs. */
+.ink-rule.is-gate {
+  background: var(--color-hazard);
+}
+/* The scanner beam that passes down the plugin grid. */
+.scan-beam {
+  position: absolute;
+  z-index: 1;
+  inset-inline: 0;
+  top: 0;
+  height: 2px;
+  background: var(--color-hazard);
+  box-shadow: 0 0 18px 3px rgb(255 90 31 / 0.45);
+  opacity: 0;
+  pointer-events: none;
+}
+/* The row the animation is pointing at: the band the gauge's needle is in, the exit code being read. */
+[data-band],
+[data-exit] {
+  transition: background-color 0.2s, box-shadow 0.2s;
+}
+[data-band][data-active],
+[data-exit][data-active] {
+  background-color: rgb(255 90 31 / 0.09);
+  box-shadow: inset 3px 0 0 var(--color-hazard);
+}
 
 .tabular {
   font-variant-numeric: tabular-nums;
