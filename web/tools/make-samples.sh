@@ -9,13 +9,18 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="$repo/web/src/samples"
-boomstack="$repo/.venv/bin/boomstack"
+# A venv keeps its programs in bin/ on Linux and macOS and in Scripts/ on Windows (Git Bash).
+bin="$repo/.venv/bin"
+[ -d "$bin" ] || bin="$repo/.venv/Scripts"
+boomstack="$bin/boomstack"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
 
 # Harmless handmade test packages; their "malicious" scripts only print text and never run.
-"$repo/.venv/bin/python" -m tests.fixtures.build_fixtures --out "$work/fixtures" \
+# The fixture builder is imported from the repository root, which is not installed in the venv.
+cd "$repo"
+"$bin/python" -m tests.fixtures.build_fixtures --out "$work/fixtures" \
   expresz bs-fixture-install-remote bs-fixture-bomb bs-fixture-traversal >/dev/null
 
 # A Warn exits 3 and a Block exits 4: those are results, not failures.
