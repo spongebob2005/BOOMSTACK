@@ -23,11 +23,15 @@
 
 https://github.com/user-attachments/assets/e453cebf-629d-4561-9b2d-ba827285586c
 
+To run the live demo yourself from a fresh clone, follow [docs/demo.md](docs/demo.md).
+
 ## What it does today
 
 BOOM STACK is a pre-install security gate for npm packages:
 
-1. Resolve the requested package to an exact version and download its tarball.
+1. Resolve the requested package to an exact version and look that version up in
+   [OSV](https://osv.dev). A version OSV lists as malicious is blocked before
+   anything is downloaded; otherwise its tarball is downloaded.
 2. Verify the tarball against the registry's integrity hash and read it in memory,
    without running any of its code.
 3. Extract features (install scripts, code behaviour, obfuscation, metadata) and
@@ -43,8 +47,11 @@ dependencies. Treat a decision as a strong hint, not a guarantee.
 | Capability | Status |
 | --- | --- |
 | npm package scan with Allow / Warn / Block | Available |
+| Known-malicious lookup in OSV for the exact version, before download | Available; a cached answer is used when OSV cannot be reached |
+| Typosquatting check against 430 popular npm names | Available |
 | Install gate for npm (scripts disabled, lockfile check) | Available |
 | Local audit log | Available |
+| [Fixture benchmark](docs/benchmark.md) (decision and scan time per handmade test package) | Available; a small fixture set, not an evaluation |
 | PyPI | Metadata only; pip installs are not gated |
 | Dependency (transitive) scanning | Planned |
 | Shadow AI audit and scorer plugins | Placeholder commands |
@@ -88,11 +95,13 @@ The start of a real scan of `express@5.2.1` (colours are shown in a terminal;
 ```text
 BOOM STACK scan: express@5.2.1 (npm, registry, developer mode)
 Integrity: sha512 verified against registry.npmjs.org
-Verdict:   ALLOW   rule default, policy default-0.1 (builtin)
+Advisory:  OSV: no advisories for express@5.2.1
+Verdict:   ALLOW   rule default, policy default-0.2 (builtin)
 Risk:      0.10 of 1, band low   (warn at 0.40, block at 0.75; placeholder thresholds)
            s_rule 0.00   s_plugin 0.10   s_ml disabled   (s = max(s_rule, s_plugin))
-Pipeline:  interception ok > resolution ok > acquisition ok > integrity ok > features ok >
-           plugins ok > rules ok > ml disabled > risk ok > policy ok > install skipped > audit ok
+Pipeline:  interception ok > resolution ok > advisories ok > acquisition ok > integrity ok >
+           features ok > plugins ok > rules ok > ml disabled > risk ok > policy ok >
+           install skipped > audit ok
 
 Findings: 3 (1 counted in the score)
   LOW      net.outbound  package/lib/application.js:19
@@ -100,9 +109,16 @@ Findings: 3 (1 counted in the score)
            > var http = require('node:http');
 ```
 
+Before downloading, `scan` asks OSV whether that exact version is a known
+malicious package. If it is, the policy blocks it and nothing is downloaded.
+Each answer is cached in `~/.boomstack/osv-cache.json`; when OSV cannot be
+reached, an answer cached in the last 7 days is used and the report says so.
+With no usable answer the scan is incomplete, never reported as clean. Set
+`enabled = false` under `[advisories]` in a `--config` file to turn the lookup off.
+
 A local tarball is scanned by its path, for example
 `boomstack scan ./some-package-1.0.0.tgz`; its name and version are then only
-what its own `package.json` claims.
+what its own `package.json` claims, so it is not looked up in OSV.
 
 `install npm` without `--execute` scans the package and shows the exact npm
 command it would run, without running it:
@@ -206,6 +222,10 @@ ruff check .
 The tests never use the network or run npm, and every test package is a
 handmade, harmless fixture (`tests/fixtures/build_fixtures.py`).
 
+`python -m tools.benchmark` scans every fixture and `express@5.2.1` five times
+each and rewrites [docs/benchmark.md](docs/benchmark.md) with the decisions and
+scan times it measured (`--offline` leaves out express and needs no network).
+
 ## Project layout
 
 ```text
@@ -216,11 +236,16 @@ handmade, harmless fixture (`tests/fixtures/build_fixtures.py`).
 │   ├── BOOM_STACK_The_Gatekeeper.mp4
 │   ├── BOOM_STACK_teaser.mp4
 │   └── boom-stack-walkthrough.gif
+├── docs/                   # Report format, fixture benchmark, demo script
 ├── pyproject.toml
+├── tests/                  # Unit tests and the handmade fixture builder
+├── tools/                  # Fixture benchmark and the popular-name list builder
+├── web/                    # Project website and report viewer
 └── src/
     └── boomstack/
         ├── cli.py          # Click command definitions
         ├── scan.py         # One scan, from the typed target to a decision
+        ├── advisories.py   # Known-malicious lookup in OSV, with an answer cache
         ├── report.py       # report/v1 JSON and the terminal view
         ├── audit.py        # Audit log events
         ├── installer.py    # npm install gate (scripts disabled, lockfile check)
@@ -237,6 +262,8 @@ handmade, harmless fixture (`tests/fixtures/build_fixtures.py`).
 - [x] Add the CLI commands for npm and PyPI package inspection.
 - [x] Fetch registry metadata and record audit events.
 - [x] Score npm packages and gate their installation (Allow / Warn / Block).
+- [x] Block versions OSV lists as malicious before downloading them.
+- [x] Measure decisions and scan time on the handmade fixtures.
 - [ ] Scan transitive dependencies before installing them.
 - [ ] Build Shadow AI log analysis.
 - [ ] Add a plugin interface for risk scorers.
