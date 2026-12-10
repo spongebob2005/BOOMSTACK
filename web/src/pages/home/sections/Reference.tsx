@@ -7,8 +7,8 @@ import { samples } from "@/report/samples";
 
 function Section({ id, title, lede, children }: { id: string; title: string; lede?: ReactNode; children: ReactNode }) {
   return (
-    <section id={id} aria-labelledby={`${id}-title`} className="mx-auto max-w-[76rem] scroll-mt-6 px-6 py-20 md:px-10 md:py-24">
-      <h2 id={`${id}-title`} className="max-w-[22ch] text-[clamp(2rem,1.3rem+2.4vw,3.3rem)] font-bold leading-[0.95] tracking-[-0.02em] text-balance [font-stretch:82%]">
+    <section id={id} aria-labelledby={`${id}-title`} className="mx-auto max-w-304 scroll-mt-6 px-6 py-20 md:px-10 md:py-24">
+      <h2 id={`${id}-title`} className="max-w-[22ch] text-[clamp(2rem,1.3rem+2.4vw,3.3rem)] font-bold leading-[0.95] tracking-[-0.02em] text-balance font-stretch-82%">
         {title}
       </h2>
       {lede && <div className="mt-5 max-w-[62ch] space-y-4 text-lg leading-relaxed text-ink-soft">{lede}</div>}
@@ -71,13 +71,13 @@ export function HowItWorks() {
         {STEPS.map(([title, text], i) => (
           <li key={title} className="border-t-2 border-ink pt-4">
             <p className="tabular font-mono text-sm text-ink-soft">{String(i + 1).padStart(2, "0")}</p>
-            <h3 className="mt-2 text-xl font-bold [font-stretch:85%]">{title}</h3>
+            <h3 className="mt-2 text-xl font-bold font-stretch-85%">{title}</h3>
             <p className="mt-2 leading-relaxed text-ink-soft">{text}</p>
           </li>
         ))}
       </ol>
 
-      <h3 className="mt-20 text-2xl font-bold [font-stretch:85%]">What the four plugins look for</h3>
+      <h3 className="mt-20 text-2xl font-bold font-stretch-85%">What the four plugins look for</h3>
       <p className="mt-3 max-w-[62ch] leading-relaxed text-ink-soft">
         Before any plugin runs, the download itself is checked: its hash against the registry's record, and the archive for paths that
         escape the package folder, links, special files and sizes past a safety limit.
@@ -140,7 +140,7 @@ export function Decides() {
       <p className="w-fit rounded-md bg-paper-shade px-5 py-3 font-mono text-lg">s = max(s_rule, s_plugin)</p>
       <div className="mt-12 grid grid-cols-[minmax(0,1fr)] gap-12 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
         <div>
-          <h3 className="text-xl font-bold [font-stretch:85%]">Bands and the default policy</h3>
+          <h3 className="text-xl font-bold font-stretch-85%">Bands and the default policy</h3>
           <Table className="mt-4 tabular">
             <TableHeader>
               <TableRow>
@@ -166,7 +166,7 @@ export function Decides() {
           </p>
         </div>
         <div>
-          <h3 className="text-xl font-bold [font-stretch:85%]">Rules that set a floor</h3>
+          <h3 className="text-xl font-bold font-stretch-85%">Rules that set a floor</h3>
           <div className="mt-4 overflow-x-auto">
             <Table className="tabular">
               <TableHeader>
@@ -262,7 +262,7 @@ export function Outcomes() {
       }
     >
       <div className="overflow-x-auto">
-        <Table className="tabular min-w-[56rem]">
+        <Table className="tabular min-w-4xl">
           <TableHeader>
             <TableRow>
               <TableHead>Run</TableHead>
@@ -321,7 +321,7 @@ export function ExitCodes() {
       title="Exit codes a pipeline can act on."
       lede={<p>CI pipelines can act on the exit code alone; people read the terminal report; tools read the JSON.</p>}
     >
-      <Table className="tabular max-w-[48rem]">
+      <Table className="tabular max-w-3xl">
         <TableHeader>
           <TableRow>
             <TableHead className="w-16">Code</TableHead>
@@ -356,7 +356,7 @@ const LIMITS = [
 export function Limits() {
   return (
     <Section id="limits" title="What it does not do yet." lede={<p>Each report also lists the limits that apply to its own run.</p>}>
-      <ul className="grid max-w-[62rem] grid-cols-[minmax(0,1fr)] gap-x-10 gap-y-4 md:grid-cols-2">
+      <ul className="grid max-w-248 grid-cols-[minmax(0,1fr)] gap-x-10 gap-y-4 md:grid-cols-2">
         {LIMITS.map((limit) => (
           <li key={limit} className="border-t border-paper-line pt-3 leading-relaxed">
             {limit}
