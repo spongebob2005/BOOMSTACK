@@ -289,6 +289,81 @@
   mask: radial-gradient(circle at 10px 100%, transparent 6px, #000 6.5px) bottom / 20px 100% repeat-x;
 }
 
+/* The report as a sheet of continuous-feed inspection paper: inked graph lines (fine every 24px,
+   stronger every 120px, matching the floor's grid), a faint grain (a file, not a data: URL, which the CSP would refuse), a shadow where it tore off the
+   floor, and tractor-feed margins on wide screens. */
+.paper-sheet {
+  position: relative;
+  isolation: isolate;
+  background-color: var(--color-paper);
+  background-image:
+    linear-gradient(rgb(8 18 31 / 0.16), transparent 140px),
+    url("./assets/paper-grain.svg"),
+    linear-gradient(rgb(42 76 120 / 0.11) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(42 76 120 / 0.11) 1px, transparent 1px),
+    linear-gradient(rgb(42 76 120 / 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(42 76 120 / 0.05) 1px, transparent 1px);
+  background-size: 100% 140px, 180px 180px, 120px 120px, 120px 120px, 24px 24px, 24px 24px;
+  background-repeat: no-repeat, repeat, repeat, repeat, repeat, repeat;
+  background-position: 0 0, 0 0, center -1px, center -1px, center -1px, center -1px;
+}
+/* Sprocket holes punched down each edge (inside the 1.5rem page padding on small screens), with the dashed line the margin tears off along. */
+.paper-sheet::before,
+.paper-sheet::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  bottom: 0;
+  width: 1rem;
+  background:
+    radial-gradient(circle at 50% 50%, var(--color-bay) 0 3px, rgb(11 18 32 / 0.18) 3.5px 4.5px, transparent 5px) 0 10px / 100% 28px repeat-y;
+}
+.paper-sheet::before {
+  left: 0;
+  border-right: 1.5px dashed rgb(42 76 120 / 0.28);
+}
+.paper-sheet::after {
+  right: 0;
+  border-left: 1.5px dashed rgb(42 76 120 / 0.28);
+}
+/* Narrow strips inside the page padding on phones; full tractor feed once there is margin. */
+@media (min-width: 80rem) {
+  .paper-sheet::before,
+  .paper-sheet::after {
+    width: 2.25rem;
+    background:
+      radial-gradient(circle at 50% 50%, var(--color-bay) 0 5px, rgb(11 18 32 / 0.18) 5.5px 6.5px, transparent 7px) 0 12px / 100% 36px repeat-y;
+  }
+}
+/* Between sections the sheet is scored, as if each part could be torn off on its own. */
+.paper-sheet > section + section {
+  background-image: linear-gradient(90deg, rgb(42 76 120 / 0.35) 50%, transparent 50%);
+  background-size: 12px 1.5px;
+  background-repeat: repeat-x;
+  background-position: 0 0;
+}
+/* The print head that passes over a heading as it is printed. */
+.print-head {
+  position: absolute;
+  top: -0.1em;
+  bottom: -0.1em;
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--color-hazard);
+  box-shadow: 0 0 18px 2px rgb(255 90 31 / 0.55);
+  opacity: 0;
+  pointer-events: none;
+}
+/* A ruled line that is drawn in from the left. */
+.ink-rule {
+  display: block;
+  height: 2px;
+  background: var(--color-ink);
+  transform-origin: left center;
+}
+
 .tabular {
   font-variant-numeric: tabular-nums;
 }
@@ -300,8 +375,13 @@
 }
 
 @media (prefers-contrast: more) {
-  .floor-grid {
+  .floor-grid,
+  .paper-sheet,
+  .paper-sheet > section + section {
     background-image: none;
+  }
+  .paper-sheet > section + section {
+    border-top: 1px solid var(--color-ink);
   }
 }
 

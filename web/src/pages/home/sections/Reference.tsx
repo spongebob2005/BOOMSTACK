@@ -8,8 +8,9 @@ import { samples } from "@/report/samples";
 function Section({ id, title, lede, children }: { id: string; title: string; lede?: ReactNode; children: ReactNode }) {
   return (
     <section id={id} aria-labelledby={`${id}-title`} className="mx-auto max-w-[76rem] scroll-mt-6 px-6 py-20 md:px-10 md:py-24">
-      <h2 id={`${id}-title`} className="max-w-[22ch] text-[clamp(2rem,1.3rem+2.4vw,3.3rem)] font-bold leading-[0.95] tracking-[-0.02em] text-balance [font-stretch:82%]">
-        {title}
+      <h2 id={`${id}-title`} data-print className="relative w-fit max-w-[22ch] text-[clamp(2rem,1.3rem+2.4vw,3.3rem)] font-bold leading-[0.95] tracking-[-0.02em] text-balance [font-stretch:82%]">
+        <span data-print-words className="block">{title}</span>
+        <span className="print-head" aria-hidden="true" />
       </h2>
       {lede && <div className="mt-5 max-w-[62ch] space-y-4 text-lg leading-relaxed text-ink-soft">{lede}</div>}
       <div className="mt-12">{children}</div>
@@ -64,10 +65,11 @@ export function HowItWorks() {
         </>
       }
     >
-      <ol className="grid grid-cols-[minmax(0,1fr)] gap-x-10 gap-y-10 md:grid-cols-2 lg:grid-cols-3">
+      <ol data-group className="grid grid-cols-[minmax(0,1fr)] gap-x-10 gap-y-10 md:grid-cols-2 lg:grid-cols-3">
         {STEPS.map(([title, text], i) => (
-          <li key={title} className="border-t-2 border-ink pt-4">
-            <p className="tabular font-mono text-sm text-ink-soft">{String(i + 1).padStart(2, "0")}</p>
+          <li key={title}>
+            <span data-rule className="ink-rule" aria-hidden="true" />
+            <p className="mt-4 tabular font-mono text-sm text-ink-soft">{String(i + 1).padStart(2, "0")}</p>
             <h3 className="mt-2 text-xl font-bold [font-stretch:85%]">{title}</h3>
             <p className="mt-2 leading-relaxed text-ink-soft">{text}</p>
           </li>
@@ -255,7 +257,7 @@ export function Outcomes() {
         </p>
       }
     >
-      <div className="overflow-x-auto">
+      <div data-group className="overflow-x-auto">
         <Table className="tabular min-w-[56rem]">
           <TableHeader>
             <TableRow>
@@ -282,7 +284,9 @@ export function Outcomes() {
                     {Number.isFinite(score) ? score.toFixed(2) : "—"}, {String(sample.report.risk?.band ?? "")}
                   </TableCell>
                   <TableCell className="font-mono text-[0.78rem]">{sample.report.decision?.rule_id}</TableCell>
-                  <TableCell className={`font-bold tone-${tone}`}>{word}</TableCell>
+                  <TableCell>
+                    <span data-stamp-in className={`stamp text-[0.95rem] tone-${tone}`}>{word}</span>
+                  </TableCell>
                   <TableCell className="text-right">{sample.report.exit_code}</TableCell>
                   <TableCell>
                     <a href={`report.html#${sample.id}`} className="inline-block py-1 font-medium underline pointer-coarse:py-3 underline-offset-4 hover:no-underline">
