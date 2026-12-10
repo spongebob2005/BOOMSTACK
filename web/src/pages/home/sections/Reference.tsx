@@ -39,7 +39,7 @@ const PLUGINS = [
   },
   {
     name: "Typosquatting",
-    text: "Whether the name is one or two edits away from one of 379 popular npm packages, counting swapped letters and swapped separators. A similar name is a reason to look, not proof.",
+    text: "Whether the name is one or two edits away from one of 430 popular npm packages, counting swapped letters and swapped separators. A similar name is a reason to look, not proof.",
     signals: ["name.edit_distance", "name.separator_swap"],
   },
   {
