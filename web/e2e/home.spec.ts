@@ -1,0 +1,86 @@
+import { expect, test, type Page } from "@playwright/test";
+import { expectNoSidewaysScroll, visible, watchErrors } from "./helpers";
+
+const SAMPLE_IDS = ["install-script", "typosquat", "archive-bomb", "path-traversal", "allowed-scan", "install-dry-run", "install-executed"];
+
+// Scrolls to a point in the pinned walkthrough (0 = its start, 1 = its end) and lets the scrub settle.
+async function scrollWalk(page: Page, progress: number) {
+  await page.evaluate(async (p) => {
+    const section = document.getElementById("walk")!;
+    const spacer = section.parentElement?.classList.contains("pin-spacer") ? section.parentElement : section;
+    const top = spacer.getBoundingClientRect().top + window.scrollY;
+    const length = spacer.offsetHeight - window.innerHeight;
+    window.scrollTo({ top: top + Math.max(0, length) * p, behavior: "instant" });
+  }, progress);
+  await page.waitForTimeout(1500);
+}
+
+test.describe("home on a wide screen", () => {
+  test("loads cleanly, with no errors and no sideways scrolling", async ({ page }) => {
+    const errors = watchErrors(page);
+    await page.goto("index.html");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Check an npm package before you install it.");
+    await expectNoSidewaysScroll(page);
+    expect(errors).toEqual([]);
+  });
+
+  test("the walkthrough stops the malicious package at the gate and stamps Block", async ({ page }) => {
+    await page.goto("index.html");
+    await scrollWalk(page, 0.995);
+    const walk = page.locator("#walk");
+    expect(await visible(page, "#walk [data-stamp]")).toBe(true);
+    await expect(walk.locator("[data-stamp]")).toHaveText("Block");
+    await expect(walk.locator("[data-readout]")).toHaveText("Verdict");
+    await expect(walk.getByText("Decided by the rule").first()).toBeVisible();
+  });
+
+  test("the express tab lets the package through to Install gate and stamps Allow", async ({ page }) => {
+    await page.goto("index.html");
+    await scrollWalk(page, 0.02);
+    await page.getByRole("tab", { name: "express 5.2.1, installed" }).click();
+    await scrollWalk(page, 0.995);
+    expect(await visible(page, "#walk [data-stamp]")).toBe(true);
+    await expect(page.locator("#walk [data-stamp]")).toHaveText("Allow");
+    const installLamp = page.locator('#walk [data-post]:has-text("Install gate") [data-lamp]');
+    expect(await installLamp.evaluate((el) => Number(getComputedStyle(el).opacity))).toBeGreaterThan(0.5);
+  });
+
+  test("scrolling back to the start resets the walkthrough", async ({ page }) => {
+    await page.goto("index.html");
+    await scrollWalk(page, 0.995);
+    await scrollWalk(page, 0);
+    await expect(page.locator("#walk [data-readout]")).toHaveText("At the entrance");
+    const lit = await page.locator('#walk [data-lamp="travel"]').evaluateAll((els) =>
+      els.filter((el) => getComputedStyle(el).visibility !== "hidden" && Number(getComputedStyle(el).opacity) > 0.1).length,
+    );
+    expect(lit).toBe(0);
+  });
+
+  test("every outcome row opens its report in the viewer", async ({ page }) => {
+    await page.goto("index.html");
+    const hrefs = await page.locator("#outcomes a[href^='report.html#']").evaluateAll((links) => links.map((a) => a.getAttribute("href")));
+    expect(hrefs).toEqual(SAMPLE_IDS.map((id) => `report.html#${id}`));
+  });
+});
+
+test.describe("home with reduced motion", () => {
+  test.use({ reducedMotion: "reduce" });
+  test("shows the stations as a list, pins nothing and shows the stamp", async ({ page }) => {
+    await page.goto("index.html");
+    await expect(page.locator("#walk ol[aria-label='Inspection stages']")).toBeVisible();
+    await expect(page.locator(".pin-spacer")).toHaveCount(0);
+    await expect(page.locator("#walk .stamp").last()).toBeVisible();
+  });
+});
+
+test.describe("home on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+  test("shows the stations as a list, pins nothing and never scrolls sideways", async ({ page }) => {
+    const errors = watchErrors(page);
+    await page.goto("index.html");
+    await expect(page.locator("#walk ol[aria-label='Inspection stages']")).toBeVisible();
+    await expect(page.locator(".pin-spacer")).toHaveCount(0);
+    await expectNoSidewaysScroll(page);
+    expect(errors).toEqual([]);
+  });
+});

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useMemo, useRef, useState, type CSSProperties } from "react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { useGSAP } from "@gsap/react";
@@ -38,7 +38,8 @@ interface Props {
   // scroll: the crate follows the page's scroll, and `pin` is held in place meanwhile.
   // ride: the crate rides once each time the report changes.
   mode: "scroll" | "ride";
-  pin?: RefObject<HTMLElement | null>;
+  // The element held in place while scrolling (scroll mode waits until it exists).
+  pin?: HTMLElement | null;
 }
 
 export function Conveyor({ report, mode, pin }: Props) {
@@ -50,14 +51,14 @@ export function Conveyor({ report, mode, pin }: Props) {
     () => {
       gsap.matchMedia().add(MOTION, () => {
         const el = root.current;
-        if (!el || model.stages.length === 0) return;
+        if (!el || model.stages.length === 0 || (mode === "scroll" && !pin)) return;
         setStep("start");
-        const tl = buildTimeline(el, model, setStep, mode === "scroll" ? scrollVars(pin?.current ?? el) : {});
+        const tl = buildTimeline(el, model, setStep, mode === "scroll" && pin ? scrollVars(pin) : {});
         if (mode === "ride") tl.timeScale(1.5).play();
         return () => setStep("done");
       });
     },
-    { scope: root, dependencies: [model, mode], revertOnUpdate: true },
+    { scope: root, dependencies: [model, mode, pin], revertOnUpdate: true },
   );
 
   const n = model.stages.length;
@@ -119,7 +120,7 @@ export function Conveyor({ report, mode, pin }: Props) {
         </div>
 
         <div className="relative mt-2 grid min-h-[9rem] grid-cols-[8.5rem_minmax(0,1fr)] items-start gap-x-6 border-t border-steel pt-6">
-          <p className="tabular pt-1.5 text-sm font-medium text-fog">
+          <p data-readout className="tabular pt-1.5 text-sm font-medium text-fog">
             {typeof step === "number" ? `Station ${String(step + 1).padStart(2, "0")} of ${n}` : step === "start" ? "At the entrance" : "Verdict"}
           </p>
           <div className="max-w-[60ch] pr-44">
@@ -183,7 +184,7 @@ function Summary({ report, notes }: { report: Report; notes: string[] }) {
         {decision.rule_id ? (
           <>
             {" "}
-            Decided by the rule <code className="untrusted font-mono text-[0.9em]">{decision.rule_id}</code>.
+            Decided by the rule <code className="untrusted whitespace-nowrap font-mono text-[0.9em]">{decision.rule_id}</code>.
           </>
         ) : null}
       </p>
