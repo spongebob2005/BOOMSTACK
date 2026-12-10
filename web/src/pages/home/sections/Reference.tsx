@@ -18,7 +18,10 @@ function Section({ id, title, lede, children }: { id: string; title: string; led
 }
 
 const STEPS = [
-  ["Download the exact version", "It fetches the package archive from the registry over HTTPS and checks its hash against the one the registry published."],
+  [
+    "Look it up, then download it",
+    "It asks OSV whether the exact version is a known malicious package, and blocks it without downloading if so. Otherwise it fetches the archive over HTTPS and checks its hash against the one the registry published.",
+  ],
   ["Read it in memory", "The archive is opened in memory, within size limits. The package is never written to disk, and its code never runs."],
   ["Look for risky behaviour", "It extracts features from the install scripts, the JavaScript, the name and the registry history, and four plugins look for risk in them."],
   ["Score it and decide", "The findings become a risk score between 0 and 1, and your policy turns the score into allow, warn or block."],
@@ -122,7 +125,10 @@ export function Decides() {
       title="A package passes only when everything checks out."
       lede={
         <>
-          <p>A package is allowed only when its bytes match the registry, the scan finished, and the risk score stays below 0.40.</p>
+          <p>
+            A package is allowed only when OSV does not list it as malicious, its bytes match the registry, the scan finished, and the
+            risk score stays below 0.40.
+          </p>
           <p>
             Each finding contributes its severity weight times its confidence. Within a group of related signals only the strongest counts,
             and the groups combine by noisy-OR into the plugin score. Rules for known attack patterns set a floor, and the higher of the
@@ -336,7 +342,8 @@ export function ExitCodes() {
 }
 
 const LIMITS = [
-  "No accuracy, precision or false-positive figures yet: they need an evaluation on labelled data.",
+  "No accuracy, precision or false-positive figures yet: they need an evaluation on labelled data. The fixture benchmark only shows what the handmade test packages get.",
+  "The known-malicious check finds only versions OSV already lists. A local .tgz is not looked up, because its name is only its own claim.",
   "The weights and the thresholds t1 = 0.40 and t2 = 0.75 were chosen by hand, so a real package can be blocked as a false positive.",
   "There is no machine-learning model: decisions come from rules and plugins only.",
   "Dependencies are not scanned. They are installed with scripts off, and the report counts them.",
