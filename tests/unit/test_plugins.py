@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -186,6 +187,52 @@ def test_distance_two_and_length_gates(config):
 def test_popular_names_themselves_are_not_reported(config):
     assert "express" in popular_names()
     assert list(TyposquatPlugin().analyse(context(config, name="express"))) == []
+
+
+def test_no_popular_name_is_reported_against_another(config):
+    base = context(config)
+    plugin = TyposquatPlugin()
+    reported = {}
+    for name in popular_names():
+        identity = PackageIdentity("npm", name, "1.0.0", REGISTRY)
+        findings = list(plugin.analyse(replace(base, identity=identity)))
+        if findings:
+            reported[name] = findings[0].evidence[0].excerpt
+    assert reported == {}
+
+
+# Real packages with over 1,000,000 npm downloads a month that were once reported as look-alikes
+# of a listed name, some with a Warn: safer-buffer against safe-buffer, color against colors,
+# @babel/core against babel-core. A popular package is not a typosquat of another popular one.
+POPULAR_NEIGHBOURS = [
+    "safer-buffer",
+    "is-stream",
+    "is-promise",
+    "extend",
+    "color",
+    "colord",
+    "through",
+    "object.assign",
+    "recharts",
+    "gaxios",
+    "aws-cdk",
+    "sockjs",
+    "cookies",
+    "parse-url",
+    "tslint",
+    "jsdoc",
+    "uid",
+    "bson",
+    "fstream",
+    "streamx",
+    "@babel/core",
+    "@babel/types",
+]
+
+
+@pytest.mark.parametrize("name", POPULAR_NEIGHBOURS)
+def test_popular_neighbours_are_not_reported(config, name):
+    assert list(TyposquatPlugin().analyse(context(config, name=name))) == []
 
 
 def test_unknown_names_are_skipped(config):
