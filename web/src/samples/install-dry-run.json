@@ -1,6 +1,6 @@
 {
   "schema": "boomstack.report/v1",
-  "generated_at": "2026-12-10T00:22:49.765Z",
+  "generated_at": "2026-12-10T10:51:53.676Z",
   "tool": {
     "name": "boomstack",
     "version": "0.2.0"
@@ -37,14 +37,21 @@
       "id": "resolution",
       "label": "Resolution",
       "status": "ok",
-      "duration_ms": 76,
+      "duration_ms": 1034,
       "detail": "express@5.2.1 -> 5.2.1"
+    },
+    {
+      "id": "advisories",
+      "label": "Advisory lookup",
+      "status": "ok",
+      "duration_ms": 1222,
+      "detail": "OSV: no advisories for express@5.2.1"
     },
     {
       "id": "acquisition",
       "label": "Acquisition",
       "status": "ok",
-      "duration_ms": 18,
+      "duration_ms": 98,
       "detail": "22560 bytes downloaded; 10 files read in memory, nothing written to disk"
     },
     {
@@ -58,14 +65,14 @@
       "id": "features",
       "label": "Features",
       "status": "ok",
-      "duration_ms": 16,
+      "duration_ms": 48,
       "detail": "7 JavaScript files analysed, 28 features"
     },
     {
       "id": "plugins",
       "label": "Plugins",
       "status": "ok",
-      "duration_ms": 0,
+      "duration_ms": 1,
       "detail": "4 ran, 0 skipped, 0 failed; 3 findings"
     },
     {
@@ -108,7 +115,7 @@
       "label": "Audit log",
       "status": "ok",
       "duration_ms": 0,
-      "detail": "event 970f5b6e87c843519a730b3ee23d8815 appended to ~/.boomstack/events.log"
+      "detail": "event b10c216f50124e4eabfc0f5d8a7c7a3e appended to ~/.boomstack/events.log"
     }
   ],
   "features": {
@@ -322,9 +329,9 @@
   "decision": {
     "action": "allow",
     "rule_id": "default",
-    "policy_version": "default-0.1",
+    "policy_version": "default-0.2",
     "policy_source": "builtin",
-    "policy_sha256": "c88cbd8d470fcb54fc4d3cefda3fc8dddbb4eafe0ebd7694b3554ee9a53d894f",
+    "policy_sha256": "4232e91cdd46690cf7449f461c138565131e79593aafee8defb5b012f45ef151",
     "exception_id": null,
     "confirmed_by_user": null,
     "effective_action": "allow"
@@ -360,5 +367,5 @@
     "Nothing was installed: this was a dry run. Re-run with --execute to install with scripts disabled."
   ],
   "exit_code": 0,
-  "duration_ms": 112
+  "duration_ms": 2407
 }

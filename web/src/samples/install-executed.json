@@ -1,6 +1,6 @@
 {
   "schema": "boomstack.report/v1",
-  "generated_at": "2026-12-10T00:22:50.000Z",
+  "generated_at": "2026-12-10T10:51:57.367Z",
   "tool": {
     "name": "boomstack",
     "version": "0.2.0"
@@ -37,14 +37,21 @@
       "id": "resolution",
       "label": "Resolution",
       "status": "ok",
-      "duration_ms": 63,
+      "duration_ms": 953,
       "detail": "express@5.2.1 -> 5.2.1"
+    },
+    {
+      "id": "advisories",
+      "label": "Advisory lookup",
+      "status": "ok",
+      "duration_ms": 1384,
+      "detail": "OSV: no advisories for express@5.2.1"
     },
     {
       "id": "acquisition",
       "label": "Acquisition",
       "status": "ok",
-      "duration_ms": 14,
+      "duration_ms": 129,
       "detail": "22560 bytes downloaded; 10 files read in memory, nothing written to disk"
     },
     {
@@ -58,14 +65,14 @@
       "id": "features",
       "label": "Features",
       "status": "ok",
-      "duration_ms": 15,
+      "duration_ms": 46,
       "detail": "7 JavaScript files analysed, 28 features"
     },
     {
       "id": "plugins",
       "label": "Plugins",
       "status": "ok",
-      "duration_ms": 0,
+      "duration_ms": 2,
       "detail": "4 ran, 0 skipped, 0 failed; 3 findings"
     },
     {
@@ -108,7 +115,7 @@
       "label": "Audit log",
       "status": "ok",
       "duration_ms": 0,
-      "detail": "event 034c0093de4949dc88263c6a98fba07f appended to ~/.boomstack/events.log"
+      "detail": "event 6813edccf277476b9efdcebebb360e7a appended to ~/.boomstack/events.log"
     }
   ],
   "features": {
@@ -322,9 +329,9 @@
   "decision": {
     "action": "allow",
     "rule_id": "default",
-    "policy_version": "default-0.1",
+    "policy_version": "default-0.2",
     "policy_source": "builtin",
-    "policy_sha256": "c88cbd8d470fcb54fc4d3cefda3fc8dddbb4eafe0ebd7694b3554ee9a53d894f",
+    "policy_sha256": "4232e91cdd46690cf7449f461c138565131e79593aafee8defb5b012f45ef151",
     "exception_id": null,
     "confirmed_by_user": null,
     "effective_action": "allow"
@@ -332,7 +339,7 @@
   "install": {
     "attempted": true,
     "argv": [
-      "/usr/bin/npm",
+      "C:\\nvm4w\\nodejs\\npm.cmd",
       "install",
       "express@5.2.1",
       "--ignore-scripts",
@@ -341,7 +348,7 @@
       "--no-fund",
       "--registry=https://registry.npmjs.org/"
     ],
-    "npm_version": "12.2.3",
+    "npm_version": "11.19.0",
     "exit_code": 0,
     "scripts": "ignored",
     "post_check": {
@@ -361,5 +368,5 @@
     "67 other packages were installed or changed without being scanned; their install scripts did not run either."
   ],
   "exit_code": 0,
-  "duration_ms": 95
+  "duration_ms": 2518
 }
