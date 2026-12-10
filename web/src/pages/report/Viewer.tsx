@@ -21,7 +21,7 @@ import { Risk } from "./record/Risk";
 import { Summary } from "./record/Summary";
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
-const REPORT_FORMAT = "https://github.com/spongebob2005/BOOM-STACK/blob/main/docs/report-v1.md";
+const REPORT_FORMAT = "https://github.com/spongebob2005/BOOMSTACK/blob/main/docs/report-v1.md";
 
 interface Shown {
   id: string; // a sample id, or "file"

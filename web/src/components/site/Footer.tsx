@@ -1,4 +1,4 @@
-const REPO = "https://github.com/spongebob2005/BOOM-STACK";
+const REPO = "https://github.com/spongebob2005/BOOMSTACK";
 
 export function Footer() {
   return (

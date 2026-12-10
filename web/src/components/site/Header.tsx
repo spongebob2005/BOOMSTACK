@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Mark } from "@/components/checkpoint/Mark";
 
-const REPO = "https://github.com/spongebob2005/BOOM-STACK";
+const REPO = "https://github.com/spongebob2005/BOOMSTACK";
 
 const LINKS = [
   { href: "index.html#how", label: "How it works" },
