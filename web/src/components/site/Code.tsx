@@ -23,7 +23,7 @@ export function Code({ command, className }: { command: string; className?: stri
         <button
           type="button"
           onClick={copy}
-          className="min-h-9 shrink-0 rounded-full bg-secondary px-3.5 font-display text-xs text-secondary-foreground transition-[background-color,scale] duration-150 hover:bg-steel-light active:scale-[0.97]"
+          className="min-h-9 shrink-0 pointer-coarse:min-h-11 rounded-full bg-secondary px-3.5 font-display text-xs text-secondary-foreground transition-[background-color,scale] duration-150 hover:bg-steel-light active:scale-[0.97]"
         >
           {/* Both words share one grid cell, so the button is always as wide as "Copied". */}
           <span className="grid" aria-live="polite">

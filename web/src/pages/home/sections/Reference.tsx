@@ -285,7 +285,7 @@ export function Outcomes() {
                   <TableCell className={`font-bold tone-${tone}`}>{word}</TableCell>
                   <TableCell className="text-right">{sample.report.exit_code}</TableCell>
                   <TableCell>
-                    <a href={`report.html#${sample.id}`} className="inline-block py-1 font-medium underline underline-offset-4 hover:no-underline">
+                    <a href={`report.html#${sample.id}`} className="inline-block py-1 font-medium underline pointer-coarse:py-3 underline-offset-4 hover:no-underline">
                       Open report<span className="sr-only">: {sample.title}</span>
                     </a>
                   </TableCell>

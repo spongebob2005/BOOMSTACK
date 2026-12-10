@@ -10,9 +10,9 @@ export function Footer() {
           <p>Scores use placeholder weights and thresholds that have not been calibrated on labelled data, so a score is a ranking, not a probability.</p>
         </div>
         <ul className="flex flex-wrap gap-x-6 gap-y-2 md:flex-col">
-          <li><a className="underline-offset-4 hover:text-chalk hover:underline" href={REPO}>Source code on GitHub</a></li>
-          <li><a className="underline-offset-4 hover:text-chalk hover:underline" href={`${REPO}/blob/main/docs/report-v1.md`}>Report format (boomstack.report/v1)</a></li>
-          <li><a className="underline-offset-4 hover:text-chalk hover:underline" href="report.html">Report viewer</a></li>
+          <li><a className="inline-block py-1 underline-offset-4 pointer-coarse:py-3 hover:text-chalk hover:underline" href={REPO}>Source code on GitHub</a></li>
+          <li><a className="inline-block py-1 underline-offset-4 pointer-coarse:py-3 hover:text-chalk hover:underline" href={`${REPO}/blob/main/docs/report-v1.md`}>Report format (boomstack.report/v1)</a></li>
+          <li><a className="inline-block py-1 underline-offset-4 pointer-coarse:py-3 hover:text-chalk hover:underline" href="report.html">Report viewer</a></li>
         </ul>
       </div>
     </footer>

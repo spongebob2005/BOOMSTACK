@@ -14,7 +14,7 @@ export function Header({ current }: { current: "home" | "report" }) {
   const [open, setOpen] = useState(false);
   return (
     <header className="relative z-20 mx-auto flex max-w-[76rem] items-center gap-6 px-6 py-5 md:px-10">
-      <a href="index.html" className="flex items-center gap-3 rounded text-chalk" aria-current={current === "home" ? "page" : undefined}>
+      <a href="index.html" className="flex min-h-11 items-center gap-3 rounded text-chalk" aria-current={current === "home" ? "page" : undefined}>
         <Mark className="size-8" />
         <span className="text-lg font-bold tracking-tight [font-stretch:85%]">BOOM STACK</span>
       </a>
@@ -37,7 +37,7 @@ export function Header({ current }: { current: "home" | "report" }) {
               <a
                 href={link.href}
                 aria-current={"page" in link && link.page === current ? "page" : undefined}
-                className="block rounded px-3 py-2.5 text-[0.95rem] text-fog transition-colors duration-150 hover:text-chalk aria-[current=page]:text-chalk md:px-0 md:py-0.5"
+                className="block rounded px-3 py-3 text-[0.95rem] text-fog transition-colors duration-150 hover:text-chalk aria-[current=page]:text-chalk md:px-0 md:py-0.5"
                 onClick={() => setOpen(false)}
               >
                 {link.label}
@@ -45,7 +45,7 @@ export function Header({ current }: { current: "home" | "report" }) {
             </li>
           ))}
           <li>
-            <a href={REPO} className="mt-1 block rounded-full border border-steel-light px-4 py-2 text-center text-sm text-chalk transition-colors duration-150 hover:border-chalk md:mt-0 md:py-1.5">
+            <a href={REPO} className="mt-1 block rounded-full border border-steel-light px-4 py-3 text-center text-sm text-chalk transition-colors duration-150 hover:border-chalk md:mt-0 md:py-1.5">
               GitHub
             </a>
           </li>
