@@ -6,10 +6,30 @@
    inspection report torn off it (light paper). shadcn's tokens follow whichever surface a
    component sits on: :root is the floor, .paper is the report. */
 
+/* Fallbacks sized to the web fonts' metrics (measured in Chromium: Bricolage averages 0.439em per
+   character, ascent 0.93, descent 0.27; Arial 0.467em; Plex Mono and Courier New both 0.6em), so
+   text keeps its line breaks and line heights when the real fonts swap in. */
+@font-face {
+  font-family: "Bricolage Fallback";
+  src: local("Arial"), local("Liberation Sans"), local("Helvetica");
+  size-adjust: 93.94%;
+  ascent-override: 99%;
+  descent-override: 28.74%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Plex Mono Fallback";
+  src: local("Courier New"), local("Liberation Mono"), local("Courier");
+  size-adjust: 100%;
+  ascent-override: 103%;
+  descent-override: 28%;
+  line-gap-override: 0%;
+}
+
 @theme {
-  --font-display: "Bricolage Grotesque Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "Bricolage Grotesque Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --font-display: "Bricolage Grotesque Variable", "Bricolage Fallback", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Bricolage Grotesque Variable", "Bricolage Fallback", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Plex Mono Fallback", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 
   /* The inspection floor */
   --color-bay: #0c1a2b;

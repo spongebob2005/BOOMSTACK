@@ -25,7 +25,13 @@ export function Code({ command, className }: { command: string; className?: stri
           onClick={copy}
           className="min-h-9 shrink-0 rounded-full bg-secondary px-3.5 font-display text-xs text-secondary-foreground transition-[background-color,scale] duration-150 hover:bg-steel-light active:scale-[0.97]"
         >
-          <span aria-live="polite">{copied ? "Copied" : "Copy"}</span>
+          {/* Both words share one grid cell, so the button is always as wide as "Copied". */}
+          <span className="grid" aria-live="polite">
+            <span className={cn("[grid-area:1/1]", copied && "invisible")}>Copy</span>
+            <span className={cn("[grid-area:1/1]", !copied && "invisible")} aria-hidden={!copied}>
+              Copied
+            </span>
+          </span>
           <span className="sr-only"> the command {command}</span>
         </button>
       )}

@@ -19,9 +19,28 @@ function contentSecurityPolicy(): Plugin {
   };
 }
 
+// The three Latin font files every page needs start downloading with the HTML, not after the
+// script has rendered text, so they are in before the first paint on a slow connection.
+const PRELOAD = [/^assets\/bricolage-grotesque-latin-standard-normal-.*\.woff2$/, /^assets\/ibm-plex-mono-latin-[45]00-normal-.*\.woff2$/];
+function preloadFonts(): Plugin {
+  return {
+    name: "boomstack-preload-fonts",
+    apply: "build",
+    transformIndexHtml: {
+      order: "post",
+      handler: (html, ctx) => {
+        const files = Object.keys(ctx.bundle ?? {}).filter((name) => PRELOAD.some((re) => re.test(name)));
+        if (files.length !== 3) throw new Error(`Expected 3 font files to preload, found ${files.length}`);
+        const links = files.map((f) => `<link rel="preload" href="./${f}" as="font" type="font/woff2" crossorigin>`).join("\n    ");
+        return html.replace("</title>", `</title>\n    ${links}`);
+      },
+    },
+  };
+}
+
 export default defineConfig({
   base: "./",
-  plugins: [react(), tailwindcss(), contentSecurityPolicy()],
+  plugins: [react(), tailwindcss(), contentSecurityPolicy(), preloadFonts()],
   resolve: { alias: { "@": path.resolve(__dirname, "./src") } },
   build: {
     assetsInlineLimit: 0, // fonts as files, never data: URLs the CSP would refuse
