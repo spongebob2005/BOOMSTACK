@@ -91,6 +91,15 @@
   --radius: 0.5rem;
   --stamp-gap: var(--color-bay);
   --tag-hole: var(--color-bay);
+  --tag-bg: var(--color-chalk);
+  --tag-fg: var(--color-ink);
+  /* Verdict and severity colours for whichever surface a component sits on. */
+  --tone-allow: var(--color-allow);
+  --tone-warn: var(--color-warn);
+  --tone-block: var(--color-block);
+  --tone-unknown: var(--color-unknown);
+  --tone-other: var(--color-fog);
+  --tone-high: #ff9466;
   color-scheme: dark;
 }
 
@@ -113,6 +122,14 @@
   --ring: var(--color-block-ink);
   --stamp-gap: var(--color-paper);
   --tag-hole: var(--color-paper);
+  --tag-bg: var(--color-ink);
+  --tag-fg: var(--color-paper);
+  --tone-allow: var(--color-allow-ink);
+  --tone-warn: var(--color-warn-ink);
+  --tone-block: var(--color-block-ink);
+  --tone-unknown: var(--color-unknown-ink);
+  --tone-other: var(--color-ink-soft);
+  --tone-high: var(--color-high-ink);
   background: var(--color-paper);
   color: var(--color-ink);
   color-scheme: light;
@@ -206,6 +223,8 @@
   line-height: 1.3;
   overflow-wrap: anywhere;
   clip-path: polygon(0.55rem 0, 100% 0, 100% 100%, 0.55rem 100%, 0 50%);
+  background: var(--tag-bg);
+  color: var(--tag-fg);
 }
 .tag::before {
   content: "";
@@ -242,3 +261,11 @@
     background-image: none;
   }
 }
+
+/* Tone classes: the only way a verdict, band, status or severity becomes a colour. */
+.tone-allow { color: var(--tone-allow); }
+.tone-warn { color: var(--tone-warn); }
+.tone-block { color: var(--tone-block); }
+.tone-unknown { color: var(--tone-unknown); }
+.tone-other { color: var(--tone-other); }
+.tone-high { color: var(--tone-high); }
