@@ -177,3 +177,16 @@ test("the file button shows a focus ring when the file input has focus", async (
   const label = page.locator("label", { hasText: "Open a report file" });
   expect(await label.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe("none");
 });
+
+test("mono text never asks for a weight that is not loaded (only 400 and 500 ship)", async ({ page }) => {
+  for (const id of ["install-executed", "install-remote"]) {
+    await page.goto(`report.html#${id}`);
+    const heavy = await page.evaluate(() =>
+      [...document.querySelectorAll("#record *")]
+        .filter((el) => [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim()))
+        .map((el) => getComputedStyle(el))
+        .filter((cs) => cs.fontFamily.includes("IBM Plex Mono") && Number(cs.fontWeight) > 500).length,
+    );
+    expect(heavy).toBe(0);
+  }
+});

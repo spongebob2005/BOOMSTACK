@@ -44,7 +44,7 @@ export function Checks({ report }: { report: Report }) {
               return (
                 <F key={i} as="tr" path="plugins[]" className="border-b border-paper-line align-top last:border-0">
                   <th scope="row" className="py-2.5 pr-4">
-                    <F path="plugins[].id" as="code" className="font-mono [overflow-wrap:break-word] text-[0.85rem]">{orNone(plugin.id)}</F>
+                    <F path="plugins[].id" as="code" className="font-mono font-medium [overflow-wrap:break-word] text-[0.85rem]">{orNone(plugin.id)}</F>
                   </th>
                   <F as="td" path="plugins[].version" className="untrusted py-2.5 pr-4">{orNone(plugin.version)}</F>
                   <F as="td" path="plugins[].mandatory" className="py-2.5 pr-4">

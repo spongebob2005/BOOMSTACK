@@ -33,7 +33,7 @@ export function Features({ report }: { report: Report }) {
         <F path="features.values" as="dl" className="grid grid-cols-[minmax(0,1fr)] gap-x-8 border-t border-paper-line px-4 py-3 text-[0.88rem] sm:grid-cols-2 lg:grid-cols-3">
           {sorted.map(([name, value]) => (
             <div key={name} className={`flex justify-between gap-3 border-b border-paper-line py-1.5 ${lit(value) ? "font-semibold" : "text-ink-soft"}`}>
-              <dt className="untrusted min-w-0 font-mono text-[0.85em]">{name}</dt>
+              <dt className="untrusted min-w-0 font-mono text-[0.85em] font-medium">{name}</dt>
               <dd className="untrusted tabular max-w-[50%] shrink-0 text-right">{shown(value)}</dd>
             </div>
           ))}
