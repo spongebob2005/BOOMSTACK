@@ -27,7 +27,7 @@ export function Walkthrough() {
           <Tabs value={id} onValueChange={setId}>
             <TabsList variant="line" aria-label="Choose a run" className="h-auto flex-wrap gap-2">
               {RUNS.map((run) => (
-                <TabsTrigger key={run.id} value={run.id} className="min-h-10 px-3 text-[0.95rem] text-fog data-[state=active]:text-chalk">
+                <TabsTrigger key={run.id} value={run.id} className="h-auto min-h-10 flex-none whitespace-normal px-3 text-left text-[0.95rem] text-fog data-[state=active]:text-chalk">
                   {run.tab}
                 </TabsTrigger>
               ))}

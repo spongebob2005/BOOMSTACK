@@ -163,7 +163,7 @@ export function Conveyor({ report, mode, pin }: Props) {
             </li>
           ))}
         </ol>
-        <div className="mt-2 flex flex-wrap items-center gap-x-8 gap-y-4">
+        <div className="mt-2 flex flex-col items-start gap-4">
           <Stamp report={report} size="md" />
           <div className="min-w-0 flex-1">
             <Summary report={report} notes={notes} />
@@ -184,7 +184,7 @@ function Summary({ report, notes }: { report: Report; notes: string[] }) {
         {decision.rule_id ? (
           <>
             {" "}
-            Decided by the rule <code className="untrusted whitespace-nowrap font-mono text-[0.9em]">{decision.rule_id}</code>.
+            Decided by the rule <code className="untrusted font-mono text-[0.9em] md:whitespace-nowrap">{decision.rule_id}</code>.
           </>
         ) : null}
       </p>
