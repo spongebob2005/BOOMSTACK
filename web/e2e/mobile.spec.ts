@@ -30,3 +30,17 @@ test("the page tells the phone its top colour", async ({ page }) => {
   await page.goto("index.html");
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#0c1a2b");
 });
+
+test("the page is dark before its stylesheet arrives", async ({ page }) => {
+  await page.goto("index.html");
+  await expect(page.locator('meta[name="color-scheme"]')).toHaveAttribute("content", "dark");
+});
+
+test("auto-translate leaves commands, signal IDs, hashes and the name alone", async ({ page }) => {
+  await page.goto("index.html");
+  await expect(page.locator("code").first()).toHaveAttribute("translate", "no");
+  await expect(page.locator(".tag").first()).toHaveAttribute("translate", "no");
+  await expect(page.getByRole("banner").getByText("BOOM STACK")).toHaveAttribute("translate", "no");
+  await page.goto("report.html#express-scan");
+  for (const code of await page.locator("#record code").all()) await expect(code).toHaveAttribute("translate", "no");
+});

@@ -110,7 +110,7 @@ export function Viewer() {
           <div className="mx-auto max-w-[76rem] px-6 pb-16 pt-10 md:px-10 md:pt-14">
             <h1 className="text-[clamp(2.4rem,1.4rem+3.6vw,4.4rem)] font-extrabold leading-[0.95] tracking-[-0.02em] [font-stretch:78%]">Report viewer</h1>
             <p className="mt-4 max-w-[60ch] text-lg leading-relaxed text-fog">
-              Pick a real run, or open a <code className="font-mono text-[0.9em] text-chalk">--json-out</code> file of your own. The file is read in your
+              Pick a real run, or open a <code translate="no" className="font-mono text-[0.9em] text-chalk">--json-out</code> file of your own. The file is read in your
               browser and never uploaded.
             </p>
 

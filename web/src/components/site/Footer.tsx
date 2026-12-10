@@ -5,7 +5,7 @@ export function Footer() {
     <footer className="bg-ink px-6 py-12 text-sm text-fog md:px-10">
       <div className="mx-auto grid max-w-[76rem] gap-6 md:grid-cols-[1fr_auto]">
         <div className="max-w-[60ch] space-y-2">
-          <p className="font-semibold text-chalk">BOOM STACK</p>
+          <p translate="no" className="font-semibold text-chalk">BOOM STACK</p>
           <p>A security gate for npm: it checks a package before it is installed, and installs only what it checked.</p>
           <p>Scores use placeholder weights and thresholds that have not been calibrated on labelled data, so a score is a ranking, not a probability.</p>
         </div>

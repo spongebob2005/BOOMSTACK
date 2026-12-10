@@ -16,7 +16,7 @@ export function Header({ current }: { current: "home" | "report" }) {
     <header className="relative z-20 mx-auto flex max-w-[76rem] items-center gap-6 px-6 py-5 md:px-10">
       <a href="index.html" className="flex min-h-11 items-center gap-3 rounded text-chalk" aria-current={current === "home" ? "page" : undefined}>
         <Mark className="size-8" />
-        <span className="text-lg font-bold tracking-tight [font-stretch:85%]">BOOM STACK</span>
+        <span translate="no" className="text-lg font-bold tracking-tight [font-stretch:85%]">BOOM STACK</span>
       </a>
       <nav aria-label="Site" className="ml-auto">
         <button

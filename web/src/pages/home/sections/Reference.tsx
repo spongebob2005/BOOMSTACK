@@ -57,7 +57,7 @@ export function HowItWorks() {
       lede={
         <>
           <p>
-            <code className="font-mono text-[0.9em] text-ink">npm install</code> runs a package's install scripts with your own rights,
+            <code translate="no" className="font-mono text-[0.9em] text-ink">npm install</code> runs a package's install scripts with your own rights,
             before anyone has read its code. A scanner that looks afterwards is too late.
           </p>
           <p>BOOM STACK takes six steps, in this order, and npm only runs at the fifth.</p>
@@ -215,10 +215,10 @@ export function Gate() {
       lede={
         <>
           <p>
-            <code className="font-mono text-[0.9em] text-ink">boomstack install npm &lt;package&gt; --execute</code> scans the package first.
-            It installs only after an Allow, or after a Warn you confirm at the <code className="font-mono text-[0.9em] text-ink">Install anyway? [y/N]</code>{" "}
-            prompt (<code className="font-mono text-[0.9em] text-ink">--yes-warn</code> confirms without asking; in CI the policy decides). Without{" "}
-            <code className="font-mono text-[0.9em] text-ink">--execute</code> it is a dry run that shows the npm command and runs nothing.
+            <code translate="no" className="font-mono text-[0.9em] text-ink">boomstack install npm &lt;package&gt; --execute</code> scans the package first.
+            It installs only after an Allow, or after a Warn you confirm at the <code translate="no" className="font-mono text-[0.9em] text-ink">Install anyway? [y/N]</code>{" "}
+            prompt (<code translate="no" className="font-mono text-[0.9em] text-ink">--yes-warn</code> confirms without asking; in CI the policy decides). Without{" "}
+            <code translate="no" className="font-mono text-[0.9em] text-ink">--execute</code> it is a dry run that shows the npm command and runs nothing.
           </p>
           <p>For express 5.2.1 it runs exactly this:</p>
         </>

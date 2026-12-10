@@ -189,7 +189,7 @@ function Summary({ report, notes }: { report: Report; notes: string[] }) {
         {decision.rule_id ? (
           <>
             {" "}
-            Decided by the rule <code className="untrusted font-mono text-[0.9em] md:whitespace-nowrap">{decision.rule_id}</code>.
+            Decided by the rule <code translate="no" className="untrusted font-mono text-[0.9em] md:whitespace-nowrap">{decision.rule_id}</code>.
           </>
         ) : null}
       </p>

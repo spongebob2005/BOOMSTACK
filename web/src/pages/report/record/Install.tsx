@@ -20,7 +20,7 @@ export function Install({ report }: { report: Report }) {
       <Facts>
         <Fact path="install.attempted" term="npm ran">{yesNo(install.attempted)}</Fact>
         <Fact path="install.argv" term="Command">
-          <code className="font-mono text-[0.88rem]">
+          <code translate="no" className="font-mono text-[0.88rem]">
             {list(install.argv).map((arg, i) => (
               <F key={i} path="install.argv[]">{(i ? " " : "") + text(arg)}</F>
             ))}

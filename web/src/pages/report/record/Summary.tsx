@@ -74,7 +74,7 @@ export function Summary({ report }: { report: Report }) {
               <F path="tool.name">{orNone(tool.name)}</F> <F path="tool.version">{orNone(tool.version)}</F>
             </Fact>
             <Fact path="schema" term="Format">
-              <code className="font-mono text-[0.9em]">{orNone(report.schema)}</code>
+              <code translate="no" className="font-mono text-[0.9em]">{orNone(report.schema)}</code>
             </Fact>
           </Facts>
         </div>
@@ -86,7 +86,7 @@ export function Summary({ report }: { report: Report }) {
             </Fact>
             <Fact path="decision.confirmed_by_user" term="Confirmed">{confirmed}</Fact>
             <Fact path="decision.rule_id" term="Rule">
-              <code className="font-mono text-[0.9em]">{orNone(decision.rule_id)}</code>
+              <code translate="no" className="font-mono text-[0.9em]">{orNone(decision.rule_id)}</code>
             </Fact>
             <Fact path="decision.policy_version" term="Policy">{orNone(decision.policy_version)}</Fact>
             <Fact path="decision.policy_source" term="Policy from">{orNone(decision.policy_source)}</Fact>

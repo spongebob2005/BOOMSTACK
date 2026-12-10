@@ -51,7 +51,8 @@ type Tag = "span" | "code" | "dd" | "div" | "li" | "tr" | "td" | "p" | "ul" | "o
 export function F({ path, as = "span", className, children, ...rest }: { path: string; as?: Tag; className?: string; children?: ReactNode; dateTime?: string }) {
   const Element = as as ElementType;
   return (
-    <Element data-field={path} className={className} {...rest}>
+    // Code is an identifier (a command, an ID, an excerpt): auto-translate would garble it.
+    <Element data-field={path} className={className} translate={as === "code" ? "no" : undefined} {...rest}>
       {children}
     </Element>
   );
@@ -114,4 +115,4 @@ export function Part({ id, path, title, children }: { id: string; path: string; 
 export const Note = ({ children }: { children: ReactNode }) => <p className="max-w-[68ch] leading-relaxed text-ink-soft">{children}</p>;
 export const Missing = ({ what }: { what: string }) => <Note>{what} is not in this report.</Note>;
 export const Sub = ({ children }: { children: ReactNode }) => <h3 className="text-lg font-bold">{children}</h3>;
-export const Hash = ({ children }: { children: ReactNode }) => <code className="font-mono text-[0.82rem] [overflow-wrap:anywhere]">{children}</code>;
+export const Hash = ({ children }: { children: ReactNode }) => <code translate="no" className="font-mono text-[0.82rem] [overflow-wrap:anywhere]">{children}</code>;

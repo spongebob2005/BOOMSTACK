@@ -18,7 +18,7 @@ export function Code({ command, className }: { command: string; className?: stri
   return (
     <div className={cn("flex w-fit max-w-full items-center gap-3 rounded-full border border-border bg-card py-1.5 pl-5 pr-1.5 font-mono text-sm", className)}>
       <span className="text-hazard-ink" aria-hidden="true">$</span>
-      <code className="min-w-0 overflow-x-auto whitespace-nowrap py-1">{command}</code>
+      <code translate="no" className="min-w-0 overflow-x-auto whitespace-nowrap py-1">{command}</code>
       {copyable && (
         <button
           type="button"

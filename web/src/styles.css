@@ -186,6 +186,11 @@
     outline: 2px solid var(--ring);
     outline-offset: 3px;
   }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
   code,
   pre,
   kbd {
