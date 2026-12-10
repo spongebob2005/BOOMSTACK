@@ -204,8 +204,12 @@
 /* Belt tread. It moves with the crate, never on its own. */
 .tread {
   background-color: #1b2a3e;
-  background-image: repeating-linear-gradient(100deg, transparent 0 14px, rgb(147 180 220 / 0.18) 14px 16px);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12), inset 0 -2px 0 rgb(0 0 0 / 0.35);
+}
+/* The belt's ridges, on a strip wider than the belt: the strip slides (a transform), so the belt
+   never repaints while it runs. */
+.tread-stripes {
+  background-image: repeating-linear-gradient(100deg, transparent 0 14px, rgb(147 180 220 / 0.18) 14px 16px);
 }
 
 /* Hazard stripes: only on the gate's shutter. */

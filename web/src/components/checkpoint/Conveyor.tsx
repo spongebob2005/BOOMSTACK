@@ -33,6 +33,8 @@ const WORD: Record<Station["status"], string> = {
 
 type Step = number | "start" | "done";
 
+const TRAVEL = 90; // px of belt that slides past per station
+
 interface Props {
   report: Report;
   // scroll: the crate follows the page's scroll, and `pin` is held in place meanwhile.
@@ -101,17 +103,19 @@ export function Conveyor({ report, mode, pin }: Props) {
             })}
           </ol>
 
-          <div data-tread className="tread absolute inset-x-0 top-[6.4rem] h-3.5 rounded-full" />
+          <div className="tread absolute inset-x-0 top-[6.4rem] h-3.5 overflow-hidden rounded-full">
+            <div data-tread className="tread-stripes absolute inset-y-0 left-0 will-change-transform" style={{ width: `calc(100% + ${TRAVEL * (model.stop + 1)}px)` }} />
+          </div>
 
           {/* The gate, just after Policy: the logo's arch with a hazard shutter. */}
           <div
             className="absolute top-[1.2rem] h-[5.3rem] w-12 -translate-x-1/2 overflow-hidden rounded-t-xl border-x-[6px] border-t-[6px] border-chalk"
             style={{ left: `${((model.gate + 1) / Math.max(n, 1)) * 100}%` }}
           >
-            <div data-shutter className={cn("hazard h-full w-full", model.gateOpen && "-translate-y-full")} />
+            <div data-shutter className={cn("hazard h-full w-full will-change-transform", model.gateOpen && "-translate-y-full")} />
           </div>
 
-          <div data-crate className={cn("absolute top-[3.6rem] w-14 -translate-x-1/2", !model.gateOpen && "-ml-[22px]")} style={{ left: at(model.stop) }}>
+          <div data-crate className={cn("absolute top-[3.6rem] w-14 -translate-x-1/2 will-change-transform", !model.gateOpen && "-ml-[22px]")} style={{ left: at(model.stop) }}>
             <div className="grid gap-[3px]">
               <span className="h-[0.8rem] rounded-[3px] bg-chalk" />
               <span className="h-[0.8rem] rounded-[3px] bg-chalk/80" />
@@ -236,6 +240,10 @@ function buildTimeline(el: HTMLElement, model: ConveyorModel, onStep: (step: Ste
   gsap.set("[data-stamp]", { autoAlpha: 0 });
   if (blocked) gsap.set(shutter, { yPercent: -100 });
 
+  let last: Step | null = null;
+  const step = (next: Step) => {
+    if (next !== last) onStep((last = next));
+  };
   const tl = gsap.timeline({
     defaults: { ease: "power2.inOut" },
     ...vars,
@@ -243,10 +251,10 @@ function buildTimeline(el: HTMLElement, model: ConveyorModel, onStep: (step: Ste
     // The readout follows the playhead, not the scrollbar, so it never runs ahead of the crate.
     onUpdate: () => {
       const time = tl.time();
-      if (tl.labels.done !== undefined && time >= tl.labels.done) return onStep("done");
+      if (tl.labels.done !== undefined && time >= tl.labels.done) return step("done");
       let index = -1;
       for (let i = 0; i <= model.stop; i++) if (time >= tl.labels[`s${i}`] - 0.05) index = i;
-      onStep(index < 0 ? "start" : index);
+      step(index < 0 ? "start" : index);
     },
   });
 
@@ -260,7 +268,7 @@ function buildTimeline(el: HTMLElement, model: ConveyorModel, onStep: (step: Ste
     }
     tl.to({}, { duration: 0.35 });
   }
-  tl.fromTo("[data-tread]", { backgroundPositionX: 0 }, { backgroundPositionX: -90 * (model.stop + 1), ease: "none", duration: tl.duration() }, 0);
+  tl.fromTo("[data-tread]", { x: 0 }, { x: -TRAVEL * (model.stop + 1), ease: "none", duration: tl.duration() }, 0);
   if (blocked) {
     tl.to(shutter, { yPercent: 0, duration: 0.45, ease: "power3.in" });
     tl.to(crate, { x: () => offset(model.stop) - 22, duration: 0.3, ease: "power2.out" }, "<0.3");
