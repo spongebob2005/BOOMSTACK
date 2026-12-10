@@ -108,7 +108,7 @@
       "label": "Audit log",
       "status": "skipped",
       "duration_ms": 0,
-      "detail": "audit logging is not built yet"
+      "detail": "no audit event written"
     }
   ],
   "features": {
@@ -485,8 +485,7 @@
     "The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
     "No machine-learning model is used in this version: the score comes from rules and plugins only.",
     "Only this package was checked; its dependencies were not scanned.",
-    "Nothing was installed: scan only downloads and reads the package.",
-    "No audit event was written: audit logging is not built yet."
+    "Nothing was installed: scan only downloads and reads the package."
   ],
   "exit_code": 4,
   "duration_ms": 0

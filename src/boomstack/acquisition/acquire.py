@@ -163,6 +163,7 @@ def acquire_registry(spec: PackageSpec, config: Config, fetcher: Fetcher) -> Acq
         size_bytes=len(data),
         source="registry",
         integrity_source="registry" if check.expected else "none",
+        integrity_verified=check.ok,
     )
     if check.status == "mismatch":
         stages.record("integrity", "failed", "bytes do not match the registry's record")

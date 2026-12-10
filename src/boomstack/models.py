@@ -90,6 +90,9 @@ class PackageArtifact:
     source: Literal["registry", "local"]
     # "computed" means BoomStack hashed a local file itself: nothing vouches for those bytes.
     integrity_source: Literal["registry", "computed", "none"]
+    # True only when the bytes matched a hash the registry published (a sha1-only match counts,
+    # and is reported as weak). A registry value that could not be parsed leaves it False.
+    integrity_verified: bool = False
     # Kept for the lockfile-based install flow; a single-package scan is always the direct,
     # top-level dependency, and archives are read in memory, so nothing is unpacked to disk.
     lock_path: str = ""
@@ -269,6 +272,7 @@ class InstallExecution:
     post_check: PostCheck = PostCheck(status="skipped")
     unscanned_packages: int = 0  # lockfile entries added besides the scanned package
     npm_version: str | None = None
+    detail: str = ""  # what happened, in one plain sentence
 
 
 @dataclass(frozen=True, slots=True)

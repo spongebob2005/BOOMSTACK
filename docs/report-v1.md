@@ -28,7 +28,7 @@ section populated).
 | `findings` | array | 6.4; ordered by contribution, descending, ties by signal_id then location |
 | `risk` | object | 6.5 |
 | `decision` | object | 6.6 |
-| `install` | object \| null | 6.7; null for `scan` or when nothing was attempted |
+| `install` | object \| null | 6.7; null for `scan` or when no install was planned (see the implementation notes) |
 | `limitations` | string[] | Plain sentences to show as-is |
 | `exit_code` | integer | Same as the process exit code (6.8) |
 | `duration_ms` | integer | Whole run |
@@ -131,19 +131,34 @@ signal, location, explanation, excerpt in monospace as text); "Not checked" pane
 
 ## Implementation notes (version 0.2.0)
 
-Only `boomstack scan` writes reports so far; `install --json` and the `install` section (6.7) come
-with the install flow. How `scan` fills the contract where the text above leaves a choice:
+`boomstack scan` and `boomstack install npm` write reports. How they fill the contract where the
+text above leaves a choice:
 
 - **Warn in a scan.** A scan installs nothing, so there is nothing to confirm: a Warn exits 3, with
   `confirmed_by_user: null` and `effective_action: "block"`. In CI mode the policy has already turned
   a Warn into Allow or Block.
+- **Warn in an install.** `install npm --execute` asks `Install anyway? [y/N]` only in an
+  interactive developer session; `confirmed_by_user` is the answer (Enter and anything except `y` or
+  `yes` mean no). Without a terminal it is `false` unless `--yes-warn` was given. A confirmed Warn has
+  `effective_action: "allow"`; an unconfirmed one exits 3 with `effective_action: "block"`.
+- **The `install` section.** It is null when nothing was planned (a Block, a Warn not confirmed with
+  `--execute`, or a package whose integrity was not verified). A dry run (`install npm` without
+  `--execute`) has an object with `attempted: false` and the `argv` that `--execute` would run, with
+  `npm` as the program name; after a Warn the dry run still exits 3, because an install would need
+  the Warn confirmed. Additive fields: `install.detail` (one sentence on what happened) and
+  `install.post_check.detail` (why the check passed, failed or was skipped). `argv[0]` is the full
+  path of the npm that ran.
 - **Usage errors produce no report.** An unknown package or version, a version range, an unreadable
-  file or an invalid policy prints a message on stderr and exits 2. `package` is null when the
+  file, an invalid policy or a `--json-out` file that cannot be created prints a message on stderr
+  and exits 2; the audit event records exit code 2. If `--json-out` fails part way through writing,
+  the partial file is removed, a warning is printed and the exit code stays the decision's. `package` is null when the
   registry could not be reached or answered with unusable data. When the version resolved but the
   download failed, `package` names it, and `sha256`, `size_bytes` and `file_count` are null.
 - **`integrity_source: "none"`** appears when the registry gave no hash at all, a third value besides
   the two in 6.2 (render it generically, 6.9). A legacy sha1 `shasum` is converted to an SRI string
   (`sha1-...`); a sha1 match counts as verified and also raises the `integrity.weak_sha1` finding.
+  An `integrity` string in which any token of a supported algorithm is malformed is not verified at
+  all (`integrity_verified: false`): a sha1 in the same string cannot stand in for the broken one.
 - **Additive field `findings[].group`.** The risk engine counts one finding per *group*: the signal
   family, except that `exec`, `net`, `env`, `fs` and `os` form one `capability` group.
   `counted` and the keys of `risk.family_scores` follow the group.
@@ -153,7 +168,11 @@ with the install flow. How `scan` fills the contract where the text above leaves
   engine, ML model, Risk scoring, Policy, Install gate and Audit log.
 - **Stages.** Reading the archive is part of `acquisition`. `rules` is timed together with `risk`, so
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
-  `audit` is `skipped` until audit logging exists.
+  `audit` is `ok` when the CLI wrote the audit event (its `detail` names the event id) and `failed`
+  when it could not; a report built outside the CLI leaves it `skipped`. `install` is `ok` when the
+  lockfile check passed, `failed` when npm failed or the lockfile did not match or could not be read
+  (`post_check.status` is `failed` for a mismatch and `skipped` otherwise), and `skipped` when
+  nothing was installed.
 - **Text safety.** The JSON is written with all non-ASCII characters escaped (`\u....`), so raw
   report text cannot carry terminal control sequences. The terminal view escapes control and
   bidirectional-override characters in everything that comes from a package.

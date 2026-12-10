@@ -20,10 +20,14 @@ import json
 import re
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
+
+import click
 
 from . import __version__
+from .acquisition.integrity import parse_sri
 from .config import Config
-from .models import Action, PluginFinding, StageResult, StageStatus
+from .models import Action, InstallExecution, PluginFinding, StageResult, StageStatus
 from .plugins.base import PluginOutcome
 from .policy.engine import Policy
 from .risk.engine import contribution, risk_group
@@ -69,8 +73,8 @@ _NOT_RUN = "not run: an earlier stage stopped the scan"
 ML_REASON = "no trained model in this build"
 _STATUS_ORDER: tuple[StageStatus, ...] = ("disabled", "skipped", "ok", "warn", "failed")
 _SHA1_HEX_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
-_IDENTITY_DOUBTS = frozenset({"integrity.mismatch", "integrity.missing"})
 _HOOKS_FAMILY = "hooks"
+SCAN_ONLY_NOTE = "Nothing was installed: scan only downloads and reads the package."
 
 
 def scan_outcome(action: Action) -> tuple[Action, bool | None, int]:
@@ -108,6 +112,51 @@ def build_report(run: ScanRun, config: Config, policy: Policy) -> dict[str, Any]
         "limitations": _limitations(run),
         "exit_code": exit_code,
         "duration_ms": run.duration_ms,
+    }
+
+
+def as_install_report(report: dict[str, Any], outcome: Any) -> None:
+    """Turn a scan report into the report of ``install npm``, using the install gate's outcome.
+
+    ``outcome`` is an ``installer.Outcome``; it is not imported here because the installer
+    depends on this module for the exit codes.
+    """
+    report["command"] = "install"
+    decision = report["decision"]
+    decision["confirmed_by_user"] = outcome.confirmed_by_user
+    decision["effective_action"] = outcome.effective_action
+    report["install"] = _install(outcome.execution)
+    for stage in report["stages"]:
+        if stage["id"] == "install":
+            stage["status"] = outcome.stage_status
+            stage["detail"] = outcome.stage_detail
+    notes = report["limitations"]
+    if SCAN_ONLY_NOTE in notes:
+        at = notes.index(SCAN_ONLY_NOTE)
+        notes[at : at + 1] = list(outcome.notes)
+    else:
+        notes.extend(outcome.notes)
+    report["exit_code"] = outcome.exit_code
+
+
+def _install(execution: InstallExecution | None) -> dict[str, Any] | None:
+    if execution is None:
+        return None
+    check = execution.post_check
+    return {
+        "attempted": execution.attempted,
+        "argv": list(execution.argv),
+        "npm_version": execution.npm_version,
+        "exit_code": execution.exit_code,
+        "scripts": execution.scripts,
+        "post_check": {
+            "status": check.status,
+            "lock_version": check.lock_version,
+            "lock_integrity": check.lock_integrity,
+            "detail": check.detail,
+        },
+        "unscanned_packages": execution.unscanned_packages,
+        "detail": execution.detail,
     }
 
 
@@ -163,10 +212,6 @@ def _package(run: ScanRun) -> dict[str, Any] | None:
         }
 
     identity = artifact.identity
-    doubts = {f.signal_id for f in acquisition.findings} & _IDENTITY_DOUBTS
-    verified = (
-        artifact.source == "registry" and artifact.integrity_source == "registry" and not doubts
-    )
     return {
         "ecosystem": identity.ecosystem,
         "name": identity.name,
@@ -177,7 +222,8 @@ def _package(run: ScanRun) -> dict[str, Any] | None:
         # "none" (the registry gave no hash) is a third value beside the two the contract
         # lists; consumers render unknown enum values generically (contract 6.9).
         "integrity_source": artifact.integrity_source,
-        "integrity_verified": verified,
+        # The result of the hash comparison itself, not inferred from which findings were raised.
+        "integrity_verified": artifact.integrity_verified,
         "sha256": artifact.sha256,
         "size_bytes": artifact.size_bytes,
         "file_count": file_count,
@@ -300,7 +346,8 @@ def _stages(run: ScanRun) -> list[dict[str, Any]]:
         )
     )
     stages.append(_stage("install", "skipped", 0, "scan does not install"))
-    stages.append(_stage("audit", "skipped", 0, "audit logging is not built yet"))
+    # The CLI writes the audit event after the report is built and then marks this stage.
+    stages.append(_stage("audit", "skipped", 0, "no audit event written"))
     return stages
 
 
@@ -481,7 +528,7 @@ def _limitations(run: ScanRun) -> list[str]:
         "No machine-learning model is used in this version: the score comes from rules and "
         "plugins only.",
         "Only this package was checked; its dependencies were not scanned.",
-        "Nothing was installed: scan only downloads and reads the package.",
+        SCAN_ONLY_NOTE,
     ]
     if run.target.kind == "local":
         notes.append(
@@ -508,7 +555,6 @@ def _limitations(run: ScanRun) -> list[str]:
             for o in evaluation.plugin_run.outcomes
             if o.status == "skipped"
         )
-    notes.append("No audit event was written: audit logging is not built yet.")
     return notes
 
 
@@ -518,6 +564,31 @@ def _limitations(run: ScanRun) -> list[str]:
 # formatting characters that can reorder what a terminal shows.
 _UNSAFE_RE = re.compile("[\x00-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]")
 _MAX_TERMINAL_FINDINGS = 10
+_LINE_WIDTH = 100
+_STRONGEST_ALGORITHMS = ("sha512", "sha384", "sha256", "sha1")
+_INDENT = " " * 11
+
+# Colours are ANSI names, so they follow the user's terminal theme. They only ever wrap
+# BoomStack's own words; package text is escaped and never styled.
+_VERDICT_STYLE = {
+    "allow": {"fg": "green", "bold": True},
+    "warn": {"fg": "yellow", "bold": True},
+    "block": {"fg": "red", "bold": True},
+}
+_SEVERITY_STYLE = {
+    "critical": {"fg": "red", "bold": True},
+    "high": {"fg": "red"},
+    "medium": {"fg": "yellow"},
+    "low": {"fg": "blue"},
+    "info": {"dim": True},
+}
+_STAGE_STYLE = {
+    "ok": {"fg": "green"},
+    "warn": {"fg": "yellow"},
+    "failed": {"fg": "red", "bold": True},
+    "skipped": {"dim": True},
+    "disabled": {"dim": True},
+}
 
 
 def terminal_safe(text: str) -> str:
@@ -530,9 +601,52 @@ def terminal_safe(text: str) -> str:
     return _UNSAFE_RE.sub(escape, text)
 
 
-def render_text(report: dict[str, Any]) -> str:
-    """A short human summary of a report dict."""
+def _integrity_line(package: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:
+    """How far the package bytes were checked, and the style that says it."""
+    if package is None:
+        return "not resolved", {"fg": "red"}
+    # The name shown is one of the algorithms the SRI string parsed to, never text taken from
+    # the string itself, which comes from outside.
+    parsed = parse_sri(package["integrity"] or "")
+    algorithm = next((a for a in _STRONGEST_ALGORITHMS if a in parsed), "unknown")
+    if package["registry"] is None:
+        return (
+            f"computed ({algorithm}) from the local file, not checked against a registry",
+            {"fg": "yellow"},
+        )
+    host = urlsplit(package["registry"]).hostname or package["registry"]
+    if not package["integrity_verified"]:
+        return f"NOT verified against {host}", {"fg": "red", "bold": True}
+    if algorithm == "sha1":
+        return f"sha1 only (weak), verified against {host}", {"fg": "yellow"}
+    return f"{algorithm} verified against {host}", {"fg": "green"}
+
+
+def _wrap(pieces: list[tuple[str, str]], first: str) -> list[str]:
+    """Join (plain, styled) pieces with " > ", wrapping on plain width; never truncates."""
+    lines, plain, styled = [], first, first
+    for index, (piece, painted) in enumerate(pieces):
+        joiner = " > " if index else ""
+        if index and len(plain) + len(joiner) + len(piece) > _LINE_WIDTH:
+            lines.append(styled + " >")
+            plain, styled, joiner = _INDENT, _INDENT, ""
+        plain += joiner + piece
+        styled += joiner + painted
+    lines.append(styled)
+    return lines
+
+
+def render_text(report: dict[str, Any], *, color: bool = False) -> str:
+    """A short human summary of a report dict.
+
+    With ``color`` the output carries ANSI styles; the caller decides whether the terminal
+    should get them. Without it the text is plain.
+    """
     s = terminal_safe
+
+    def paint(text: str, style: dict[str, Any] | None) -> str:
+        return click.style(text, **style) if color and style else text
+
     lines: list[str] = []
     package = report["package"]
     target = report["target"]
@@ -541,14 +655,20 @@ def render_text(report: dict[str, Any]) -> str:
     else:
         subject = target["spec"] or target["path"] or "unknown"
     where = "local file" if target["kind"] == "local" else "registry"
-    lines.append(f"BOOM STACK scan: {s(subject)} (npm, {where}, {report['mode']} mode)")
+    command = report["command"]
+    identity = paint(s(subject), {"fg": "cyan", "bold": True})
+    lines.append(f"BOOM STACK {command}: {identity} (npm, {where}, {report['mode']} mode)")
+    integrity_text, integrity_style = _integrity_line(package)
+    lines.append(f"Integrity: {paint(integrity_text, integrity_style)}")
 
     decision = report["decision"]
     verdict = decision["action"].upper()
-    if decision["action"] != decision["effective_action"]:
-        verdict += (
-            f" -> {decision['effective_action'].upper()} (not confirmed: scan does not install)"
-        )
+    if decision["confirmed_by_user"]:
+        verdict += " (confirmed by the user)"
+    elif decision["action"] != decision["effective_action"]:
+        why = "not confirmed: scan does not install" if command == "scan" else "not installed"
+        verdict += f" -> {decision['effective_action'].upper()} ({why})"
+    verdict = paint(verdict, _VERDICT_STYLE.get(decision["effective_action"]))
     lines.append(
         f"Verdict:   {verdict}   rule {s(decision['rule_id'])}, "
         f"policy {s(decision['policy_version'])} ({s(decision['policy_source'])})"
@@ -563,10 +683,23 @@ def render_text(report: dict[str, Any]) -> str:
         f"   (warn at {thresholds['t1']:.2f}, block at {thresholds['t2']:.2f}; "
         "placeholder thresholds)"
     )
+    components = risk["components"]
+    s_ml = "disabled" if components["s_ml"] is None else f"{components['s_ml']:.2f}"
+    lines.append(
+        f"{_INDENT}s_rule {components['s_rule']:.2f}   s_plugin {components['s_plugin']:.2f}"
+        f"   s_ml {s_ml}   (s = {s(str(risk['aggregation']))})"
+    )
     for reason in risk["incomplete_reasons"]:
         lines.append(f"           incomplete: {s(reason)}")
 
-    lines.append("Pipeline:  " + ", ".join(f"{st['id']} {st['status']}" for st in report["stages"]))
+    pieces = [
+        (
+            f"{st['id']} {st['status']}",
+            f"{st['id']} {paint(st['status'], _STAGE_STYLE.get(st['status']))}",
+        )
+        for st in report["stages"]
+    ]
+    lines.extend(_wrap(pieces, "Pipeline:  "))
 
     findings = report["findings"]
     counted = sum(1 for f in findings if f["counted"])
@@ -582,10 +715,9 @@ def render_text(report: dict[str, Any]) -> str:
         elif not finding["counted"]:
             tags.append("not counted")
         suffix = f"  [{'; '.join(tags)}]" if tags else ""
-        lines.append(
-            f"  {(finding['severity'] or 'info').upper():<8} {s(finding['signal_id'] or '')}"
-            f"  {s(location)}{suffix}"
-        )
+        severity = finding["severity"] or "info"
+        label = paint(f"{severity.upper():<8}", _SEVERITY_STYLE.get(severity))
+        lines.append(f"  {label} {s(finding['signal_id'] or '')}  {s(location)}{suffix}")
         lines.append(f"           {s(finding['explanation'])}")
         excerpt = finding["evidence"][0]["excerpt"] if finding["evidence"] else ""
         if excerpt:
@@ -599,11 +731,29 @@ def render_text(report: dict[str, Any]) -> str:
         lines.append("Top reasons:")
         lines.extend(f"  - {s(reason)}" for reason in risk["reasons"][:5])
 
+    install = report["install"]
+    if install is not None:
+        stage = next(st for st in report["stages"] if st["id"] == "install")
+        lines.append("")
+        command_line = " ".join(["npm", *install["argv"][1:]])
+        if install["attempted"]:
+            lines.append(f"Install:   ran {s(command_line)}")
+            lines.append(f"           {s(stage['detail'])}")
+        elif report["decision"]["action"] == "warn":
+            lines.append(
+                f"Install:   dry run; --execute and a confirmed Warn would run {s(command_line)}"
+            )
+        else:
+            lines.append(f"Install:   dry run; --execute would run {s(command_line)}")
+
     lines.append("")
     lines.append("Limitations:")
     lines.extend(f"  - {s(note)}" for note in report["limitations"])
 
     exit_code = report["exit_code"]
     lines.append("")
+    audit = next(stage for stage in report["stages"] if stage["id"] == "audit")
+    if audit["status"] != "skipped":
+        lines.append(f"Audit:     {s(audit['detail'])}")
     lines.append(f"Exit code {exit_code}: {EXIT_MEANINGS.get(exit_code, 'unknown')}")
     return "\n".join(lines) + "\n"
