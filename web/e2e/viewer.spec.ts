@@ -87,9 +87,9 @@ test("files that are not v1 reports are refused and the shown report stays", asy
   const record = page.locator("[data-record]");
   await expect(record).toHaveAttribute("data-record", "typosquat");
   const cases: [string, string, string][] = [
-    ["broken.json", "{ not json", "This file is not JSON, so it cannot be a report."],
-    ["v2.json", JSON.stringify({ ...sample("typosquat"), schema: "boomstack.report/v2" }), "This page reads boomstack.report/v1, and this file is boomstack.report/v2."],
-    ["array.json", "[1, 2]", "This file is not a report: it does not hold a JSON object."],
+    ["broken.json", "{ not json", "This file is not JSON, so it cannot be a report. Open the file that boomstack writes with --json-out FILE."],
+    ["v2.json", JSON.stringify({ ...sample("typosquat"), schema: "boomstack.report/v2" }), "This page reads boomstack.report/v1, and this file is boomstack.report/v2. Open a report from a BOOM STACK that writes v1."],
+    ["array.json", "[1, 2]", "This file is not a report: it does not hold a JSON object. Open the file that boomstack writes with --json-out FILE."],
   ];
   for (const [name, contents, message] of cases) {
     await openFile(page, name, contents);

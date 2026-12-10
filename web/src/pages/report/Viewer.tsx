@@ -6,7 +6,7 @@ import { Header } from "@/components/site/Header";
 import { stampWord } from "@/report/conveyor";
 import { samples } from "@/report/samples";
 import type { Report } from "@/report/types";
-import { validateReport } from "@/report/validate";
+import { OPEN_A_REPORT, validateReport } from "@/report/validate";
 import { commandLine } from "@/report/verdict";
 import { cn } from "@/lib/utils";
 import { Checks } from "./record/Checks";
@@ -71,17 +71,17 @@ export function Viewer() {
     input.value = ""; // so picking the same file again still reads it
     if (!file) return;
     if (file.size > MAX_FILE_BYTES) {
-      setError("This file is larger than 5 MB, so it is not read. Reports are much smaller.");
+      setError(`This file is larger than 5 MB, so it was not opened: reports are much smaller. ${OPEN_A_REPORT}`);
       return;
     }
     const reader = new FileReader();
-    reader.onerror = () => setError("This file could not be read.");
+    reader.onerror = () => setError("This file could not be read. Choose it again, and check that it is still where you left it.");
     reader.onload = () => {
       let parsed: unknown;
       try {
         parsed = JSON.parse(String(reader.result));
       } catch {
-        setError("This file is not JSON, so it cannot be a report.");
+        setError(`This file is not JSON, so it cannot be a report. ${OPEN_A_REPORT}`);
         return;
       }
       const problem = validateReport(parsed);
