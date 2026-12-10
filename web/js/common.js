@@ -79,6 +79,13 @@
     paintToggle();
   }
 
+  // The text a copy button copies: the command without its "$ " prompt.
+  function copyText(code) {
+    const clone = code.cloneNode(true);
+    for (const prompt of clone.querySelectorAll(".prompt")) prompt.remove();
+    return clone.textContent.trim();
+  }
+
   // Copy buttons, added only where the clipboard is available, so no button ever does nothing.
   if (navigator.clipboard && window.isSecureContext !== false) {
     for (const block of document.querySelectorAll("pre[data-copy]")) {
@@ -87,7 +94,7 @@
       const button = el("button", { type: "button", class: "copy-button" }, el("span", { class: "copy-label" }, label));
       let reset = 0;
       button.addEventListener("click", () => {
-        navigator.clipboard.writeText(code.textContent.trim()).then(
+        navigator.clipboard.writeText(copyText(code)).then(
           () => {
             button.dataset.state = "done";
             button.firstChild.textContent = "Copied";

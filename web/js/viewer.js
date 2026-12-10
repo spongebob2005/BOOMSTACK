@@ -58,8 +58,18 @@
     );
   });
 
+  // report.html#<sample id> opens that example (the home page links here).
+  const named = () => samples.find((s) => `#${encodeURIComponent(s.id)}` === location.hash);
+  window.addEventListener("hashchange", () => {
+    const sample = named();
+    if (sample) {
+      press(sample.id);
+      show(sample.report, sample.note);
+    }
+  });
+
   if (samples.length) {
-    const first = samples[0];
+    const first = named() || samples[0];
     press(first.id);
     show(first.report, first.note, "later");
     view.fontsReady().then(() => {

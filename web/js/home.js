@@ -17,6 +17,8 @@
     if (provenance) provenance.textContent = sample.note;
     if (command) command.textContent = view.commandLine(sample.report);
     track.show(sample.report, { ride });
+    const link = document.getElementById("full-report");
+    if (link) link.href = `report.html#${encodeURIComponent(sample.id)}`;
   }
 
   const press = view.samplePicker(box, samples, (sample) => show(sample, "now"));
