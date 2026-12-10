@@ -122,7 +122,9 @@ def scan_target(target: str, path: str, runs: int) -> Row:
         decisions.append(run.evaluation.decision.action)
         rules.append(run.evaluation.decision.rule_id)
         bands.append(run.evaluation.assessment.band)
-        scores.append(run.evaluation.assessment.risk_index)
+        # Rounded as the report rounds it before display, so float noise such as
+        # 0.4950000000000001 shows as the same two decimals here and in the terminal.
+        scores.append(round(run.evaluation.assessment.risk_index, 6))
     label, shows = LABELS[target]
     return Row(
         target,

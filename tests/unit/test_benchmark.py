@@ -1,5 +1,8 @@
 """The fixture benchmark tool: labels, the document it writes, and how it reports disagreements."""
 
+from datetime import datetime
+from types import SimpleNamespace
+
 import pytest
 from tools import benchmark
 from tools.benchmark import BENIGN, HOSTILE, LABELS, MALICIOUS, REGISTRY_TARGET, Row
@@ -40,6 +43,17 @@ def test_the_offline_document_is_labelled_and_measured(tmp_path, monkeypatch):
     assert f"| `{REGISTRY_TARGET}` |" not in text
     assert "| `bs-fixture-benign` | benign | plain package, no hooks | allow | default |" in text
     assert "| `bs-fixture-install-remote` | malicious-looking |" in text
+
+
+def test_scores_show_the_same_two_decimals_as_the_report(monkeypatch):
+    # 0.4950000000000001 formats as 0.50, but the report rounds it to 0.495 first and shows 0.49.
+    assessment = SimpleNamespace(band="high", risk_index=0.4950000000000001)
+    decision = SimpleNamespace(action="warn", rule_id="warn-high")
+    scan = SimpleNamespace(evaluation=SimpleNamespace(assessment=assessment, decision=decision))
+    monkeypatch.setattr(benchmark, "run_scan", lambda *args, **kwargs: scan)
+    measured = benchmark.scan_target("expresz", "expresz-1.0.0.tgz", 1)
+    text = benchmark.render([measured], 1, offline=True, now=datetime(2026, 1, 1), commit="abc")
+    assert "| high | 0.49 |" in text
 
 
 def test_drift_between_runs_is_shown_not_hidden():
