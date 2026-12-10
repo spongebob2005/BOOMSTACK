@@ -8,7 +8,7 @@ const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const CSP =
   "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; " +
   "connect-src 'self'; base-uri 'none'; form-action 'none'";
-const ALLOWED_URLS = [/^https:\/\/github\.com\/spongebob2005\/BOOM-STACK/, /^http:\/\/www\.w3\.org\//, /^https:\/\/registry\.npmjs\.org\//];
+const ALLOWED_URLS = [/^https:\/\/github\.com\/spongebob2005\/BOOMSTACK/, /^http:\/\/www\.w3\.org\//, /^https:\/\/registry\.npmjs\.org\//];
 const problems = [];
 
 const files = (dir) =>

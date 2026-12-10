@@ -4,12 +4,14 @@ import { Code } from "@/components/site/Code";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { stampWord } from "@/report/conveyor";
 import { samples } from "@/report/samples";
+import { GAUGE_BANDS } from "../gauge";
 
 function Section({ id, title, lede, children }: { id: string; title: string; lede?: ReactNode; children: ReactNode }) {
   return (
     <section id={id} aria-labelledby={`${id}-title`} className="mx-auto max-w-304 scroll-mt-6 px-6 py-20 md:px-10 md:py-24">
-      <h2 id={`${id}-title`} className="max-w-[22ch] text-[clamp(2rem,1.3rem+2.4vw,3.3rem)] font-bold leading-[0.95] tracking-[-0.02em] text-balance font-stretch-82%">
-        {title}
+      <h2 id={`${id}-title`} data-print className="relative w-fit max-w-[22ch] text-[clamp(2rem,1.3rem+2.4vw,3.3rem)] font-bold leading-[0.95] tracking-[-0.02em] text-balance font-stretch-82%">
+        <span data-print-words className="block">{title}</span>
+        <span className="print-head" aria-hidden="true" />
       </h2>
       {lede && <div className="mt-5 max-w-[62ch] space-y-4 text-lg leading-relaxed text-ink-soft">{lede}</div>}
       <div className="mt-12">{children}</div>
@@ -67,10 +69,12 @@ export function HowItWorks() {
         </>
       }
     >
-      <ol className="grid grid-cols-[minmax(0,1fr)] gap-x-10 gap-y-10 md:grid-cols-2 lg:grid-cols-3">
+      <ol data-steps className="grid grid-cols-[minmax(0,1fr)] gap-x-10 gap-y-10 md:grid-cols-2 lg:grid-cols-3">
         {STEPS.map(([title, text], i) => (
-          <li key={title} className="border-t-2 border-ink pt-4">
-            <p className="tabular font-mono text-sm text-ink-soft">{String(i + 1).padStart(2, "0")}</p>
+          <li key={title}>
+            {/* Step 05 is where npm finally runs: its rule is the hazard colour. */}
+            <span data-rule className={i === 4 ? "ink-rule is-gate" : "ink-rule"} aria-hidden="true" />
+            <p data-step-num className="mt-4 tabular font-mono text-sm text-ink-soft">{String(i + 1).padStart(2, "0")}</p>
             <h3 className="mt-2 text-xl font-bold font-stretch-85%">{title}</h3>
             <p className="mt-2 leading-relaxed text-ink-soft">{text}</p>
           </li>
@@ -82,9 +86,10 @@ export function HowItWorks() {
         Before any plugin runs, the download itself is checked: its hash against the registry's record, and the archive for paths that
         escape the package folder, links, special files and sizes past a safety limit.
       </p>
-      <div className="mt-8 grid grid-cols-[minmax(0,1fr)] gap-px overflow-hidden rounded-lg border border-paper-line bg-paper-line md:grid-cols-2">
+      <div data-scan className="relative mt-8 grid grid-cols-[minmax(0,1fr)] gap-px overflow-hidden rounded-lg border border-paper-line bg-paper-line md:grid-cols-2">
+        <span data-scan-beam className="scan-beam" aria-hidden="true" />
         {PLUGINS.map((plugin) => (
-          <article key={plugin.name} className="bg-paper p-6">
+          <article key={plugin.name} data-scan-item className="bg-paper p-6">
             <h4 className="text-lg font-bold">{plugin.name}</h4>
             <p className="mt-2 leading-relaxed text-ink-soft">{plugin.text}</p>
             <ul className="mt-4 flex flex-wrap gap-2" aria-label={`Example signals from ${plugin.name.toLowerCase()}`}>
@@ -108,6 +113,40 @@ const BANDS = [
   ["critical", "0.75 (t2) and up", "block"],
   ["unknown", "the scan did not finish", "warn; block in CI"],
 ] as const;
+
+// The score scale, with the default thresholds. On scroll a needle sweeps it and the band it is in
+// lights up in the table below. The table carries the same facts, so this is hidden from screen readers.
+
+function ScoreGauge() {
+  return (
+    <div data-gauge className="mt-10 max-w-3xl" aria-hidden="true">
+      <div className="relative">
+        <div className="flex h-3 overflow-hidden rounded-full">
+          {GAUGE_BANDS.map((b) => (
+            <span key={b.band} className={b.fill} style={{ width: `${(b.to - b.from) * 100}%` }} />
+          ))}
+        </div>
+        <span data-needle className="absolute -top-2 -bottom-2 left-0 w-0.5 -translate-x-1/2 rounded-full bg-ink motion-reduce:hidden">
+          <span className="absolute -top-1.5 left-1/2 size-2.5 -translate-x-1/2 rotate-45 bg-ink" />
+        </span>
+      </div>
+      <div className="relative mt-3 h-5 font-mono text-xs text-ink-soft">
+        {[0, 0.2, 0.4, 0.75, 1].map((t, i, all) => (
+          <span
+            key={t}
+            className={i === 0 ? "absolute left-0" : i === all.length - 1 ? "absolute right-0" : "absolute -translate-x-1/2"}
+            style={i === 0 || i === all.length - 1 ? undefined : { left: `${t * 100}%` }}
+          >
+            {t === 0.4 ? "0.40 t1" : t === 0.75 ? "0.75 t2" : t.toFixed(2)}
+          </span>
+        ))}
+      </div>
+      <p data-gauge-readout className="mt-3 font-mono text-sm font-medium motion-reduce:hidden">
+        s = <span data-gauge-value className="tabular">0.00</span>: <span data-gauge-band>low band, allow</span>
+      </p>
+    </div>
+  );
+}
 
 const FLOORS = [
   ["install_hook_remote_exec", "an install script downloads code and runs it", "1.0"],
@@ -138,6 +177,7 @@ export function Decides() {
       }
     >
       <p className="w-fit rounded-md bg-paper-shade px-5 py-3 font-mono text-lg">s = max(s_rule, s_plugin)</p>
+      <ScoreGauge />
       <div className="mt-12 grid grid-cols-[minmax(0,1fr)] gap-12 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
         <div>
           <h3 className="text-xl font-bold font-stretch-85%">Bands and the default policy</h3>
@@ -151,10 +191,10 @@ export function Decides() {
             </TableHeader>
             <TableBody>
               {BANDS.map(([band, score, action]) => (
-                <TableRow key={band}>
+                <TableRow key={band} data-band={band}>
                   <TableCell className="font-medium">{band}</TableCell>
-                  <TableCell>{score}</TableCell>
-                  <TableCell>{action}</TableCell>
+                  <TableCell className="whitespace-normal">{score}</TableCell>
+                  <TableCell className="whitespace-normal">{action}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -230,10 +270,13 @@ export function Gate() {
         </>
       }
     >
-      <Code command={`npm ${argv}`} className="w-full rounded-lg border-0 bg-ink py-2.5 text-chalk [&_button]:bg-steel [&_button]:text-chalk" />
-      <ul className="mt-12 grid grid-cols-[minmax(0,1fr)] gap-x-10 gap-y-8 md:grid-cols-2">
+      <div data-typed>
+        <Code command={`npm ${argv}`} className="w-full rounded-lg border-0 bg-ink py-2.5 text-chalk [&_button]:bg-steel [&_button]:text-chalk" />
+      </div>
+      <ul data-locks className="mt-12 grid grid-cols-[minmax(0,1fr)] gap-x-10 gap-y-8 md:grid-cols-2">
         {PROTECTIONS.map(([title, text]) => (
-          <li key={title} className="border-l-4 border-hazard pl-5">
+          <li key={title} className="relative pl-5">
+            <span data-lock className="absolute inset-y-0 left-0 w-1 origin-top bg-hazard" aria-hidden="true" />
             <h3 className="text-lg font-bold">{title}</h3>
             <p className="mt-1.5 leading-relaxed text-ink-soft">{text}</p>
           </li>
@@ -242,7 +285,7 @@ export function Gate() {
       {Number.isFinite(unscanned) && (
         <p className="mt-10 max-w-[62ch] leading-relaxed text-ink-soft">
           The package's dependencies are installed without being scanned, with their install scripts off too. The report counts them:
-          express 5.2.1 brought in {unscanned}.
+          express 5.2.1 brought in <span data-count={unscanned} data-decimals="0" data-count-alone className="tabular">{unscanned}</span>.
         </p>
       )}
     </Section>
@@ -261,7 +304,7 @@ export function Outcomes() {
         </p>
       }
     >
-      <div className="overflow-x-auto">
+      <div data-outcomes className="overflow-x-auto">
         <Table className="tabular min-w-4xl">
           <TableHeader>
             <TableRow>
@@ -281,14 +324,17 @@ export function Outcomes() {
               const { word, tone } = stampWord(sample.report);
               const score = Number(sample.report.risk?.score);
               return (
-                <TableRow key={sample.id}>
+                <TableRow key={sample.id} data-outcome>
                   <TableCell className="whitespace-normal font-medium">{sample.title}</TableCell>
                   <TableCell className="font-mono text-[0.78rem]">{sample.command.replace("boomstack ", "")}</TableCell>
                   <TableCell>
-                    {Number.isFinite(score) ? score.toFixed(2) : "—"}, {String(sample.report.risk?.band ?? "")}
+                    {Number.isFinite(score) ? <span data-count={score} data-decimals="2">{score.toFixed(2)}</span> : "—"},{" "}
+                    {String(sample.report.risk?.band ?? "")}
                   </TableCell>
                   <TableCell className="font-mono text-[0.78rem]">{sample.report.decision?.rule_id}</TableCell>
-                  <TableCell className={`font-bold tone-${tone}`}>{word}</TableCell>
+                  <TableCell>
+                    <span data-stamp-in className={`stamp text-[0.95rem] tone-${tone}`}>{word}</span>
+                  </TableCell>
                   <TableCell className="text-right">{sample.report.exit_code}</TableCell>
                   <TableCell>
                     <a href={`report.html#${sample.id}`} className="inline-block py-1 font-medium underline pointer-coarse:py-3 underline-offset-4 hover:no-underline">
@@ -321,7 +367,12 @@ export function ExitCodes() {
       title="Exit codes a pipeline can act on."
       lede={<p>CI pipelines can act on the exit code alone; people read the terminal report; tools read the JSON.</p>}
     >
-      <Table className="tabular max-w-3xl">
+      {/* Follows the row being read: what a pipeline sees, and what it does with it. */}
+      <p data-exit-term className="mb-6 w-fit rounded-md bg-ink px-4 py-2 font-mono text-sm text-chalk motion-reduce:hidden" aria-hidden="true">
+        <span className="text-hazard-ink">$ </span>echo $? <span data-exit-now className="tabular">0</span>
+        <span data-exit-says className="ml-3 text-fog">the pipeline carries on</span>
+      </p>
+      <Table data-exits className="tabular max-w-3xl">
         <TableHeader>
           <TableRow>
             <TableHead className="w-16">Code</TableHead>
@@ -330,7 +381,7 @@ export function ExitCodes() {
         </TableHeader>
         <TableBody>
           {EXIT_CODES.map(([code, meaning]) => (
-            <TableRow key={code}>
+            <TableRow key={code} data-exit={code}>
               <TableCell className="font-mono">{code}</TableCell>
               <TableCell className="whitespace-normal">{meaning}</TableCell>
             </TableRow>

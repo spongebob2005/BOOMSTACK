@@ -41,13 +41,13 @@ function preloadFonts(): Plugin {
 export default defineConfig({
   base: "./",
   plugins: [react(), tailwindcss(), contentSecurityPolicy(), preloadFonts()],
-  resolve: { alias: { "@": path.resolve(__dirname, "./src") } },
+  resolve: { alias: { "@": path.resolve(import.meta.dirname, "./src") } },
   build: {
     assetsInlineLimit: 0, // fonts as files, never data: URLs the CSP would refuse
     rollupOptions: {
       input: {
-        index: path.resolve(__dirname, "index.html"),
-        report: path.resolve(__dirname, "report.html"),
+        index: path.resolve(import.meta.dirname, "index.html"),
+        report: path.resolve(import.meta.dirname, "report.html"),
       },
     },
   },

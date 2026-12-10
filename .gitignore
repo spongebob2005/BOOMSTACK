@@ -16,3 +16,5 @@ node_modules/
 
 # Locally built demo fixtures and scratch projects
 demo/
+.vercel
+.env*

@@ -1,11 +1,15 @@
+import { useRef } from "react";
 import { InkFilter } from "@/components/checkpoint/InkFilter";
 import { Footer } from "@/components/site/Footer";
 import { Header } from "@/components/site/Header";
 import { Hero } from "./sections/Hero";
 import { Walkthrough } from "./sections/Walkthrough";
+import { usePaperMotion } from "./usePaperMotion";
 import { HowItWorks, Decides, Gate, Outcomes, ExitCodes, Limits } from "./sections/Reference";
 
 export function Home() {
+  const paper = useRef<HTMLDivElement>(null);
+  usePaperMotion(paper);
   return (
     <>
       <InkFilter />
@@ -17,7 +21,7 @@ export function Home() {
         <main id="main">
           <Hero />
           <Walkthrough />
-          <div className="paper perforated">
+          <div ref={paper} className="paper paper-sheet perforated">
             <HowItWorks />
             <Decides />
             <Gate />

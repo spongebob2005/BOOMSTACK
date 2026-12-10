@@ -76,6 +76,53 @@ test.describe("home on a wide screen", () => {
   });
 });
 
+test.describe("the report section acts out what it says", () => {
+  // Puts an element at a height in the viewport (0 = top, 1 = bottom) and lets the scrub settle.
+  async function place(page: Page, selector: string, at: number) {
+    await page.evaluate(
+      async ([sel, frac]) => {
+        const el = document.querySelector(sel as string)!;
+        window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - window.innerHeight * (frac as number), behavior: "instant" });
+      },
+      [selector, at],
+    );
+    await page.waitForTimeout(1200);
+  }
+
+  test("the gauge's needle follows the scroll and lights up the band it is in", async ({ page }) => {
+    await page.goto("index.html");
+    await place(page, "[data-gauge]", 0.79);
+    await expect(page.locator("[data-gauge-band]")).toHaveText("low band, allow");
+    await expect(page.locator('[data-band="low"]')).toHaveAttribute("data-active", "");
+    await place(page, "[data-gauge]", 0.25);
+    await expect(page.locator("[data-gauge-band]")).toHaveText("critical band, block");
+    await expect(page.locator('[data-band="critical"]')).toHaveAttribute("data-active", "");
+    await expect(page.locator('[data-band][data-active]')).toHaveCount(1);
+    // Scrolling back moves it back.
+    await place(page, "[data-gauge]", 0.6);
+    await expect(page.locator("[data-gauge-band]")).not.toHaveText("critical band, block");
+  });
+
+  test("echo $? follows the exit code being read", async ({ page }) => {
+    await page.goto("index.html");
+    await place(page, "[data-exits]", 0.7);
+    await expect(page.locator("[data-exit-now]")).toHaveText("0");
+    await expect(page.locator("[data-exit-says]")).toHaveText("the pipeline carries on");
+    await place(page, "[data-exits] [data-exit='5']", 0.3);
+    await expect(page.locator("[data-exit-now]")).toHaveText("5");
+    await expect(page.locator("[data-exit-says]")).toHaveText("the pipeline stops");
+    await expect(page.locator("[data-exit='5']")).toHaveAttribute("data-active", "");
+  });
+
+  test("each real run counts up its score, then is stamped", async ({ page }) => {
+    await page.goto("index.html");
+    await place(page, "[data-outcomes]", 0.3);
+    await page.waitForTimeout(1200);
+    await expect(page.locator("[data-outcomes] [data-count]").first()).toHaveText("1.00");
+    expect(await visible(page, "[data-outcomes] [data-stamp-in]")).toBe(true);
+  });
+});
+
 test.describe("home with reduced motion", () => {
   test.use({ reducedMotion: "reduce" });
   test("shows the stations as a list, pins nothing and shows the stamp", async ({ page }) => {
@@ -84,15 +131,33 @@ test.describe("home with reduced motion", () => {
     await expect(page.locator(".pin-spacer")).toHaveCount(0);
     await expect(page.locator("#walk .stamp").last()).toBeVisible();
   });
+  test("shows the report section finished: headings printed, rules drawn, verdicts stamped", async ({ page }) => {
+    await page.goto("index.html");
+    await page.locator("#limits").scrollIntoViewIfNeeded();
+    for (const words of await page.locator("[data-print-words]").all()) await expect(words).not.toHaveCSS("clip-path", /inset\(0px 100%/);
+    expect(await page.locator("[data-rule]").evaluateAll((rules) => rules.every((r) => r.getBoundingClientRect().width > 50))).toBe(true);
+    expect(await visible(page, "[data-outcomes] [data-stamp-in]")).toBe(true);
+    await expect(page.locator("[data-needle]")).toBeHidden();
+    await expect(page.locator("[data-exit-term]")).toBeHidden();
+  });
 });
 
 test.describe("home on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 } });
-  test("shows the stations as a list, pins nothing and never scrolls sideways", async ({ page }) => {
+  test("runs the same belt as a wide screen, stamps Block and never scrolls sideways", async ({ page }) => {
     const errors = watchErrors(page);
     await page.goto("index.html");
-    await expect(page.locator("#walk ol[aria-label='Inspection stages']")).toBeVisible();
-    await expect(page.locator(".pin-spacer")).toHaveCount(0);
+    await expect(page.locator(".pin-spacer")).toHaveCount(1);
+    await scrollWalk(page, 0.995);
+    expect(await visible(page, "#walk [data-stamp]")).toBe(true);
+    await expect(page.locator("#walk [data-stamp]")).toHaveText("Block");
+    await expect(page.locator("#walk [data-readout]")).toHaveText("Verdict");
+    // The pinned section fits the phone's screen: the tabs and the readout are not cut off or covered.
+    const tab = page.getByRole("tab", { name: "express 5.2.1, installed" });
+    const command = page.locator("#walk p.font-mono").first();
+    expect((await tab.boundingBox())!.y + (await tab.boundingBox())!.height).toBeLessThanOrEqual((await command.boundingBox())!.y);
+    const readout = await page.locator("#walk [data-readout]").boundingBox();
+    expect(readout!.y + readout!.height).toBeLessThanOrEqual(844);
     await expectNoSidewaysScroll(page);
     expect(errors).toEqual([]);
   });
