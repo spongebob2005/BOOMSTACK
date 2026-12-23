@@ -16,6 +16,8 @@ from typing import Any
 
 # Registry documents and lockfiles of large packages nest about six levels deep.
 MAX_JSON_DEPTH = 100
+# More digits than any real size. Python refuses to convert very long ones.
+_MAX_LENGTH_DIGITS = 18
 
 
 def parse_json(text: str | bytes) -> Any:
@@ -27,6 +29,18 @@ def parse_json(text: str | bytes) -> Any:
     if _deeper_than(document, MAX_JSON_DEPTH):
         raise ValueError("JSON nesting is too deep")
     return document
+
+
+def parse_length(header: str) -> int | None:
+    """The size a ``Content-Length`` header declares, or None if it is not a usable number.
+
+    Only good for refusing a large body early. A server can declare anything, so whoever reads
+    the body must count its bytes too.
+    """
+    # isdigit alone accepts characters such as a superscript two, which int refuses.
+    if header.isascii() and header.isdigit() and len(header) <= _MAX_LENGTH_DIGITS:
+        return int(header)
+    return None
 
 
 def _deeper_than(document: Any, limit: int) -> bool:

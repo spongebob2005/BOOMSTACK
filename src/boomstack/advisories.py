@@ -32,7 +32,7 @@ import requests
 
 from . import __version__
 from .models import Ecosystem, Evidence, PackageIdentity, PluginFinding, Severity
-from .untrusted import parse_json
+from .untrusted import parse_json, parse_length
 
 OSV_QUERY_URL = "https://api.osv.dev/v1/query"
 OSV_ADVISORY_URL = "https://osv.dev/vulnerability/"
@@ -256,8 +256,8 @@ class OsvClient:
         # Redirects are not followed: an answer from a host nobody chose is no answer.
         if response.status_code != 200:
             raise AdvisoryError(f"OSV answered HTTP {response.status_code}")
-        declared = response.headers.get("Content-Length", "")
-        if declared.isdigit() and int(declared) > _MAX_ANSWER_BYTES:
+        declared = parse_length(response.headers.get("Content-Length", ""))
+        if declared is not None and declared > _MAX_ANSWER_BYTES:
             raise InvalidAnswer(f"the answer declares {declared} bytes, over the cap")
         body = bytearray()
         for chunk in response.iter_content(_CHUNK_BYTES):

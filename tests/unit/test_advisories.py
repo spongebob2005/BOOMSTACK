@@ -212,6 +212,12 @@ def test_every_failure_is_a_failed_lookup_with_its_own_signal(answer, signal, de
 # The answer cache
 
 
+@pytest.mark.parametrize("header", ["\u00b2", "9" * 5000])
+def test_an_unusable_content_length_does_not_escape_the_lookup(header):
+    osv, _ = client(FakeResponse(body=b"{}", headers={"Content-Length": header}))
+    assert osv.lookup(npm_package("express", "5.2.1")).status == "ok"
+
+
 def test_a_recent_cached_answer_stands_in_when_osv_is_unreachable(tmp_path):
     cache = AdvisoryCache(tmp_path / "osv-cache.json")
     osv, _ = client(FakeResponse(body=recorded("crossenv-1.0.0")), cache=cache)

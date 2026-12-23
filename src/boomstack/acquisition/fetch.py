@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import requests
 
 from .. import __version__
+from ..untrusted import parse_length
 
 _CHUNK_BYTES = 64 * 1024
 
@@ -133,8 +134,8 @@ class RequestsFetcher:
         if status != 200:
             raise FetchError(f"HTTP {status}")
 
-        declared = response.headers.get("Content-Length", "")
-        if declared.isdigit() and int(declared) > max_bytes:
+        declared = parse_length(response.headers.get("Content-Length", ""))
+        if declared is not None and declared > max_bytes:
             raise ResponseTooLarge(f"response declares {declared} bytes, over the {max_bytes} cap")
 
         body = bytearray()
