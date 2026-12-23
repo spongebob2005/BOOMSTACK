@@ -11,9 +11,10 @@ from . import audit, installer
 from .acquisition.acquire import LocalFileError
 from .acquisition.fetch import FetchError, NotFound, RequestsFetcher
 from .config import ConfigError, load_config
-from .ecosystems import pypi
 from .ecosystems.npm.registry import PackageNotFound, VersionNotFound
 from .ecosystems.npm.spec import SpecError
+from .ecosystems.pypi.metadata import PYPI, fetch_metadata
+from .ecosystems.pypi.spec import PypiNameError, normalise
 from .plugins.registry import builtin_plugins
 from .policy.engine import PolicyError, detect_mode, load_policy
 from .report import (
@@ -321,15 +322,15 @@ def install_npm(
 def install_pip(package):
     """Show a PyPI project's metadata. pip installs are not gated yet: nothing is installed."""
     try:
-        pypi.normalise(package)  # refuse a bad name before any network set-up
+        normalise(package)  # refuse a bad name before any network set-up
         limits = load_config().limits
         fetcher = RequestsFetcher(
-            pypi.PYPI,
+            PYPI,
             connect_timeout_s=limits.connect_timeout_s,
             read_timeout_s=limits.read_timeout_s,
         )
-        meta = pypi.fetch_metadata(package, fetcher)
-    except pypi.PypiNameError as exc:
+        meta = fetch_metadata(package, fetcher)
+    except PypiNameError as exc:
         _fail(EXIT_USAGE_ERROR, str(exc))
     except NotFound:
         _fail(EXIT_USAGE_ERROR, f"PyPI has no project named {package!r}")

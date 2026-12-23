@@ -11,30 +11,17 @@ cannot change the path of the URL.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
-from ..acquisition.fetch import Fetcher, FetchError
-from ..untrusted import parse_json
+from ...acquisition.fetch import Fetcher, FetchError
+from ...untrusted import parse_json
+from .spec import normalise
 
 PYPI = "https://pypi.org"
 # The JSON for projects with thousands of releases runs to several megabytes.
 MAX_METADATA_BYTES = 32 * 1024 * 1024
-_NAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
-_MAX_NAME_LENGTH = 200
 # Values are shown in the terminal; longer ones are cut.
 _MAX_VALUE = 200
-
-
-class PypiNameError(ValueError):
-    """The name is not a valid PyPI project name."""
-
-
-def normalise(name: str) -> str:
-    """The PEP 503 form PyPI serves without a redirect."""
-    if len(name) > _MAX_NAME_LENGTH or not _NAME_RE.match(name):
-        raise PypiNameError(f"not a valid PyPI project name: {name!r}")
-    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def _text(value: Any) -> str | None:
