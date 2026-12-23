@@ -4,7 +4,8 @@ import os
 
 import pytest
 
-from boomstack.acquisition.unpack import is_unsafe_path, normalise_name, read_archive
+from boomstack.acquisition.archive import is_unsafe_path
+from boomstack.acquisition.unpack import normalise_name, read_archive
 from boomstack.models import Severity
 from tests.conftest import ExpiresAfter
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest
@@ -109,6 +110,14 @@ def test_root_manifest_is_read_even_after_the_budget_runs_out(config):
     assert "manifest.invalid" not in signals(contents)
     (truncated,) = [f for f in contents.findings if f.signal_id == "analysis.truncated"]
     assert truncated.severity == Severity.INFO  # incompleteness is acted on, not scored
+
+
+def test_other_manifests_count_against_the_budget(config):
+    limits = dataclasses.replace(config.limits, max_js_total_mb=1)
+    nested = Member("package/examples/a/package.json", b" " * (1024 * 1024 + 1))
+    contents = read_archive(make_tgz([MANIFEST, nested]), limits)
+    assert contents.get(nested.name).text is None
+    assert "analysis.truncated" in signals(contents)
 
 
 def test_duplicate_entries_resolve_to_the_last_copy(config):

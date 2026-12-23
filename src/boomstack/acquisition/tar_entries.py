@@ -22,12 +22,13 @@ import re
 import tarfile
 import zlib
 from collections.abc import Callable, Iterator
+from functools import partial
 from typing import TypeVar
 
 from ..config import Limits
 from ..deadline import Deadline
-
-MB = 1024 * 1024
+from ..models import ArchiveEntryKind
+from .archive import MB, ArchiveEntry, ArchiveTooLarge, UnreadableArchive
 
 _BLOCK = tarfile.BLOCKSIZE
 # A header with a long path and its attributes takes a few kilobytes. npm ignores an extended
@@ -51,14 +52,6 @@ _READ_ERRORS = (
 T = TypeVar("T")
 
 
-class UnreadableArchive(Exception):
-    """The data is not a gzipped tar archive, or it is damaged or cut short."""
-
-
-class ArchiveTooLarge(Exception):
-    """The archive expands to more than its entries account for."""
-
-
 class TarEntries:
     """The entries of an archive, in order. Iterate once, reading each entry before the next.
 
@@ -77,7 +70,7 @@ class TarEntries:
         )
         self._archive: tarfile.TarFile | None = None
 
-    def __iter__(self) -> Iterator[tarfile.TarInfo]:
+    def __iter__(self) -> Iterator[ArchiveEntry]:
         stream = _TarStream(self._data, self._max_bytes, self._deadline)
         # ignore_zeros reads on after empty blocks and after unreadable headers.
         archive = self._archive = _guarded(
@@ -89,12 +82,17 @@ class TarEntries:
         while (member := _guarded(lambda: next(members, None))) is not None:
             self._doubt(_header_problem(stream.header_before(member.offset_data), member))
             stream.expect_header_at(_end_of(member))
-            yield member
+            yield ArchiveEntry(
+                member.name,
+                _kind_of(member),
+                member.size,
+                partial(self._read, member),
+                member.linkname,
+            )
         if stream.rest_has_content():
             self._doubt("data follows the last entry")
 
-    def read(self, member: tarfile.TarInfo, size: int) -> bytes:
-        """The first ``size`` bytes of the entry the iteration has just returned."""
+    def _read(self, member: tarfile.TarInfo, size: int) -> bytes:
         archive = self._archive
         return _guarded(lambda: archive.extractfile(member).read(size))
 
@@ -147,6 +145,16 @@ def _guarded(step: Callable[[], T]) -> T:
         return step()
     except _READ_ERRORS as exc:
         raise UnreadableArchive(type(exc).__name__) from exc
+
+
+def _kind_of(member: tarfile.TarInfo) -> ArchiveEntryKind:
+    if member.isdir():
+        return "dir"
+    if member.issym():
+        return "symlink"
+    if member.islnk():
+        return "hardlink"
+    return "file" if member.isfile() else "special"
 
 
 def _end_of(member: tarfile.TarInfo) -> int:

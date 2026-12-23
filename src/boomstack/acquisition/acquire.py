@@ -38,6 +38,7 @@ from ..models import (
     StageStatus,
 )
 from ..untrusted import parse_json
+from .archive import MB
 from .fetch import Fetcher, FetchError
 from .integrity import (
     ACQUISITION_PLUGIN_ID,
@@ -46,7 +47,7 @@ from .integrity import (
     integrity_finding,
     verify,
 )
-from .unpack import MB, read_archive
+from .unpack import read_archive
 
 UNKNOWN = "unknown"
 
