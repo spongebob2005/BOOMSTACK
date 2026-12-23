@@ -31,6 +31,7 @@ from typing import Any, Literal, Protocol
 import requests
 
 from . import __version__
+from .deadline import Deadline, OutOfTime, run_until
 from .models import Ecosystem, Evidence, PackageIdentity, PluginFinding, Severity
 from .untrusted import parse_json, parse_length
 
@@ -173,12 +174,14 @@ class OsvClient:
         *,
         connect_timeout_s: float,
         read_timeout_s: float,
+        deadline: Deadline,
         cache: AdvisoryCache | None = None,
         cache_max_age: timedelta = timedelta(0),
         session: requests.Session | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._timeout = (connect_timeout_s, read_timeout_s)
+        self._deadline = deadline
         self._cache = cache
         self._cache_max_age = cache_max_age
         self._clock = clock
@@ -190,7 +193,7 @@ class OsvClient:
 
     def lookup(self, identity: PackageIdentity) -> AdvisoryResult:
         try:
-            advisories = self._query(identity)
+            advisories = self._query_in_time(identity)
         except InvalidAnswer as exc:
             # OSV answered and the answer is unreadable: an older cached answer must not stand in
             # for it, or a current answer that marks the version malicious could be replaced.
@@ -201,7 +204,18 @@ class OsvClient:
             self._cache.store(identity, advisories, self._clock())
         return AdvisoryResult("ok", tuple(advisories))
 
-    def _query(self, identity: PackageIdentity) -> list[Advisory]:
+    def _query_in_time(self, identity: PackageIdentity) -> list[Advisory]:
+        # A cached answer can stand in for a slow one, so the lookup as a whole, with all its
+        # pages, gets the time one request may take and leaves the rest of the scan's to the scan.
+        limit = self._deadline.sooner(sum(self._timeout))
+        try:
+            return run_until(limit, lambda: self._query(identity, limit), name="advisories")
+        except OutOfTime as exc:
+            if self._deadline.expired:
+                raise AdvisoryError("the time limit for the scan was reached") from exc
+            raise AdvisoryError("OSV did not answer in time") from exc
+
+    def _query(self, identity: PackageIdentity, limit: Deadline) -> list[Advisory]:
         advisories: list[Advisory] = []
         seen: set[str] = set()
         token: str | None = None
@@ -215,7 +229,7 @@ class OsvClient:
             }
             if token:
                 body["page_token"] = token
-            page, token = parse_osv_page(self._post(body))
+            page, token = parse_osv_page(self._post(body, limit))
             for advisory in page:
                 if advisory.id not in seen:
                     seen.add(advisory.id)
@@ -224,7 +238,8 @@ class OsvClient:
                 return advisories
         raise InvalidAnswer(f"the answer has more than {_MAX_PAGES} pages")
 
-    def _post(self, body: dict[str, Any]) -> Any:
+    def _post(self, body: dict[str, Any], limit: Deadline) -> Any:
+        limit.check()
         try:
             response = self._session.post(
                 OSV_QUERY_URL,
@@ -239,7 +254,7 @@ class OsvClient:
         except requests.RequestException as exc:
             raise AdvisoryError(f"network error: {type(exc).__name__}") from exc
         try:
-            raw = self._read_body(response)
+            raw = self._read_body(response, limit)
         except requests.Timeout as exc:
             raise AdvisoryError("OSV did not finish its answer in time") from exc
         except requests.RequestException as exc:
@@ -252,7 +267,7 @@ class OsvClient:
             raise InvalidAnswer("the answer is not valid JSON") from exc
 
     @staticmethod
-    def _read_body(response: requests.Response) -> bytes:
+    def _read_body(response: requests.Response, limit: Deadline) -> bytes:
         # Redirects are not followed: an answer from a host nobody chose is no answer.
         if response.status_code != 200:
             raise AdvisoryError(f"OSV answered HTTP {response.status_code}")
@@ -261,6 +276,7 @@ class OsvClient:
             raise InvalidAnswer(f"the answer declares {declared} bytes, over the cap")
         body = bytearray()
         for chunk in response.iter_content(_CHUNK_BYTES):
+            limit.check()
             body += chunk
             if len(body) > _MAX_ANSWER_BYTES:
                 raise InvalidAnswer(f"the answer exceeded {_MAX_ANSWER_BYTES} bytes")

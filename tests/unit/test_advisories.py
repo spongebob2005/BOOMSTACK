@@ -5,6 +5,7 @@ uses the network.
 """
 
 import json
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import get_args
@@ -21,6 +22,7 @@ from boomstack.advisories import (
     parse_osv_page,
 )
 from boomstack.config import ConfigError, load_config
+from boomstack.deadline import NO_DEADLINE, Deadline
 from boomstack.models import Ecosystem, PackageIdentity
 from boomstack.policy.engine import PolicyError, is_waivable, load_policy
 from boomstack.report import build_report, render_text
@@ -72,17 +74,38 @@ class FakeSession:
         return answer
 
 
-def client(*answers, cache=None, max_age=timedelta(hours=168), now=NOW):
+def client(*answers, cache=None, max_age=timedelta(hours=168), now=NOW, deadline=NO_DEADLINE):
     session = FakeSession(*answers)
     osv = OsvClient(
         connect_timeout_s=5,
         read_timeout_s=30,
+        deadline=deadline,
         cache=cache,
         cache_max_age=max_age,
         session=session,
         clock=lambda: now,
     )
     return osv, session
+
+
+def slow_client(deadline, connect_timeout_s=5, read_timeout_s=30, cache=None):
+    """OSV sends one byte of its answer now and then, so no wait for the next one is ever long."""
+
+    class DrippingResponse(FakeResponse):
+        def iter_content(self, size):
+            while True:
+                time.sleep(0.01)
+                yield b" "
+
+    return OsvClient(
+        connect_timeout_s=connect_timeout_s,
+        read_timeout_s=read_timeout_s,
+        deadline=deadline,
+        cache=cache,
+        cache_max_age=timedelta(hours=168),
+        session=FakeSession(DrippingResponse()),
+        clock=lambda: NOW,
+    )
 
 
 # Reading OSV answers
@@ -345,6 +368,25 @@ def test_a_cache_that_cannot_be_written_does_not_fail_the_lookup(tmp_path):
     blocked.mkdir()  # a folder where the file should be
     osv, _ = client(FakeResponse(body=b"{}"), cache=AdvisoryCache(blocked))
     assert osv.lookup(npm_package("express", "5.2.1")).status == "ok"
+
+
+def test_a_lookup_that_never_ends_is_a_failed_one():
+    started = time.monotonic()
+    result = slow_client(NO_DEADLINE, 0.05, 0.05).lookup(npm_package("express", "5.2.1"))
+    assert time.monotonic() - started < 5
+    assert (result.status, result.failure_signal) == ("failed", "advisory.unreachable")
+    assert result.detail == "OSV did not answer in time"
+
+
+def test_a_lookup_ends_with_the_scan_and_the_cache_can_stand_in(tmp_path):
+    express = npm_package("express", "5.2.1")
+    result = slow_client(Deadline(0.1)).lookup(express)
+    assert (result.status, result.detail) == ("failed", "the time limit for the scan was reached")
+    cache = AdvisoryCache(tmp_path / "osv-cache.json")
+    cache.store(express, [], NOW)
+    result = slow_client(Deadline(0.1), cache=cache).lookup(express)
+    assert result.status == "ok"
+    assert "used because the time limit for the scan was reached" in result.detail
 
 
 # The lookup inside a scan

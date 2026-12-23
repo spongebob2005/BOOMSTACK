@@ -90,7 +90,7 @@ def no_osv(monkeypatch):
     """Scans in tests never ask OSV: they see a lookup with no advisories unless given their own."""
     monkeypatch.setattr(
         "boomstack.scan.default_advisories",
-        lambda config: StaticAdvisories() if config.advisories.enabled else None,
+        lambda config, deadline: StaticAdvisories() if config.advisories.enabled else None,
     )
 
 

@@ -63,13 +63,14 @@ def classify_target(text: str) -> Target:
     return Target("registry", stripped, None)
 
 
-def default_advisories(config: Config) -> AdvisoryLookup | None:
+def default_advisories(config: Config, deadline: Deadline) -> AdvisoryLookup | None:
     """The known-malicious lookup a scan uses: OSV with the answer cache, or None if turned off."""
     if not config.advisories.enabled:
         return None
     return OsvClient(
         connect_timeout_s=config.limits.connect_timeout_s,
         read_timeout_s=config.limits.read_timeout_s,
+        deadline=deadline,
         cache=AdvisoryCache(default_cache_path()),
         cache_max_age=timedelta(hours=config.advisories.cache_max_age_hours),
     )
@@ -107,7 +108,7 @@ def run_scan(
             read_timeout_s=config.limits.read_timeout_s,
             deadline=deadline,
         )
-        lookup = advisories if advisories is not None else default_advisories(config)
+        lookup = advisories if advisories is not None else default_advisories(config, deadline)
         acquisition = acquire_registry(spec, config, fetcher, lookup)
 
     evaluation = evaluate(acquisition, config, policy, mode, now=started_at)

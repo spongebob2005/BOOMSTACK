@@ -296,7 +296,9 @@ class _Session:
     body=st.binary(max_size=200) | (osv_like() | json_values).map(lambda d: json.dumps(d).encode()),
 )
 def test_osv_lookup_always_ends_in_a_result(status, body):
-    osv = OsvClient(connect_timeout_s=1, read_timeout_s=1, session=_Session(status, body))
+    osv = OsvClient(
+        connect_timeout_s=1, read_timeout_s=1, deadline=NO_DEADLINE, session=_Session(status, body)
+    )
     result = osv.lookup(PackageIdentity("npm", "express", "5.2.1", REGISTRY))
     assert result.status in ("ok", "failed")
     if result.status == "failed":
