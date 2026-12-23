@@ -4,7 +4,7 @@ Nothing from the package touches the filesystem, so path traversal, Windows rese
 paths and permission bits cannot affect the host. The archive is read as a stream; for each member
 the header is checked against the caps (member count, declared total size, compression ratio)
 before its data is read, so an archive that only claims to be huge is rejected without
-decompressing it.
+decompressing it. ``tar_entries`` finds the entries and limits what their headers can expand to.
 
 Hostile or unusual entries become findings rather than errors. A gap in what was read (a cap
 reached, an unreadable archive, a missing manifest) sets ``complete = False``: an unread part of a
@@ -13,10 +13,8 @@ package must never look like a clean one.
 
 from __future__ import annotations
 
-import io
 import re
 import tarfile
-import zlib
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -25,8 +23,7 @@ from ..config import Limits
 from ..models import ArchiveContents, ArchiveFile, Evidence, PluginFinding, Severity
 from ..untrusted import parse_json
 from .integrity import ACQUISITION_PLUGIN_ID, ACQUISITION_VERSION
-
-MB = 1024 * 1024
+from .tar_entries import MB, ArchiveTooLarge, TarEntries, UnreadableArchive
 
 JS_EXTENSIONS = frozenset({".js", ".cjs", ".mjs"})
 # Other text the analysers read: manifests and the shell or batch files install hooks may run.
@@ -109,107 +106,112 @@ def read_archive(data: bytes, limits: Limits) -> ArchiveContents:
 
     max_file = limits.max_file_mb * MB
 
+    entries = TarEntries(data, limits)
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r|gz") as archive:
-            for member in archive:
-                members += 1
-                declared_total += max(member.size, 0)
-                cap = _cap_exceeded(members, declared_total, len(data), limits)
-                if cap:
-                    findings.append(
-                        _finding(
-                            "archive.limit_exceeded",
-                            Severity.HIGH,
-                            normalise_name(member.name),
-                            f"Reading stopped: {cap}.",
-                        )
+        for member in entries:
+            members += 1
+            declared_total += max(member.size, 0)
+            cap = _cap_exceeded(members, declared_total, len(data), limits)
+            if cap:
+                findings.append(
+                    _finding(
+                        "archive.limit_exceeded",
+                        Severity.HIGH,
+                        normalise_name(member.name),
+                        f"Reading stopped: {cap}.",
                     )
-                    complete = False
-                    break
+                )
+                complete = False
+                break
 
-                name = normalise_name(member.name)
-                if is_unsafe_path(name):
-                    findings.append(
-                        _finding(
-                            "archive.path_traversal",
-                            Severity.CRITICAL,
-                            "archive",
-                            "An entry would be written outside the package folder.",
-                            repr(member.name),
-                        )
+            name = normalise_name(member.name)
+            if is_unsafe_path(name):
+                findings.append(
+                    _finding(
+                        "archive.path_traversal",
+                        Severity.CRITICAL,
+                        "archive",
+                        "An entry would be written outside the package folder.",
+                        repr(member.name),
                     )
-                    continue  # never read its content
+                )
+                continue  # never read its content
 
-                root = name.split("/", 1)[0] if "/" in name else name
-                roots[root] += 1
-                if name in seen and not member.isdir():
-                    # Tar extraction normally lets a later copy overwrite an earlier one, so a
-                    # reviewer and the installer could see different files. Both are kept.
+            root = name.split("/", 1)[0] if "/" in name else name
+            roots[root] += 1
+            if name in seen and not member.isdir():
+                # Tar extraction normally lets a later copy overwrite an earlier one, so a
+                # reviewer and the installer could see different files. Both are kept.
+                findings.append(
+                    _finding(
+                        "archive.duplicate_entry",
+                        Severity.MEDIUM,
+                        name,
+                        "The same path appears twice; the copy installed may differ from "
+                        "the one a reviewer reads first.",
+                    )
+                )
+            seen.add(name)
+
+            if member.isdir():
+                files.append(ArchiveFile(name, 0, "dir"))
+            elif member.issym() or member.islnk():
+                kind = "symlink" if member.issym() else "hardlink"
+                files.append(ArchiveFile(name, 0, kind))
+                findings.append(
+                    _finding(
+                        "archive.link",
+                        Severity.MEDIUM,
+                        name,
+                        f"The package contains a {kind}; npm does not need links in a tarball.",
+                        f"-> {member.linkname}",
+                    )
+                )
+            elif member.isfile():
+                entry = _read_file(entries, member, name, max_file, budget)
+                files.append(entry)
+                if entry.is_binary and PurePosixPath(name).suffix.lower() in TEXT_EXTENSIONS:
                     findings.append(
                         _finding(
-                            "archive.duplicate_entry",
+                            "archive.disguised_binary",
                             Severity.MEDIUM,
                             name,
-                            "The same path appears twice; the copy installed may differ from "
-                            "the one a reviewer reads first.",
+                            "A file with a script or text extension starts with the bytes of "
+                            "a compiled executable.",
                         )
                     )
-                seen.add(name)
-
-                if member.isdir():
-                    files.append(ArchiveFile(name, 0, "dir"))
-                elif member.issym() or member.islnk():
-                    kind = "symlink" if member.issym() else "hardlink"
-                    files.append(ArchiveFile(name, 0, kind))
+                elif entry.is_binary:
                     findings.append(
                         _finding(
-                            "archive.link",
-                            Severity.MEDIUM,
+                            "archive.binary_file",
+                            Severity.INFO,
                             name,
-                            f"The package contains a {kind}; npm does not need links in a tarball.",
-                            f"-> {member.linkname}",
+                            "The package ships a compiled binary, which cannot be analysed.",
                         )
                     )
-                elif member.isfile():
-                    entry = _read_file(archive, member, name, max_file, budget)
-                    files.append(entry)
-                    if entry.is_binary and PurePosixPath(name).suffix.lower() in TEXT_EXTENSIONS:
-                        findings.append(
-                            _finding(
-                                "archive.disguised_binary",
-                                Severity.MEDIUM,
-                                name,
-                                "A file with a script or text extension starts with the bytes of "
-                                "a compiled executable.",
-                            )
-                        )
-                    elif entry.is_binary:
-                        findings.append(
-                            _finding(
-                                "archive.binary_file",
-                                Severity.INFO,
-                                name,
-                                "The package ships a compiled binary, which cannot be analysed.",
-                            )
-                        )
-                else:
-                    files.append(ArchiveFile(name, 0, "special"))
-                    findings.append(
-                        _finding(
-                            "archive.special_file",
-                            Severity.HIGH,
-                            name,
-                            "The package contains a device or pipe entry.",
-                        )
+            else:
+                files.append(ArchiveFile(name, 0, "special"))
+                findings.append(
+                    _finding(
+                        "archive.special_file",
+                        Severity.HIGH,
+                        name,
+                        "The package contains a device or pipe entry.",
                     )
-    except (tarfile.TarError, EOFError, zlib.error, OSError) as exc:
+                )
+    except ArchiveTooLarge as exc:
+        findings.append(
+            _finding("archive.limit_exceeded", Severity.HIGH, "archive", f"Reading stopped: {exc}.")
+        )
+        complete = False
+    except UnreadableArchive as exc:
         findings.append(
             _finding(
                 "archive.invalid",
                 Severity.HIGH,
                 "archive",
                 "The file is not a readable gzipped tar archive, or it ends early.",
-                type(exc).__name__,
+                str(exc),
             )
         )
         complete = False
@@ -260,17 +262,13 @@ def _cap_exceeded(members: int, declared: int, compressed: int, limits: Limits) 
 
 
 def _read_file(
-    archive: tarfile.TarFile,
+    entries: TarEntries,
     member: tarfile.TarInfo,
     name: str,
     max_file: int,
     budget: _Budget,
 ) -> ArchiveFile:
     suffix = PurePosixPath(name).suffix.lower()
-    stream = archive.extractfile(member)
-    if stream is None:
-        return ArchiveFile(name, member.size, "file")
-
     is_js = suffix in JS_EXTENSIONS
     # Files without an extension are read too when small: package bins ("bin/setup") and
     # require('./payload') run them, so they are code as much as any .js file.
@@ -279,7 +277,7 @@ def _read_file(
     # per-file cap), however much of the analysis budget large packages have used up.
     is_root_manifest = name.count("/") == 1 and name.endswith("/package.json")
     if is_root_manifest and member.size <= max_file:
-        raw = stream.read(member.size)
+        raw = entries.read(member, member.size)
         return ArchiveFile(
             name,
             member.size,
@@ -295,7 +293,7 @@ def _read_file(
         ):
             budget.exhausted = True
         else:
-            raw = stream.read(member.size)
+            raw = entries.read(member, member.size)
             budget.js_files = js_count
             budget.text_bytes += len(raw)
             # Oversized JS keeps its text: the analysers fall back to a regex pass for it. A file
@@ -312,7 +310,7 @@ def _read_file(
                 text=raw.decode("utf-8", "replace") if keep_text else None,
             )
 
-    head = stream.read(4)
+    head = entries.read(member, 4)
     return ArchiveFile(name, member.size, "file", is_binary=_looks_binary(head, suffix))
 
 
