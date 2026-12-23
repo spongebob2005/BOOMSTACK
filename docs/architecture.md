@@ -20,6 +20,16 @@ another ecosystem can be added without rewriting them.
 `scan.py` runs the first step and hands over to `evaluate.py`, which runs extraction to policy. Package
 code is never executed, and archives are read in memory.
 
+The first two steps share one `Deadline` (`deadline.py`, `limits.scan_timeout_s`). Their loops check it and
+keep what they have found when it passes. Work that has no loop to check it in, such as a request to a
+server that does not answer, runs in a thread that is no longer waited for. The steps after them always
+run, on whatever was found, and the scan is then incomplete.
+
+An archive is only trusted to hold what was read from it if every header has the plain form that all tools
+read alike (`acquisition/tar_entries.py`). Python and npm disagree on damaged or unusual ones, so that a
+file could be installed that the scan never saw. Such an archive is still read as far as possible, and the
+scan is incomplete.
+
 ## Package managers and ecosystems
 
 An ecosystem is where a name is registered; a package manager is the program that installs it.
@@ -65,6 +75,8 @@ Rules every adapter follows:
 
 - Registry data and package contents are untrusted. A malformed answer is a failed stage or an unknown
   value, never an exception and never a sign of safety.
+- Everything that takes time grows with the size of the input, not faster, and checks the deadline. Code
+  that runs at install time is analysed first, and what was not finished is listed in `unfinished`.
 - Anything that could not be checked leaves the scan incomplete. An incomplete scan is never reported as
   low risk.
 - A mandatory plugin that does not run leaves the scan incomplete, so a half-added ecosystem cannot
