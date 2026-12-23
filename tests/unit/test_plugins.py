@@ -1,3 +1,4 @@
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -6,7 +7,7 @@ import pytest
 from boomstack.acquisition.unpack import read_archive
 from boomstack.ecosystems.npm.history import package_history
 from boomstack.features.npm_extract import extract
-from boomstack.features.schema import Capability, Observation
+from boomstack.features.schema import KIND_SCRIPT_NETWORK, Capability, Observation
 from boomstack.models import PackageIdentity, PluginFinding, Severity
 from boomstack.plugins.base import AnalysisContext, SkipPlugin, make_finding, run_plugins
 from boomstack.plugins.builtin.code_behaviour import CodeBehaviourPlugin
@@ -160,6 +161,19 @@ def test_install_hooks_on_the_remote_install_fixture(config):
     assert found["hooks.runs_js"].evidence[0].location == "package/install.js"
     assert found["hooks.remote_exec"].evidence[0].location == "package/package.json:6"
     assert all(f.evidence for f in found.values())
+
+
+def test_a_script_with_very_many_findings_does_not_hold_up_the_scan(config):
+    lines = tuple(
+        Observation(KIND_SCRIPT_NETWORK, "package/setup.sh", line, "curl x", True, capability=None)
+        for line in range(1, 200_001)
+    )
+    ctx = context(config)
+    ctx = replace(ctx, extraction=replace(ctx.extraction, observations=lines + lines))
+    started = time.perf_counter()
+    (finding,) = InstallHooksPlugin().analyse(ctx)
+    assert time.perf_counter() - started < 10  # a fraction of a second; an hour if quadratic
+    assert [e.location for e in finding.evidence] == [f"package/setup.sh:{n}" for n in range(1, 6)]
 
 
 def test_no_hooks_no_findings(config):
