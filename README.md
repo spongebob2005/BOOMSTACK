@@ -257,7 +257,7 @@ scan times it measured (`--offline` leaves out express and needs no network).
 │   ├── BOOM_STACK_The_Gatekeeper.mp4
 │   ├── BOOM_STACK_teaser.mp4
 │   └── boom-stack-walkthrough.gif
-├── docs/                   # Report format, fixture benchmark, demo script
+├── docs/                   # Architecture, report format, fixture benchmark, demo script
 ├── pyproject.toml
 ├── tests/                  # Unit tests and the handmade fixture builder
 ├── tools/                  # Fixture benchmark and the popular-name list builder
@@ -267,6 +267,8 @@ scan times it measured (`--offline` leaves out express and needs no network).
         ├── cli.py          # The root command
         ├── commands.py     # The scan, install and plugin commands
         ├── scan.py         # One scan, from the typed target to a decision
+        ├── evaluate.py     # From an acquired package to a decision
+        ├── models.py       # The records the stages exchange
         ├── advisories.py   # Known-malicious lookup in OSV, with an answer cache
         ├── report.py       # report/v1 JSON and the terminal view
         ├── audit.py        # Audit log events
@@ -276,8 +278,11 @@ scan times it measured (`--offline` leaves out express and needs no network).
         ├── plugins/        # Built-in detection plugins
         ├── risk/           # Rules and risk score
         ├── policy/         # Policy engine and default policy
-        └── ecosystems/     # npm spec parsing and registry, PyPI metadata
+        └── ecosystems/     # Names, versions and registry data of each ecosystem
 ```
+
+[docs/architecture.md](docs/architecture.md) follows a scan through these parts and lists what a new
+package ecosystem has to provide.
 
 ## Roadmap
 
