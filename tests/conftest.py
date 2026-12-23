@@ -10,6 +10,7 @@ from boomstack.acquisition.fetch import NotFound
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.advisories import AdvisoryResult
 from boomstack.config import load_config
+from boomstack.models import PackageIdentity
 
 REGISTRY = "https://registry.npmjs.org"
 
@@ -36,10 +37,10 @@ class StaticAdvisories:
 
     def __init__(self, result: AdvisoryResult | None = None) -> None:
         self.result = result or AdvisoryResult("ok")
-        self.lookups: list[tuple[str, str]] = []
+        self.lookups: list[PackageIdentity] = []
 
-    def lookup(self, name: str, version: str) -> AdvisoryResult:
-        self.lookups.append((name, version))
+    def lookup(self, identity: PackageIdentity) -> AdvisoryResult:
+        self.lookups.append(identity)
         return self.result
 
 

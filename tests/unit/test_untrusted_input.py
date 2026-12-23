@@ -294,7 +294,7 @@ class _Session:
 )
 def test_osv_lookup_always_ends_in_a_result(status, body):
     osv = OsvClient(connect_timeout_s=1, read_timeout_s=1, session=_Session(status, body))
-    result = osv.lookup("express", "5.2.1")
+    result = osv.lookup(PackageIdentity("npm", "express", "5.2.1", REGISTRY))
     assert result.status in ("ok", "failed")
     if result.status == "failed":
         assert result.failure_signal in ("advisory.unreachable", "advisory.invalid_answer")
@@ -305,7 +305,7 @@ def test_osv_lookup_always_ends_in_a_result(status, body):
 def test_advisory_cache_reader_never_raises(content, tmp_path_factory):
     path = tmp_path_factory.mktemp("cache") / "osv-cache.json"
     path.write_bytes(content)
-    cached = AdvisoryCache(path).load("express", "5.2.1")
+    cached = AdvisoryCache(path).load(PackageIdentity("npm", "express", "5.2.1", REGISTRY))
     assert cached is None or isinstance(cached, tuple)
 
 

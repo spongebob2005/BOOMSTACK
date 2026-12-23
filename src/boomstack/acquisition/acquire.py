@@ -158,7 +158,7 @@ def acquire_registry(
     advisory: AdvisoryResult | None = None
     findings: list[PluginFinding] = []
     if advisories is not None:
-        advisory = advisories.lookup(resolution.name, resolution.version)
+        advisory = advisories.lookup(identity)
         findings.extend(advisory_findings(advisory, identity.spec))
         if advisory.status == "failed":
             status: StageStatus = "failed"
