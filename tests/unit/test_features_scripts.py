@@ -1,6 +1,11 @@
 import json
+import re
+import shlex
+import time
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from boomstack.features.schema import (
     KIND_HOOK,
@@ -18,7 +23,7 @@ from boomstack.features.schema import (
     KIND_SCRIPT_SENSITIVE_PATH,
     KIND_SCRIPT_URL,
 )
-from boomstack.features.scripts import analyse_scripts, hook_line, resolve_script_file
+from boomstack.features.scripts import _lex, analyse_scripts, hook_line, resolve_script_file
 
 # Archive path -> text, as extraction passes it; None means the file was not read.
 JS = {
@@ -215,3 +220,27 @@ def test_npm_scripts_that_call_each_other_terminate():
 def test_deeply_nested_shell_commands_do_not_recurse_without_bound():
     command = "sh -c " * 5000 + "node install.js"
     observe({"postinstall": command}, JS)  # must return, not raise RecursionError
+
+
+@given(st.text(alphabet="ab=\\/$-\"' \t\r\n\x0b\xa0;&|<>()", max_size=40))
+def test_commands_are_split_as_shlex_splits_them(command):
+    lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&")
+    lexer.whitespace_split = True
+    lexer.commenters = lexer.escape = ""
+    try:
+        expected = list(lexer)
+    except ValueError:  # a quote that is never closed
+        assert _lex(command) == re.findall(r"[;&|()<>]+|[^\s;&|()<>]+", command)
+    else:
+        assert _lex(command) == expected
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["a " * 500_000, "'" + "a" * 1_000_000 + "'", "''" * 500_000 + "'"],
+    ids=["many words", "one quoted word", "a quote never closed"],
+)
+def test_splitting_a_very_long_line_takes_no_time(line):
+    started = time.perf_counter()
+    _lex(line)
+    assert time.perf_counter() - started < 5

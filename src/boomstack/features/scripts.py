@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -93,6 +92,10 @@ _MAX_DEPTH = 12  # nesting of scripts, files and "sh -c" strings; deeper is repo
 _MAX_SEGMENTS = 200  # commands looked at in one logical line
 
 _OPERATOR_CHARS = frozenset("();<>|&")
+# A run of operators, or a word, in which quoted parts can stand anywhere. What is left is a quote
+# that is never closed.
+_PIECE_RE = re.compile(r"""[();<>|&]++|(?:[^ \t\r\n"'();<>|&]++|"[^"]*"|'[^']*')++|["']""")
+_QUOTED_PART_RE = re.compile(r""""([^"]*)"|'([^']*)'""")
 _WRAPPERS = frozenset(
     {"cross-env", "env", "sudo", "exec", "nohup", "time", "command", "nice", "call"}
 )
@@ -246,16 +249,21 @@ class _Segment:
 
 
 def _lex(command: str) -> list[str]:
-    lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&")
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    # Backslashes stay literal: Windows paths use them, and continuation lines are joined before
-    # lexing.
-    lexer.escape = ""
-    try:
-        return list(lexer)
-    except ValueError:  # unbalanced quotes: split on whitespace and operators instead
-        return re.findall(r"[;&|()<>]+|[^\s;&|()<>]+", command)
+    """Split a command as a shell does: into words, without their quotes, and operators.
+
+    Backslashes stay literal: Windows paths use them, and continuation lines are joined before
+    this. ``shlex`` can be set up to give the same pieces, but it reads one character at a time
+    and needs half a minute for a script line of 1 MB.
+    """
+    pieces: list[str] = []
+    for match in _PIECE_RE.finditer(command):
+        piece = match.group()
+        if '"' in piece or "'" in piece:
+            if len(piece) == 1:  # unbalanced quotes: split on whitespace and operators instead
+                return re.findall(r"[;&|()<>]+|[^\s;&|()<>]+", command)
+            piece = _QUOTED_PART_RE.sub(lambda part: part.group(1) or part.group(2) or "", piece)
+        pieces.append(piece)
+    return pieces
 
 
 def _segments(command: str) -> list[_Segment]:
