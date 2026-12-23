@@ -514,6 +514,8 @@ def _incomplete_reasons(run: ScanRun) -> list[str]:
         reasons.append("the tarball's package.json names a different package or version")
     if _analysis_ran_out_of_time(run):
         reasons.append("the time limit was reached before all code was analysed")
+    elif not reasons and evaluation.extraction and evaluation.extraction.files_without_text:
+        reasons.append("a file that the package runs as code was too large to read")
     if evaluation.plugin_run is not None:
         reasons.extend(
             f"mandatory plugin {o.id} {'failed' if o.status == 'error' else 'did not run'}: "

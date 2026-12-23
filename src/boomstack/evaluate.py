@@ -73,7 +73,7 @@ def evaluate(
         except OutOfTime:
             complete = False
         else:
-            complete = complete and not extraction.unfinished
+            complete = complete and not (extraction.unfinished or extraction.files_without_text)
         durations["features"] = _elapsed_ms(started)
 
     if acquisition.contents is not None and extraction is not None:

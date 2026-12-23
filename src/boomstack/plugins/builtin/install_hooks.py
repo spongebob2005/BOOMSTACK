@@ -63,8 +63,8 @@ _SIGNALS: dict[str, tuple[str, Severity, float, str]] = {
         "hooks.runs_unreadable",
         Severity.HIGH,
         _STRUCTURAL,
-        "An install script runs a file from the package that was not read as text, so its code "
-        "was not analysed.",
+        "An install script runs a file from the package that could not be read or does not look "
+        "like a script, so its code may not have been analysed.",
     ),
     KIND_SCRIPT_RUNS_EXTERNAL: (
         "hooks.runs_external",

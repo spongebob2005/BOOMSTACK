@@ -5,6 +5,9 @@ installs bundled dependencies too, and runs their install scripts. When a path a
 once in the archive, every copy is analysed: which copy an installer keeps is not something a
 scanner should bet on.
 
+Files that package.json names as entry points or commands, and files that analysed code loads, are
+analysed under any name, because Node runs them under any name.
+
 A file counts as install-time code ("in script") when an install hook runs it with ``node``
 (directly, through ``npm run`` or from a shell script the hook runs), or when such a file reaches
 it through relative ``require``/``import`` calls. This follows the paper's InScript features,
@@ -26,8 +29,10 @@ from typing import Any
 
 from ..config import Limits
 from ..deadline import NO_DEADLINE, Deadline, OutOfTime
+from ..ecosystems.npm.spec import is_valid_name
 from ..models import ArchiveContents, Evidence, FeatureSet, FeatureValue
 from ..untrusted import parse_json
+from .entry_points import entry_points
 from .extraction import Extraction
 from .js_ast import FileAnalysis, analyse_js
 from .package_files import PackageFiles, installed_path
@@ -91,8 +96,6 @@ def extract(
     contents: ArchiveContents, limits: Limits, deadline: Deadline = NO_DEADLINE
 ) -> Extraction:
     root = contents.root
-    files = PackageFiles.from_entries(root, contents.files)
-
     manifests: list[_Manifest] = []
     for entry in contents.files:
         if entry.kind != "file" or entry.text is None or "/" not in entry.path:
@@ -108,6 +111,13 @@ def extract(
             continue
         manifests.append(_Manifest(parsed, entry.text, entry.path, package_root))
 
+    # The last readable copy, as an installer would keep it.
+    own = [item.content for item in manifests if item.package_root == root]
+    name = own[-1].get("name") if own else None
+    files = PackageFiles.from_entries(
+        root, contents.files, name if isinstance(name, str) and is_valid_name(name) else None
+    )
+
     unfinished: set[str] = set()
     for item in sorted(manifests, key=lambda m: m.package_root != root):
         has_gyp = files.lookup(f"{item.package_root}/binding.gyp") is not None
@@ -122,7 +132,7 @@ def extract(
     # Every JavaScript file is analysed, and so is any other file a hook runs with node: node runs
     # it as JavaScript whatever its extension. A .js file with executable magic bytes is still
     # analysed as text; the archive reader reports the disguise separately.
-    entry_points = {
+    hooked = {
         files.spelled(installed_path(root, o.path))
         for o in script_observations
         if o.kind == KIND_SCRIPT_RUNS_JS
@@ -132,9 +142,14 @@ def extract(
         for entry in contents.files
         if entry.kind == "file" and "/" in entry.path and entry.path.lower().endswith(JS_SUFFIXES)
     )
-    graph.follow(sorted(entry_points))
+    graph.follow(sorted(hooked))
+    for item in manifests:
+        try:
+            graph.follow(sorted(entry_points(item.content, item.package_root, files, deadline)))
+        except OutOfTime:
+            unfinished.add(item.path)
     graph.follow(javascript)
-    reached, unscanned = graph.reachable(entry_points)
+    reached, unscanned = graph.reachable(hooked)
     analyses = graph.analyses(javascript)
 
     script_files = {copy.path for path in reached for copy in files.copies(path)}
@@ -145,15 +160,18 @@ def extract(
         observations.extend(replace(o, in_script=in_script) for o in analysis.observations)
 
     unfinished |= graph.unfinished
-    # The last readable copy, as an installer would keep it.
-    own = [item.content for item in manifests if item.package_root == root]
     return Extraction(
         language="JavaScript",
         features=_feature_set(observations),
         observations=tuple(observations),
         script_files=frozenset(script_files),
         manifest=own[-1] if own else None,
-        parse_errors=tuple(a.path for a in analyses if a.had_errors),
+        # A stylesheet that a bundler loads is not JavaScript, and that is nothing to report.
+        parse_errors=tuple(
+            a.path
+            for a in analyses
+            if a.had_errors and (a.path in script_files or a.path.lower().endswith(JS_SUFFIXES))
+        ),
         regex_only=tuple(a.path for a in analyses if a.method == "regex"),
         files_analysed=sum(a.path not in unfinished for a in analyses),
         files_without_text=tuple(graph.unread),
@@ -179,8 +197,7 @@ class _CodeGraph:
     """JavaScript files, analysed once per installed path, and what each one loads.
 
     A file loaded by analysed code is analysed too, whatever its name: require('./payload') runs
-    an extensionless file, and require('helper') runs a bundled dependency. JSON files are data
-    to Node and are not followed.
+    an extensionless file, and require('helper') runs a bundled dependency.
     """
 
     def __init__(self, files: PackageFiles, max_tree_bytes: int, deadline: Deadline) -> None:
@@ -201,7 +218,7 @@ class _CodeGraph:
                 continue
             self._analyse(path)
             targets = self._edges[path] = self._loaded_by(path)
-            pending.extend(t for t in targets if t not in self._edges and not t.endswith(".json"))
+            pending.extend(t for t in targets if t not in self._edges)
 
     def analyses(self, first: Iterable[str]) -> list[FileAnalysis]:
         """The results for the paths in ``first``, then the others by name."""
@@ -211,16 +228,18 @@ class _CodeGraph:
     def _analyse(self, path: str) -> None:
         found = self._by_path[path] = []
         for copy in self.files.copies(path):
-            if copy.text is None:
-                self.unread.append(copy.path)
+            if not copy.runnable:
+                if copy.may_be_code and not _is_json_name(copy.path):
+                    self.unread.append(copy.path)
+                continue
+            source = copy.source()
+            if _is_data(copy.path, source):
                 continue
             if self.deadline.expired:
                 self.unfinished.add(copy.path)
                 continue
-            use_tree = len(copy.text.encode("utf-8", "replace")) <= self.max_tree_bytes
-            found.append(
-                analyse_js(copy.path, copy.text, use_tree=use_tree, deadline=self.deadline)
-            )
+            use_tree = len(source.encode("utf-8", "replace")) <= self.max_tree_bytes
+            found.append(analyse_js(copy.path, source, use_tree=use_tree, deadline=self.deadline))
             if self.deadline.expired:
                 self.unfinished.add(copy.path)
 
@@ -261,7 +280,7 @@ class _CodeGraph:
                 continue
             reached.add(path)
             for target in sorted(self._edges.get(path, ())):
-                if target.endswith(".json"):
+                if _is_json_name(target) and not self._by_path.get(target):
                     continue
                 if not self.files.readable(target):
                     source = self.files.copies(path)[0].path if self.files.copies(path) else path
@@ -276,9 +295,28 @@ class _CodeGraph:
                             capability=None,
                         )
                     )
-                elif target not in reached:
+                if target not in reached and self.files.runnable(target):
                     pending.append(target)
         return reached, unscanned
+
+
+def _is_json_name(path: str) -> bool:
+    # Node reads JSON only from a name in this spelling: it runs "x.JSON" and ".json" as code.
+    return path.endswith(".json") and not path.endswith("/.json")
+
+
+def _is_data(path: str, source: str) -> bool:
+    """Whether a file is JSON, which does nothing even if Node takes it for code."""
+    if path.lower().endswith(JS_SUFFIXES):
+        return False
+    source = source.removeprefix("\ufeff")
+    if source.lstrip()[:1] not in ("{", "["):
+        return False
+    try:
+        parse_json(source)
+    except ValueError:
+        return False
+    return True
 
 
 Predicate = Callable[[Observation], bool]

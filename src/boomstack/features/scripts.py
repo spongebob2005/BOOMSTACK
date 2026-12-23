@@ -725,8 +725,10 @@ class _Follower:
         if not self.claim(f"js:{target}", where):
             return
         if not self.files.readable(target):
+            # Worth a warning even if it can be analysed: hooks have no reason to run such files.
             self.report(KIND_SCRIPT_RUNS_UNREADABLE, target, where)
-            return
+            if not self.files.runnable(target):
+                return
         for copy in self.files.copies(target):
             self.add(KIND_SCRIPT_RUNS_JS, copy.path, 0, where.excerpt, where.hook)
 

@@ -78,13 +78,27 @@ NODE_BUILTINS = frozenset(
 class Copy:
     path: str  # archive path, used for evidence
     text: str | None  # None when the archive reader did not read the file as text
+    data: bytes | None = None  # what it kept instead
+    may_be_code: bool = True
+
+    @property
+    def runnable(self) -> bool:
+        """Whether ``source`` has what Node would run."""
+        return self.text is not None or self.data is not None
+
+    def source(self) -> str:
+        """The file as Node reads it when it runs the file."""
+        return self.text if self.text is not None else (self.data or b"").decode("utf-8", "replace")
 
 
 class PackageFiles:
     """Regular files of one package, keyed by installed path."""
 
-    def __init__(self, root: str, copies: Mapping[str, Sequence[Copy]]) -> None:
+    def __init__(
+        self, root: str, copies: Mapping[str, Sequence[Copy]], name: str | None = None
+    ) -> None:
         self.root = root
+        self.name = name  # the package's own, which is also the name of its folder
         self._spelling: dict[str, str] = {}
         merged: dict[str, list[Copy]] = {}
         for path, found in copies.items():
@@ -98,14 +112,17 @@ class PackageFiles:
         return cls(root, {path: (Copy(path, text),) for path, text in texts.items()})
 
     @classmethod
-    def from_entries(cls, root: str, entries: Iterable[ArchiveFile]) -> PackageFiles:
+    def from_entries(
+        cls, root: str, entries: Iterable[ArchiveFile], name: str | None = None
+    ) -> PackageFiles:
         copies: dict[str, list[Copy]] = {}
         for entry in entries:
             if entry.kind != "file" or "/" not in entry.path:
                 continue  # a top-level file has nothing left once the first component is dropped
             installed = installed_path(root, entry.path)
-            copies.setdefault(installed, []).append(Copy(entry.path, entry.text))
-        return cls(root, copies)
+            copy = Copy(entry.path, entry.text, entry.data, entry.may_be_code)
+            copies.setdefault(installed, []).append(copy)
+        return cls(root, copies, name)
 
     def __contains__(self, path: object) -> bool:
         return isinstance(path, str) and self.lookup(path) is not None
@@ -126,13 +143,36 @@ class PackageFiles:
         found = self.copies(path)
         return bool(found) and all(c.text is not None for c in found)
 
+    def runnable(self, path: str) -> bool:
+        """True if every copy at ``path`` can be analysed as the code Node would run."""
+        found = self.copies(path)
+        return bool(found) and all(c.runnable for c in found)
+
+    def matching(self, prefix: str, suffix: str) -> list[str]:
+        """Installed paths that start and end like this, ignoring case."""
+        prefix, suffix = prefix.casefold(), suffix.casefold()
+        return [
+            path
+            for folded, path in self._spelling.items()
+            if folded.startswith(prefix) and folded.endswith(suffix)
+        ]
+
     def inside(self, base: str, argument: str) -> str | None:
         """``argument`` joined to the folder ``base``, or None if it leaves the package."""
         argument = argument.replace("\\", "/")
         if not argument or argument.startswith("/") or _DRIVE_RE.match(argument):
             return None
         path = posixpath.normpath(posixpath.join(base, argument))
-        return path if path.startswith(f"{self.root}/") else None
+        if path.startswith(f"{self.root}/"):
+            return path
+        if not self.name:
+            return None
+        # "../name/a.js" leaves the package folder and comes back.
+        home = f"/node_modules/{self.name}"
+        path = posixpath.normpath(f"{home}{base.removeprefix(self.root)}/{argument}")
+        if not path.casefold().startswith(f"{home}/".casefold()):
+            return None
+        return self.root + path[len(home) :]
 
     def resolve(self, path: str | None, *, folder_only: bool = False) -> str | None:
         """The installed file Node loads for ``path``, as ``require`` or ``node <path>`` would."""
@@ -161,6 +201,9 @@ class PackageFiles:
             return None
         if specifier.startswith("@") and len(parts) < 2:
             return None
+        own = f"{specifier}/".partition(f"{self.name}/") if self.name else ("", "", "")
+        if own[1] and not own[0]:  # a package can load itself by its name
+            return self.resolve(f"{self.root}/{own[2]}".rstrip("/"))
         directory = folder
         while directory.startswith(self.root):
             if not directory.endswith("/node_modules"):

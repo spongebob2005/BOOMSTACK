@@ -192,6 +192,10 @@ text above leaves a choice:
   after an empty or damaged block, or a path such as `package//package.json`. Its excerpt says what was
   found, and the scan is incomplete. Paths that differ only in upper and lower case are an
   `archive.duplicate_entry` finding (medium), and every copy is analysed.
+- **Which files are analysed.** Every `.js`, `.cjs` and `.mjs` file, and under any name the files that
+  `main`, `bin`, `exports` and `imports` point to and those that analysed code loads by a constant name.
+  If such a file is too large to read, the scan is incomplete. A name that code puts together while it
+  runs is not followed, and commands written in another language are read as JavaScript only.
 - **Stages.** Reading the archive is part of `acquisition`. `rules` is timed together with `risk`, so
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
   `audit` is `ok` when the CLI wrote the audit event (its `detail` names the event id) and `failed`
