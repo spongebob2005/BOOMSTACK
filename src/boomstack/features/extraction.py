@@ -19,6 +19,8 @@ _MAX_STACK_MB = 255  # Python accepts less than 256 MB on Windows; enough for a 
 _MB = 1024 * 1024
 # How often the wait for the analysis looks for Ctrl+C, which a plain join would hold back.
 _WAKE_S = 0.1
+# The stack size for new threads is one setting for the whole process.
+_STACK_SIZE_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,13 +55,16 @@ def run_extractor(
             errors.append(exc)
 
     stack_mb = min(limits.max_file_mb * _STACK_MB_PER_FILE_MB, _MAX_STACK_MB)
-    default = threading.stack_size(stack_mb * _MB)
-    try:
-        # A daemon, so that an interrupted scan does not wait for the analysis to finish.
-        worker = threading.Thread(target=work, name="extractor", daemon=True)
-        worker.start()
-    finally:
-        threading.stack_size(default)
+    # A daemon, so that an interrupted scan does not wait for the analysis to finish.
+    worker = threading.Thread(target=work, name="extractor", daemon=True)
+    # Without the lock, two scans starting together could each restore the other's size: one
+    # would run with the small default stack, or every later thread would get the large one.
+    with _STACK_SIZE_LOCK:
+        default = threading.stack_size(stack_mb * _MB)
+        try:
+            worker.start()
+        finally:
+            threading.stack_size(default)
     while worker.is_alive():
         worker.join(_WAKE_S)
     if errors:
