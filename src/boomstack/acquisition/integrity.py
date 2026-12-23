@@ -6,7 +6,9 @@ a weaker hash that happens to match cannot rescue a mismatch on a stronger one. 
 is accepted but reported, because sha1 collisions are practical. The legacy ``shasum`` field is
 used only when there is no ``integrity`` string at all: an ``integrity`` value that cannot be
 checked, in whole or in part, is reported as unverifiable, never rescued by a sha1 match.
-Comparison is constant-time.
+
+PyPI gives one sha256 digest per file. pip installs a file without one unchecked; here a digest that
+is absent or malformed is reported, as it is for npm. Comparison is constant-time.
 
 Verification happens before the archive is parsed, so bytes that differ from the registry's own
 record are never analysed or installed.
@@ -30,6 +32,7 @@ ACQUISITION_VERSION = "0.1.0"
 # Strongest first.
 _ALGORITHMS = ("sha512", "sha384", "sha256", "sha1")
 _SHA1_HEX_RE = re.compile(r"[0-9a-f]{40}")
+_SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 
 IntegrityStatus = Literal["verified", "weak_sha1", "missing", "unverifiable", "mismatch"]
 
@@ -38,9 +41,10 @@ IntegrityStatus = Literal["verified", "weak_sha1", "missing", "unverifiable", "m
 class IntegrityResult:
     status: IntegrityStatus
     algorithm: str | None  # algorithm the decision was based on
-    expected: str  # the registry's value, as given (SRI string or sha1 hex)
-    computed_sri: str  # sha512 SRI of the bytes, always computed
+    expected: str  # the registry's value, as given (SRI string or hex digest)
+    computed: str  # what the bytes have instead, for a report of a mismatch
     sha256: str  # hex, for audit keys
+    record: str = "dist.integrity"  # where the registry's answer has the value
 
     @property
     def ok(self) -> bool:
@@ -112,6 +116,22 @@ def verify(data: bytes, integrity: str | None, shasum: str | None) -> IntegrityR
     return result("missing", None, "")
 
 
+def verify_sha256(data: bytes, digest: str | None) -> IntegrityResult:
+    """Check a file against the sha256 digest that PyPI's index lists for it."""
+    actual = hashlib.sha256(data).hexdigest()
+    expected = digest or ""
+    status: IntegrityStatus
+    if not expected:
+        status = "missing"
+    elif not _SHA256_HEX_RE.fullmatch(expected.lower()):
+        status = "unverifiable"
+    else:
+        matched = hmac.compare_digest(actual, expected.lower())
+        status = "verified" if matched else "mismatch"
+    algorithm = "sha256" if status in ("verified", "mismatch") else None
+    return IntegrityResult(status, algorithm, expected, actual, actual, "hashes.sha256")
+
+
 def integrity_finding(result: IntegrityResult) -> PluginFinding | None:
     """The finding to report for a registry download, or None when the bytes verified cleanly."""
     if result.status == "verified":
@@ -119,7 +139,7 @@ def integrity_finding(result: IntegrityResult) -> PluginFinding | None:
     if result.status == "mismatch":
         signal, severity = "integrity.mismatch", Severity.CRITICAL
         text = "The downloaded bytes do not match the registry's integrity record."
-        excerpt = f"expected {result.expected}; got {result.computed_sri}"
+        excerpt = f"expected {result.expected}; got {result.computed}"
     elif result.status == "weak_sha1":
         signal, severity = "integrity.weak_sha1", Severity.MEDIUM
         text = "Only a sha1 checksum was available; it matched, but sha1 is a weak hash."
@@ -135,6 +155,6 @@ def integrity_finding(result: IntegrityResult) -> PluginFinding | None:
         signal_id=signal,
         severity=severity,
         confidence=1.0,
-        evidence=(Evidence("metadata", "dist.integrity", excerpt),),
+        evidence=(Evidence("metadata", result.record, excerpt),),
         explanation=text,
     )

@@ -3,7 +3,13 @@ import hashlib
 
 import pytest
 
-from boomstack.acquisition.integrity import compute_sri, integrity_finding, parse_sri, verify
+from boomstack.acquisition.integrity import (
+    compute_sri,
+    integrity_finding,
+    parse_sri,
+    verify,
+    verify_sha256,
+)
 from boomstack.models import Severity
 
 DATA = b"package bytes"
@@ -112,3 +118,44 @@ def test_a_broken_token_spoils_the_whole_value_even_next_to_a_good_sha512():
 def test_an_algorithm_npm_does_not_use_is_skipped_as_sri_requires():
     assert verify(DATA, f"md5-abc {sri('sha1')}", None).status == "weak_sha1"
     assert verify(DATA, f"md5-abc {sri('sha512')}", None).status == "verified"
+
+
+HEX = hashlib.sha256(DATA).hexdigest()
+
+
+@pytest.mark.parametrize("digest", [HEX, HEX.upper()])
+def test_the_digest_of_a_pypi_file_verifies(digest):
+    result = verify_sha256(DATA, digest)
+    assert (result.status, result.algorithm, result.ok) == ("verified", "sha256", True)
+    assert result.sha256 == HEX
+    assert integrity_finding(result) is None
+
+
+def test_another_pypi_file_is_a_mismatch_that_shows_both_digests():
+    result = verify_sha256(OTHER, HEX)
+    assert (result.status, result.ok) == ("mismatch", False)
+    finding = integrity_finding(result)
+    assert (finding.signal_id, finding.severity) == ("integrity.mismatch", Severity.CRITICAL)
+    (evidence,) = finding.evidence
+    assert evidence.location == "hashes.sha256"
+    assert evidence.excerpt == f"expected {HEX}; got {hashlib.sha256(OTHER).hexdigest()}"
+
+
+@pytest.mark.parametrize(
+    ("digest", "status"),
+    [
+        (None, "missing"),
+        ("", "missing"),
+        (HEX[:-1], "unverifiable"),
+        (HEX + "0", "unverifiable"),
+        ("g" * 64, "unverifiable"),
+        ("\u0661" * 64, "unverifiable"),
+        (hashlib.sha1(DATA).hexdigest(), "unverifiable"),
+        (sri("sha256"), "unverifiable"),
+        (f"{HEX} {HEX}", "unverifiable"),
+    ],
+)
+def test_a_pypi_file_without_a_usable_digest_is_never_verified(digest, status):
+    result = verify_sha256(DATA, digest)
+    assert (result.status, result.algorithm, result.ok) == (status, None, False)
+    assert integrity_finding(result).signal_id == "integrity.missing"
