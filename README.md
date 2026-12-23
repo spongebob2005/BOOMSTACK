@@ -200,6 +200,27 @@ report counts them.
 | `boomstack plugin add <name>` | Not supported yet (third-party plugins) |
 | `boomstack ai audit <logfile>` | Placeholder for future Shadow AI log analysis |
 
+### Packages in a policy file
+
+Rules and exceptions name a package as `[ecosystem:]name[@version]`. A name without a prefix is an
+npm package; `pypi:` names a PyPI project. The same name can belong
+to unrelated packages in the two, so an entry for one never applies to the other.
+
+```toml
+[[exception]]
+package = "sharp@0.33.5"        # npm; an exception always names one exact version
+allow_signals = ["hooks.present"]
+reason = "native build reviewed by the team"
+expires = 2027-03-01
+
+[[rule]]
+id = "no-left-pad"
+when = { package = "left-pad" } # every version
+action = "block"
+```
+
+PyPI packages are not scanned yet, so `pypi:` entries are checked for mistakes but match nothing.
+
 ### Exit codes
 
 | Code | Meaning |

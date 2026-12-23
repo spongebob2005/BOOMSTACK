@@ -2,7 +2,7 @@
 
 Order of evaluation:
 
-1. Exceptions run first. An exception names an exact ``name@version``, the signals it waives, a
+1. Exceptions run first. An exception names one exact package version, the signals it waives, a
    reason and an expiry date. It removes those findings before risk is scored, so a reviewed
    behaviour stops counting for that one version only. An expired exception is ignored and
    reported, never silently applied.
@@ -19,6 +19,10 @@ signals and an identity mismatch mean the bytes are not what the registry publis
 is hostile, or the scan did not finish, and no review of a package's behaviour changes that.
 Advisory signals cannot be waived either: a reviewer's reading of the code does not outweigh a
 published malicious-package advisory, and a lookup that failed is a scan that did not finish.
+
+A package is named as ``[ecosystem:]name[@version]``. Without a prefix it is an npm package, and
+``pypi:requests@2.34.2`` is a PyPI one, so nothing said about a package applies to an unrelated
+one that has the same name in another ecosystem.
 
 A local tarball names itself: its package.json says what it is, and nothing checks that claim. An
 unverified identity therefore never matches an exception, and matches a ``package`` condition only
@@ -37,7 +41,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from ..ecosystems.npm.spec import is_exact_version, is_valid_name
+from ..ecosystems.reference import PackageReference, parse_reference
 from ..models import (
     Action,
     Evidence,
@@ -60,8 +64,8 @@ BANDS: tuple[str, ...] = ("low", "medium", "high", "critical", "unknown")
 NON_WAIVABLE_SIGNALS = frozenset({"manifest.identity_mismatch"})
 NON_WAIVABLE_FAMILIES = frozenset({"acquisition", "integrity", "archive", "analysis", "advisory"})
 
-_RULE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
-_SIGNAL_RE = re.compile(r"^[a-z][a-z0-9_]*\.(?:[a-z][a-z0-9_]*|\*)$")
+_RULE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
+_SIGNAL_RE = re.compile(r"^[a-z][a-z0-9_]*\.(?:[a-z][a-z0-9_]*|\*)\Z")
 _WHEN_KEYS = frozenset({"band", "signal", "complete", "package"})
 
 
@@ -72,8 +76,7 @@ class PolicyError(ValueError):
 @dataclass(frozen=True, slots=True)
 class PolicyException:
     id: str
-    name: str
-    version: str
+    package: PackageReference  # always one exact version
     allow_signals: tuple[str, ...]
     reason: str
     expires: date
@@ -87,7 +90,7 @@ class PolicyException:
 @dataclass(frozen=True, slots=True)
 class PolicyRule:
     id: str
-    when: Mapping[str, Any]
+    when: Mapping[str, Any]  # "package" holds a PackageReference
     action: Action | Mapping[str, Action]
 
 
@@ -158,11 +161,7 @@ def apply_exceptions(
     ``identity_verified`` is True only when the name and version come from the registry that
     served the checked bytes; a self-declared identity never earns a waiver.
     """
-    matching = [
-        e
-        for e in policy.exceptions
-        if identity_verified and e.name == identity.name and e.version == identity.version
-    ]
+    matching = [e for e in policy.exceptions if identity_verified and e.package.matches(identity)]
     active = [e for e in matching if today <= e.expires]
     notes = tuple(_expired_note(e) for e in matching if today > e.expires)
 
@@ -215,13 +214,8 @@ def _rule_matches(rule: PolicyRule, assessment: RiskAssessment, *, package_allow
         return False
     if "complete" in when and assessment.complete != when["complete"]:
         return False
-    if "package" in when:
-        if not package_allowed:
-            return False
-        identity = assessment.package
-        wanted = when["package"]
-        if wanted not in (identity.name, identity.spec):
-            return False
+    if "package" in when and not (package_allowed and when["package"].matches(assessment.package)):
+        return False
     if "signal" in when:
         signals = {f.signal_id for f in assessment.findings if f.status == "finding"}
         if not any(s and _signal_matches(when["signal"], s) for s in signals):
@@ -311,12 +305,13 @@ def _unique(ids, where: str) -> None:
         seen.add(item)
 
 
-def _split_package(value: str) -> tuple[str, str | None]:
-    """ "name@1.2.3" -> ("name", "1.2.3"); a leading "@" belongs to a scope, not a version."""
-    at = value.rfind("@")
-    if at > 0:
-        return value[:at], value[at + 1 :]
-    return value, None
+def _package(value: Any, where: str) -> PackageReference:
+    if not isinstance(value, str):
+        raise PolicyError(f"{where}, got {value!r}")
+    try:
+        return parse_reference(value)
+    except ValueError as exc:
+        raise PolicyError(f"{where}, got {value!r}: {exc}") from exc
 
 
 def _exception(item: Any, where: str, n: int) -> PolicyException:
@@ -329,10 +324,10 @@ def _exception(item: Any, where: str, n: int) -> PolicyException:
     exception_id = item.get("id", f"exception-{n}")
     if not isinstance(exception_id, str) or not _RULE_ID_RE.match(exception_id):
         raise PolicyError(f"{where}: 'id' must use lowercase letters, digits and hyphens")
-    package = item["package"]
-    name, version = _split_package(package) if isinstance(package, str) else ("", None)
-    if not (is_valid_name(name) and version and is_exact_version(version)):
-        raise PolicyError(f"{where}: 'package' must be an exact name@version, got {package!r}")
+    expected = f"{where}: 'package' must be an exact name@version"
+    package = _package(item["package"], expected)
+    if package.version is None:
+        raise PolicyError(f"{expected}, got {item['package']!r}")
 
     signals = item["allow_signals"]
     if not isinstance(signals, list) or not signals:
@@ -354,7 +349,7 @@ def _exception(item: Any, where: str, n: int) -> PolicyException:
             raise PolicyError(f"{where}: 'expires' must be a date such as 2027-03-01") from exc
     if type(expires) is not date:
         raise PolicyError(f"{where}: 'expires' must be a date such as 2027-03-01")
-    return PolicyException(exception_id, name, version, tuple(signals), reason.strip(), expires)
+    return PolicyException(exception_id, package, tuple(signals), reason.strip(), expires)
 
 
 def _rule(item: Any, where: str) -> PolicyRule:
@@ -366,6 +361,7 @@ def _rule(item: Any, where: str) -> PolicyRule:
 
     when = item.get("when", {})
     _only_keys(when, set(_WHEN_KEYS), f"{where} when")
+    when = dict(when)
     if "band" in when and when["band"] not in BANDS:
         raise PolicyError(f"{where}: band must be one of {', '.join(BANDS)}")
     if "complete" in when and not isinstance(when["complete"], bool):
@@ -375,10 +371,9 @@ def _rule(item: Any, where: str) -> PolicyRule:
     ):
         raise PolicyError(f"{where}: signal must be an id such as 'hooks.present' or 'hooks.*'")
     if "package" in when:
-        package = when["package"]
-        name, version = _split_package(package) if isinstance(package, str) else ("", None)
-        if not is_valid_name(name) or (version is not None and not is_exact_version(version)):
-            raise PolicyError(f"{where}: package must be a name or an exact name@version")
+        when["package"] = _package(
+            when["package"], f"{where}: package must be a name or an exact name@version"
+        )
 
     action = item["action"]
     if isinstance(action, dict):
@@ -387,7 +382,7 @@ def _rule(item: Any, where: str) -> PolicyRule:
             raise PolicyError(f"{where}: actions must be one of {', '.join(ACTIONS)}")
     elif action not in ACTIONS:
         raise PolicyError(f"{where}: action must be one of {', '.join(ACTIONS)}")
-    return PolicyRule(rule_id, dict(when), action if isinstance(action, str) else dict(action))
+    return PolicyRule(rule_id, when, action if isinstance(action, str) else dict(action))
 
 
 def _modes(modes: Any, source: str) -> Action:

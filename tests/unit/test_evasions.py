@@ -12,6 +12,7 @@ from datetime import date
 import pytest
 
 from boomstack.acquisition.unpack import read_archive
+from boomstack.ecosystems.reference import PackageReference
 from boomstack.features.js_ast import MAX_OBSERVATIONS_PER_FILE, analyse_js
 from boomstack.features.npm_extract import extract
 from boomstack.features.schema import (
@@ -400,7 +401,11 @@ def test_archive_and_analysis_signals_cannot_be_waived(tmp_path, signal):
 def test_a_non_waivable_signal_is_kept_even_by_an_unvalidated_exception():
     policy = dataclasses.replace(
         load_policy(),
-        exceptions=(PolicyException("x", "p", "1.0.0", ("archive.*",), "r", date(2027, 1, 1)),),
+        exceptions=(
+            PolicyException(
+                "x", PackageReference("npm", "p", "1.0.0"), ("archive.*",), "r", date(2027, 1, 1)
+            ),
+        ),
     )
     finding = PluginFinding(
         "t", "1", "finding", "archive.link", Severity.MEDIUM, 1.0, (Evidence("file", "a"),)
