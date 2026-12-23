@@ -215,6 +215,18 @@ def read_archive(data: bytes, limits: Limits) -> ArchiveContents:
             )
         )
         complete = False
+    if entries.doubts:
+        findings.append(
+            _finding(
+                "archive.invalid",
+                Severity.HIGH,
+                "archive",
+                "The archive is not well formed, so what npm would install may differ from what "
+                "was read.",
+                "; ".join(entries.doubts),
+            )
+        )
+        complete = False
 
     if budget.exhausted:
         findings.append(
