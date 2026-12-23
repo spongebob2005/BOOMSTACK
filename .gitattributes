@@ -1,3 +1,6 @@
 # The sample report records the sample policy's sha256, so these files must have the same bytes
 # on every OS.
 samples/** text eol=lf
+
+# Written by tests/fixtures/pinned_reports.py; collapsed in pull request diffs.
+tests/fixtures/pinned/** text eol=lf linguist-generated
