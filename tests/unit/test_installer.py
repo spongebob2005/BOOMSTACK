@@ -130,6 +130,7 @@ def test_a_scoped_package_is_pinned_to_the_scanned_registry():
         "a!b!",
         "a b",
         "a\nb",
+        "a\n",
         "a(b)",
         "-g",
         "--registry=https://evil.example",
@@ -142,7 +143,7 @@ def test_a_name_cmd_exe_or_npm_could_misread_is_refused(name):
 
 
 @pytest.mark.parametrize(
-    "version", ["1.0.0&calc", "1.0.0 ", "^1.0.0", "1.0", "latest", "1.0.0|x", "1.0.0%x%"]
+    "version", ["1.0.0&calc", "1.0.0 ", "^1.0.0", "1.0", "latest", "1.0.0|x", "1.0.0%x%", "1.0.0\n"]
 )
 def test_a_version_that_is_not_exact_and_plain_is_refused(version):
     with pytest.raises(InstallError):
@@ -158,6 +159,7 @@ def test_a_version_that_is_not_exact_and_plain_is_refused(version):
         "http://registry.npmjs.org",
         "https://user:pass@r.example",
         "https://r.example/?q=1",
+        "https://r.example\n",
     ],
 )
 def test_an_unsafe_registry_is_refused(registry):
@@ -880,9 +882,13 @@ def test_the_final_character_check_stands_on_its_own(monkeypatch):
     # Even if the name validator let something through, no argument reaches npm unless every
     # character is one cmd.exe treats literally.
     monkeypatch.setattr(installer, "is_valid_name", lambda name: True)
+    monkeypatch.setattr(installer, "is_exact_version", lambda version: True)
     for name in ("a&calc", "a%PATH%", "a b", 'a"b', "a^b", "a|b", "a!b"):
         with pytest.raises(InstallError):
             installer.install_argv("npm", name, "1.0.0", REGISTRY)
+    # cmd.exe ends the command at a newline, which would drop --ignore-scripts.
+    with pytest.raises(InstallError, match="unsafe npm argument"):
+        installer.install_argv("npm", "a", "1.0.0\n", REGISTRY)
 
 
 def test_a_warn_left_by_a_ci_policy_is_never_confirmed():

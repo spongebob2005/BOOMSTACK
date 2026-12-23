@@ -35,7 +35,7 @@ _ECOSYSTEMS: Mapping[PackageManager, Ecosystem] = MappingProxyType(
 )
 
 # Lowercase "family.name", e.g. "hooks.remote_exec"; both parts must be non-empty.
-_SIGNAL_ID_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$")
+_SIGNAL_ID_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\Z")
 
 # Long excerpts make reports unreadable and can carry whole payloads into logs and web pages.
 MAX_EXCERPT_CHARS = 200

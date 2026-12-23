@@ -4,6 +4,7 @@ from boomstack.ecosystems.npm.spec import (
     MAX_NAME_LENGTH,
     SpecError,
     encode_name,
+    is_exact_version,
     is_valid_name,
     parse_spec,
 )
@@ -99,6 +100,12 @@ def test_invalid_specs_are_refused(text):
 def test_name_length_limit_includes_scope():
     assert is_valid_name("a" * MAX_NAME_LENGTH)
     assert not is_valid_name("@s/" + "a" * (MAX_NAME_LENGTH - 2))
+
+
+def test_a_trailing_newline_is_not_part_of_a_name_or_version():
+    # A registry can send one in a dist-tag; "$" in a pattern would let it through.
+    assert not is_valid_name("express\n")
+    assert not is_exact_version("5.2.1\n")
 
 
 def test_scoped_names_are_encoded_for_urls():

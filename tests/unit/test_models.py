@@ -109,7 +109,7 @@ def test_incomplete_scan_may_be_unknown_or_critical():
 
 
 @pytest.mark.parametrize(
-    "signal_id", [".remote_exec", "hooks.", "Hooks.present", "hooks.a.b", "a b.c"]
+    "signal_id", [".remote_exec", "hooks.", "Hooks.present", "hooks.a.b", "a b.c", "a.b\n"]
 )
 def test_malformed_signal_ids_are_rejected(signal_id):
     with pytest.raises(ValueError, match="family.name"):

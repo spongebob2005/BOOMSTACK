@@ -35,11 +35,12 @@ RULE_IDS: tuple[str, ...] = (
 SUPPORTED_AGGREGATIONS = ("max",)
 
 # On Windows the registry URL reaches npm.CMD, whose arguments pass through the cmd.exe parser, so
-# only characters that parser treats literally are accepted.
+# only characters that parser treats literally are accepted. \Z rather than $, which would also
+# accept a trailing newline.
 _LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
-_HOST_RE = re.compile(rf"^{_LABEL}(?:\.{_LABEL})*$")
-_PATH_RE = re.compile(r"^[A-Za-z0-9._~/-]*$")
-_PRINTABLE_ASCII_RE = re.compile(r"^[\x21-\x7e]+$")
+_HOST_RE = re.compile(rf"^{_LABEL}(?:\.{_LABEL})*\Z")
+_PATH_RE = re.compile(r"^[A-Za-z0-9._~/-]*\Z")
+_PRINTABLE_ASCII_RE = re.compile(r"^[\x21-\x7e]+\Z")
 
 
 class ConfigError(ValueError):

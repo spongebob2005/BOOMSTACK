@@ -74,7 +74,7 @@ _NOT_RUN = "not run: an earlier stage stopped the scan"
 LOCAL_ADVISORY_NOTE = "local file: not looked up, because its name is only its own claim"
 ML_REASON = "no trained model in this build"
 _STATUS_ORDER: tuple[StageStatus, ...] = ("disabled", "skipped", "ok", "warn", "failed")
-_SHA1_HEX_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
+_SHA1_HEX_RE = re.compile(r"^[0-9a-f]{40}\Z", re.IGNORECASE)
 _HOOKS_FAMILY = "hooks"
 SCAN_ONLY_NOTE = "Nothing was installed: scan only downloads and reads the package."
 

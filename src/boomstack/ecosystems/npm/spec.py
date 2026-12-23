@@ -16,24 +16,27 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+# The patterns below end in \Z because $ also matches before a trailing newline, and cmd.exe ends
+# the command at a newline: the npm options after the package name would be dropped.
+
 # npm's limit for package names, scope included.
 MAX_NAME_LENGTH = 214
 
 # Legacy packages may contain uppercase letters, so they are accepted; npm also forbids a leading
 # dot or underscore. "~" is the only extra character npm ever allowed and is literal for cmd.exe.
 _NAME_PART = r"[A-Za-z0-9~-][A-Za-z0-9._~-]*"
-_NAME_RE = re.compile(rf"^(?:@{_NAME_PART}/)?{_NAME_PART}$")
+_NAME_RE = re.compile(rf"^(?:@{_NAME_PART}/)?{_NAME_PART}\Z")
 
 # Strict Semantic Versioning 2.0.0 (the regex published at semver.org).
 _SEMVER_RE = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
     r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
-    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$"
+    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?\Z"
 )
 
-_TAG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}$")
+_TAG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}\Z")
 # Tags that npm would read as a version range ("x", "x.1", "v1", "v1.2").
-_RANGE_LIKE_TAG_RE = re.compile(r"^(?:[xX](?:\..*)?|[vV]\d.*)$")
+_RANGE_LIKE_TAG_RE = re.compile(r"^(?:[xX](?:\..*)?|[vV]\d.*)\Z")
 _RANGE_CHARS = set("^~<>=*| ")
 
 _NON_REGISTRY_PREFIXES = ("file:", "git+", "git:", "github:", "http:", "https:", "npm:", "link:")
