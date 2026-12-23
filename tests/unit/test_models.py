@@ -37,6 +37,18 @@ def test_records_are_frozen():
         IDENTITY.version = "4.0.0"  # type: ignore[misc]
 
 
+@pytest.mark.parametrize(
+    ("package_manager", "ecosystem"), [("npm", "npm"), ("bun", "npm"), ("pip", "pypi")]
+)
+def test_the_package_manager_decides_the_ecosystem(package_manager, ecosystem):
+    assert PackageIdentity(package_manager, "p", "1.0.0", "").ecosystem == ecosystem
+
+
+def test_an_ecosystem_is_not_accepted_as_a_package_manager():
+    with pytest.raises(ValueError, match="unknown package manager: 'pypi'"):
+        PackageIdentity("pypi", "p", "1.0.0", "")  # type: ignore[arg-type]
+
+
 def test_mapping_fields_cannot_be_changed_through_the_original_dict():
     source = {"useEval": FeatureValue("useEval", True)}
     features = FeatureSet("npm-features-v1", "0.1.0", source)
