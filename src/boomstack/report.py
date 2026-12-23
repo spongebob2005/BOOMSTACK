@@ -325,7 +325,7 @@ def _stages(run: ScanRun, config: Config) -> list[dict[str, Any]]:
         status: StageStatus = "ok"
         if any(o.mandatory for o in errors):
             status = "failed"
-        elif errors:
+        elif errors or not plugin_run.complete:
             status = "warn"
         ran = sum(1 for o in outcomes if o.status == "ok")
         skipped = sum(1 for o in outcomes if o.status == "skipped")
@@ -484,9 +484,10 @@ def _incomplete_reasons(run: ScanRun) -> list[str]:
         reasons.append("the tarball's package.json names a different package or version")
     if evaluation.plugin_run is not None:
         reasons.extend(
-            f"mandatory plugin {o.id} failed: {o.detail}"
+            f"mandatory plugin {o.id} {'failed' if o.status == 'error' else 'did not run'}: "
+            f"{o.detail}"
             for o in evaluation.plugin_run.outcomes
-            if o.status == "error" and o.mandatory
+            if o.unfinished
         )
     return reasons or ["some checks did not finish"]
 

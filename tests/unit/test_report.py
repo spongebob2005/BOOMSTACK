@@ -315,6 +315,7 @@ def test_builtin_policy_is_named_builtin(config, tmp_path):
 def test_failing_mandatory_plugin_is_a_failed_stage(config, tmp_path, monkeypatch):
     class Broken:
         id, version, mandatory, summary = "broken", "0", True, "fails"
+        ecosystems = frozenset({"npm"})
 
         def analyse(self, context):
             raise RuntimeError("bug")
@@ -335,6 +336,25 @@ def test_failing_mandatory_plugin_is_a_failed_stage(config, tmp_path, monkeypatc
     ]
     assert report["risk"]["incomplete_reasons"] == [
         "mandatory plugin broken failed: RuntimeError: bug"
+    ]
+
+
+def test_a_mandatory_plugin_that_does_not_cover_the_package_is_named(config, tmp_path, monkeypatch):
+    class PypiOnly:
+        id, version, mandatory, summary = "pypi-only", "0", True, "checks PyPI packages"
+        ecosystems = frozenset({"pypi"})
+
+        def analyse(self, context):
+            return []
+
+    monkeypatch.setattr("boomstack.evaluate.builtin_plugins", lambda: [PypiOnly()])
+    report = local_report(config, tmp_path, "bs-fixture-benign")
+    assert_contract(report)
+    assert {s["id"]: s["status"] for s in report["stages"]}["plugins"] == "warn"
+    assert report["plugins"][0]["status"] == "skipped"
+    assert (report["risk"]["band"], report["decision"]["action"]) == ("unknown", "warn")
+    assert report["risk"]["incomplete_reasons"] == [
+        "mandatory plugin pypi-only did not run: it does not check npm packages"
     ]
 
 

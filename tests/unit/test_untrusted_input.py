@@ -19,6 +19,7 @@ from boomstack.acquisition.integrity import verify
 from boomstack.acquisition.unpack import read_archive
 from boomstack.advisories import AdvisoryCache, InvalidAnswer, OsvClient, parse_osv_page
 from boomstack.config import load_config
+from boomstack.ecosystems.npm.history import package_history
 from boomstack.ecosystems.npm.registry import (
     PackageNotFound,
     RegistryError,
@@ -226,7 +227,8 @@ def test_metadata_plugin_never_fails_on_arbitrary_history(doc, version):
         return
     contents = read_archive(build("bs-fixture-benign"), CONFIG.limits)
     identity = PackageIdentity("npm", "express", version, REGISTRY)
-    context = AnalysisContext(identity, contents, extract(contents, CONFIG.limits), doc, NOW)
+    history = package_history(doc, version)
+    context = AnalysisContext(identity, contents, extract(contents, CONFIG.limits), history, NOW)
     list(MetadataAnomalyPlugin().analyse(context))
 
 

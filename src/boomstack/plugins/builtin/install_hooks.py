@@ -123,6 +123,7 @@ class InstallHooksPlugin:
     id = "install-hooks"
     version = "0.1.0"
     mandatory = True
+    ecosystems = frozenset({"npm"})
     summary = "Install scripts: what runs when the package is installed"
 
     def analyse(self, context: AnalysisContext) -> Iterable[PluginFinding]:

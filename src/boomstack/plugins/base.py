@@ -4,19 +4,32 @@ A plugin is a pure function of a read-only ``AnalysisContext``: it gets no netwo
 place to write, and everything it reports must carry evidence. The runner turns any exception
 inside a plugin into an ``error`` result instead of letting it end the scan; when a mandatory
 plugin fails, the run is marked incomplete, so the scan can never be reported as clean.
+
+Plugins judge what every ecosystem has in common (capabilities, history, names) and leave the
+translation to the ecosystem's own code. Each one still names the ecosystems it covers, because a
+check nobody has adapted to an ecosystem finds nothing there, and that must not read as "nothing
+wrong". It is skipped for the others, and if it is mandatory the run is incomplete.
 """
 
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
 
-from ..features.npm_extract import Extraction
+from ..features.extraction import Extraction
 from ..features.schema import Observation
-from ..models import ArchiveContents, Evidence, PackageIdentity, PluginFinding, Severity
+from ..models import (
+    ArchiveContents,
+    Ecosystem,
+    Evidence,
+    PackageHistory,
+    PackageIdentity,
+    PluginFinding,
+    Severity,
+)
 
 _MAX_ERROR_CHARS = 200
 
@@ -30,7 +43,7 @@ class AnalysisContext:
     identity: PackageIdentity
     contents: ArchiveContents
     extraction: Extraction
-    packument: Mapping[str, Any] | None  # registry metadata; None for a local tarball
+    history: PackageHistory | None  # None for a local file
     now: datetime  # timezone-aware; injected so results are reproducible
 
 
@@ -38,6 +51,7 @@ class Plugin(Protocol):
     id: str
     version: str
     mandatory: bool  # a failure leaves the scan incomplete
+    ecosystems: frozenset[Ecosystem]  # the ones it has been written and tested for
     summary: str
 
     def analyse(self, context: AnalysisContext) -> Iterable[PluginFinding]: ...
@@ -54,13 +68,14 @@ class PluginOutcome:
     duration_ms: int
     findings: int = 0
     detail: str = ""  # why it was skipped, or the error
+    unfinished: bool = False  # a mandatory check that was not made, so the scan is incomplete
 
 
 @dataclass(frozen=True, slots=True)
 class PluginRun:
     findings: tuple[PluginFinding, ...]
     outcomes: tuple[PluginOutcome, ...]
-    complete: bool  # False if a mandatory plugin failed
+    complete: bool  # False if a mandatory plugin failed or does not cover the ecosystem
 
 
 def make_finding(
@@ -91,10 +106,16 @@ def evidence_of(observation: Observation) -> Evidence:
 def run_plugins(plugins: Sequence[Plugin], context: AnalysisContext) -> PluginRun:
     findings: list[PluginFinding] = []
     outcomes: list[PluginOutcome] = []
-    complete = True
+    ecosystem = context.identity.ecosystem
     for plugin in plugins:
         started = time.perf_counter()
         try:
+            if ecosystem not in plugin.ecosystems:
+                detail = f"it does not check {ecosystem} packages"
+                outcomes.append(
+                    _outcome(plugin, started, "skipped", detail, unfinished=plugin.mandatory)
+                )
+                continue
             produced = list(plugin.analyse(context))
             for item in produced:
                 if not isinstance(item, PluginFinding) or item.plugin_id != plugin.id:
@@ -105,11 +126,13 @@ def run_plugins(plugins: Sequence[Plugin], context: AnalysisContext) -> PluginRu
         except Exception as exc:
             # Deliberately broad: one faulty check must not stop the others or hide the scan.
             message = f"{type(exc).__name__}: {exc}"[:_MAX_ERROR_CHARS]
-            outcomes.append(_outcome(plugin, started, "error", message))
-            complete = complete and not plugin.mandatory
+            outcomes.append(
+                _outcome(plugin, started, "error", message, unfinished=plugin.mandatory)
+            )
             continue
         findings.extend(produced)
         outcomes.append(_outcome(plugin, started, "ok", count=len(produced)))
+    complete = not any(o.unfinished for o in outcomes)
     return PluginRun(tuple(findings), tuple(outcomes), complete)
 
 
@@ -119,8 +142,10 @@ def _outcome(
     status: Literal["ok", "skipped", "error"],
     detail: str = "",
     count: int = 0,
+    *,
+    unfinished: bool = False,
 ) -> PluginOutcome:
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     return PluginOutcome(
-        plugin.id, plugin.version, plugin.mandatory, status, elapsed_ms, count, detail
+        plugin.id, plugin.version, plugin.mandatory, status, elapsed_ms, count, detail, unfinished
     )

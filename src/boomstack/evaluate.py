@@ -14,7 +14,8 @@ from datetime import UTC, datetime
 
 from .acquisition.acquire import Acquisition
 from .config import Config
-from .features.npm_extract import Extraction, extract
+from .features.extraction import Extraction
+from .features.npm_extract import extract
 from .models import Mode, PackageIdentity, PolicyDecision, RiskAssessment
 from .plugins.base import AnalysisContext, Plugin, PluginRun, run_plugins
 from .plugins.registry import builtin_plugins
@@ -63,8 +64,9 @@ def evaluate(
         started = time.perf_counter()
         extraction = extract(acquisition.contents, config.limits)
         durations["features"] = _elapsed_ms(started)
-        packument = acquisition.resolution.packument if acquisition.resolution else None
-        context = AnalysisContext(identity, acquisition.contents, extraction, packument, now)
+        context = AnalysisContext(
+            identity, acquisition.contents, extraction, acquisition.history, now
+        )
         started = time.perf_counter()
         plugin_run = run_plugins(builtin_plugins() if plugins is None else plugins, context)
         durations["plugins"] = _elapsed_ms(started)

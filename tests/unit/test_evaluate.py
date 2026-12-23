@@ -1,6 +1,7 @@
 """The whole chain on the harmless test packages: acquisition, features, plugins, risk, policy."""
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -9,6 +10,7 @@ from boomstack.acquisition.acquire import acquire_local, acquire_registry
 from boomstack.acquisition.fetch import FetchError
 from boomstack.ecosystems.npm.spec import parse_spec
 from boomstack.evaluate import evaluate
+from boomstack.models import PackageIdentity
 from boomstack.policy.engine import load_policy
 from tests.conftest import REGISTRY, FakeFetcher, packument, serve
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest
@@ -139,9 +141,22 @@ action = "warn"
     assert result.decision.rule_id == (rule_id or "otherwise")
 
 
+@pytest.mark.parametrize(("mode", "action"), [("developer", "warn"), ("ci", "block")])
+def test_a_package_the_plugins_do_not_cover_is_never_allowed(config, tmp_path, mode, action):
+    path = tmp_path / "p.tgz"
+    path.write_bytes(build("bs-fixture-benign"))
+    acquisition = acquire_local(path, config)
+    assert evaluate(acquisition, config, POLICY, mode, now=NOW).decision.action == "allow"
+
+    unfamiliar = replace(acquisition, identity=PackageIdentity("pip", "demo", "1.0.0", ""))
+    result = evaluate(unfamiliar, config, POLICY, mode, now=NOW)
+    assert (result.assessment.band, result.decision.action) == ("unknown", action)
+
+
 def test_failing_mandatory_plugin_leaves_the_scan_incomplete(config, tmp_path):
     class Broken:
         id, version, mandatory, summary = "broken", "0", True, "fails"
+        ecosystems = frozenset({"npm"})
 
         def analyse(self, context):
             raise RuntimeError("bug")

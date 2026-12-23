@@ -4,7 +4,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from boomstack.acquisition.unpack import read_archive
+from boomstack.ecosystems.npm.history import package_history
 from boomstack.features.npm_extract import extract
+from boomstack.features.schema import Capability, Observation
 from boomstack.models import PackageIdentity, PluginFinding, Severity
 from boomstack.plugins.base import AnalysisContext, SkipPlugin, make_finding, run_plugins
 from boomstack.plugins.builtin.code_behaviour import CodeBehaviourPlugin
@@ -21,7 +23,8 @@ NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
 def context(config, data=None, *, name="bs-fixture-benign", version="1.0.0", packument=None):
     contents = read_archive(data or build("bs-fixture-benign"), config.limits)
     identity = PackageIdentity("npm", name, version, REGISTRY)
-    return AnalysisContext(identity, contents, extract(contents, config.limits), packument, NOW)
+    history = package_history(packument, version) if packument is not None else None
+    return AnalysisContext(identity, contents, extract(contents, config.limits), history, NOW)
 
 
 def signals(findings):
@@ -32,6 +35,7 @@ def signals(findings):
 
 
 class _Plugin:
+    ecosystems = frozenset({"npm"})
     version = "0.0.1"
     summary = "test"
 
@@ -71,6 +75,53 @@ def test_skip_and_foreign_findings(config):
     assert run.outcomes[1].status == "error"
     assert not run.complete
     assert run.findings == ()
+
+
+def for_pip(ctx):
+    return replace(ctx, identity=PackageIdentity("pip", "demo", "1.0.0", ""))
+
+
+def test_a_mandatory_plugin_that_does_not_cover_the_ecosystem_leaves_the_run_incomplete(config):
+    # It would find nothing there, and "nothing found" must not be the answer.
+    def must_not_run(plugin):
+        raise AssertionError("ran for an ecosystem it does not cover")
+
+    run = run_plugins([_Plugin("npm-only", True, must_not_run)], for_pip(context(config)))
+    (outcome,) = run.outcomes
+    assert (outcome.status, outcome.unfinished) == ("skipped", True)
+    assert outcome.detail == "it does not check pypi packages"
+    assert not run.complete
+
+
+def test_an_optional_plugin_that_does_not_cover_the_ecosystem_is_only_skipped(config):
+    optional = _Plugin("npm-only", False, _raise(AssertionError()))
+    both = _Plugin("both", True, lambda p: [])
+    both.ecosystems = frozenset({"npm", "pypi"})
+    run = run_plugins([optional, both], for_pip(context(config)))
+    assert [(o.status, o.unfinished) for o in run.outcomes] == [("skipped", False), ("ok", False)]
+    assert run.complete
+
+
+def test_a_package_for_bun_is_covered_by_the_npm_plugins(config):
+    ctx = context(config)
+    bun = replace(ctx, identity=PackageIdentity("bun", "bs-fixture-benign", "1.0.0", REGISTRY))
+    run = run_plugins(builtin_plugins(), bun)
+    assert run.complete
+    assert [o.status for o in run.outcomes] == [
+        o.status for o in run_plugins(builtin_plugins(), ctx).outcomes
+    ]
+
+
+def test_a_plugin_that_does_not_say_what_it_covers_is_an_error(config):
+    class Undeclared:
+        id, version, mandatory, summary = "undeclared", "0", True, "says nothing"
+
+        def analyse(self, ctx):
+            return []
+
+    run = run_plugins([Undeclared()], context(config))
+    assert run.outcomes[0].status == "error"
+    assert not run.complete
 
 
 def test_builtin_plugins_are_listed_in_order():
@@ -136,6 +187,18 @@ def test_ordinary_code_keeps_base_severities(config):
     assert found["env.read"].severity == Severity.INFO
 
 
+def test_code_is_judged_by_capability_whatever_language_it_is_written_in(config):
+    ctx = context(config)
+    code = Observation(
+        "py.call", "demo/setup.py", 3, "subprocess.run(x)", True, "subprocess", Capability.PROCESS
+    )
+    unjudged = replace(code, detail="os.path", capability=None)
+    extraction = replace(ctx.extraction, observations=(code, unjudged))
+    (finding,) = CodeBehaviourPlugin().analyse(replace(ctx, extraction=extraction))
+    assert (finding.signal_id, finding.severity) == ("exec.child_process", Severity.MEDIUM)
+    assert [e.location for e in finding.evidence] == ["demo/setup.py:3"]
+
+
 def test_obfuscation_findings_are_per_file(config):
     data = make_tgz(
         [
@@ -185,7 +248,7 @@ def test_distance_two_and_length_gates(config):
 
 
 def test_popular_names_themselves_are_not_reported(config):
-    assert "express" in popular_names()
+    assert "express" in popular_names("npm")
     assert list(TyposquatPlugin().analyse(context(config, name="express"))) == []
 
 
@@ -193,7 +256,7 @@ def test_no_popular_name_is_reported_against_another(config):
     base = context(config)
     plugin = TyposquatPlugin()
     reported = {}
-    for name in popular_names():
+    for name in popular_names("npm"):
         identity = PackageIdentity("npm", name, "1.0.0", REGISTRY)
         findings = list(plugin.analyse(replace(base, identity=identity)))
         if findings:
@@ -233,6 +296,12 @@ POPULAR_NEIGHBOURS = [
 @pytest.mark.parametrize("name", POPULAR_NEIGHBOURS)
 def test_popular_neighbours_are_not_reported(config, name):
     assert list(TyposquatPlugin().analyse(context(config, name=name))) == []
+
+
+def test_there_is_a_list_for_every_ecosystem_the_plugin_covers():
+    assert TyposquatPlugin.ecosystems
+    for ecosystem in TyposquatPlugin.ecosystems:
+        assert popular_names(ecosystem)
 
 
 def test_unknown_names_are_skipped(config):
@@ -330,6 +399,20 @@ def test_version_jump(config):
 )
 def test_malformed_metadata_turns_checks_off_without_crashing(config, broken):
     meta(config, packument(**broken))
+
+
+def test_what_a_registry_does_not_say_is_not_a_finding(config):
+    known = package_history(packument(), "2.0.0")
+    silent = replace(
+        known,
+        release=replace(known.release, published=None, publisher=None),
+        created=None,
+        maintainers=None,
+        publisher_is_maintainer=None,
+        has_repository=None,
+    )
+    ctx = replace(context(config, name="p", version="2.0.0"), history=silent)
+    assert list(MetadataAnomalyPlugin().analyse(ctx)) == []
 
 
 def test_local_tarballs_have_no_history(config):
