@@ -3,14 +3,8 @@ import json
 import pytest
 
 from boomstack.acquisition.fetch import FetchError
-from boomstack.ecosystems.npm.registry import (
-    PackageNotFound,
-    RegistryError,
-    VersionNotFound,
-    fetch_packument,
-    packument_url,
-    resolve,
-)
+from boomstack.ecosystems.errors import PackageNotFound, RegistryError, VersionNotFound
+from boomstack.ecosystems.npm.registry import fetch_packument, packument_url, resolve
 from boomstack.ecosystems.npm.spec import parse_spec
 from tests.conftest import REGISTRY, FakeFetcher, packument
 

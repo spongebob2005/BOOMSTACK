@@ -12,7 +12,7 @@ from boomstack.acquisition.fetch import (
     UrlRefused,
 )
 from boomstack.deadline import NO_DEADLINE
-from boomstack.ecosystems.npm.registry import PackageNotFound, VersionNotFound
+from boomstack.ecosystems.errors import PackageNotFound, VersionNotFound
 from boomstack.ecosystems.npm.spec import parse_spec
 from tests.conftest import REGISTRY, FakeFetcher, packument, serve
 from tests.fixtures.build_fixtures import Member, build, make_tgz

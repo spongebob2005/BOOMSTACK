@@ -20,13 +20,9 @@ from boomstack.acquisition.unpack import read_archive
 from boomstack.advisories import AdvisoryCache, InvalidAnswer, OsvClient, parse_osv_page
 from boomstack.config import load_config
 from boomstack.deadline import NO_DEADLINE
+from boomstack.ecosystems.errors import PackageNotFound, RegistryError, VersionNotFound
 from boomstack.ecosystems.npm.history import package_history
-from boomstack.ecosystems.npm.registry import (
-    PackageNotFound,
-    RegistryError,
-    VersionNotFound,
-    resolve,
-)
+from boomstack.ecosystems.npm.registry import resolve
 from boomstack.ecosystems.npm.spec import parse_spec
 from boomstack.features.js_ast import analyse_js
 from boomstack.features.npm_extract import extract

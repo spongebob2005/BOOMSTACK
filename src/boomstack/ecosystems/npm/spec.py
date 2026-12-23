@@ -16,6 +16,8 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from ..errors import SpecError
+
 # The patterns below end in \Z because $ also matches before a trailing newline, and cmd.exe ends
 # the command at a newline: the npm options after the package name would be dropped.
 
@@ -42,14 +44,6 @@ _RANGE_LIKE_TAG_RE = re.compile(r"^(?:[xX](?:\..*)?|[vV]\d.*)\Z")
 _RANGE_CHARS = set("^~<>=*| ")
 
 _NON_REGISTRY_PREFIXES = ("file:", "git+", "git:", "github:", "http:", "https:", "npm:", "link:")
-
-
-class SpecError(ValueError):
-    """The spec cannot be scanned. ``kind`` says why, for the CLI message and exit code."""
-
-    def __init__(self, message: str, kind: Literal["invalid", "range", "unsupported"]):
-        super().__init__(message)
-        self.kind = kind
 
 
 @dataclass(frozen=True, slots=True)

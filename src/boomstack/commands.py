@@ -12,8 +12,7 @@ from .acquisition.acquire import LocalFileError
 from .acquisition.fetch import FetchError, NotFound, RequestsFetcher
 from .config import ConfigError, load_config
 from .deadline import Deadline
-from .ecosystems.npm.registry import PackageNotFound, VersionNotFound
-from .ecosystems.npm.spec import SpecError
+from .ecosystems.errors import PackageNotFound, SpecError, VersionNotFound
 from .ecosystems.pypi.metadata import PYPI, fetch_metadata
 from .ecosystems.pypi.spec import PypiNameError, normalise
 from .models import PackageManager

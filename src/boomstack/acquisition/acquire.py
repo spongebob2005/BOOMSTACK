@@ -22,15 +22,9 @@ from pathlib import Path
 from ..advisories import AdvisoryLookup, AdvisoryResult, advisory_findings
 from ..config import Config
 from ..deadline import NO_DEADLINE, Deadline
+from ..ecosystems.errors import PackageNotFound, RegistryError, VersionNotFound
 from ..ecosystems.npm.history import package_history
-from ..ecosystems.npm.registry import (
-    PackageNotFound,
-    RegistryError,
-    Resolution,
-    VersionNotFound,
-    fetch_packument,
-    resolve,
-)
+from ..ecosystems.npm.registry import Resolution, fetch_packument, resolve
 from ..ecosystems.npm.spec import PackageSpec, is_exact_version, is_valid_name
 from ..models import (
     ArchiveContents,
