@@ -331,3 +331,11 @@ def test_json_nesting_has_the_same_limit_on_every_python(opening, closing):
     for depth in (MAX_JSON_DEPTH + 1, 100_000):
         with pytest.raises(ValueError, match="too deep"):
             parse_json(nested(depth))
+
+
+@pytest.mark.parametrize("use_tree", [True, False])
+def test_digits_of_other_scripts_do_not_stop_the_analysis(use_tree):
+    # A digit that is not ASCII is not part of an address, and must not end the scan either.
+    source = "a = '1.1.1.\u0663'; b = '192.0.2.\uff11'; require('child_process');"
+    found = analyse_js("package/a.js", source, use_tree=use_tree).observations
+    assert [o.detail for o in found] == ["child_process"]

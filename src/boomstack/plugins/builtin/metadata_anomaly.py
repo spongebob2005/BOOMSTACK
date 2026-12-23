@@ -24,7 +24,7 @@ FEW_VERSIONS = 2
 PUBLISHER_LOOKBACK = 5
 SUSPICIOUS_MAJOR = 50
 MAJOR_JUMP = 10
-_MAJOR_RE = re.compile(r"^(\d{1,9})\.")
+_MAJOR_RE = re.compile(r"^([0-9]{1,9})\.")
 
 
 def _major(version: str) -> int | None:

@@ -27,11 +27,13 @@ MAX_NAME_LENGTH = 214
 _NAME_PART = r"[A-Za-z0-9~-][A-Za-z0-9._~-]*"
 _NAME_RE = re.compile(rf"^(?:@{_NAME_PART}/)?{_NAME_PART}\Z")
 
-# Strict Semantic Versioning 2.0.0 (the regex published at semver.org).
+# Strict Semantic Versioning 2.0.0 (the regex published at semver.org). ASCII because \d also
+# matches the digits of other scripts, which npm does not accept in a version.
 _SEMVER_RE = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
     r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
-    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?\Z"
+    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?\Z",
+    re.ASCII,
 )
 
 _TAG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}\Z")

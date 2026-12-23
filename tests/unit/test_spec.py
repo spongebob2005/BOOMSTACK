@@ -113,3 +113,10 @@ def test_scoped_names_are_encoded_for_urls():
     assert encode_name("express") == "express"
     with pytest.raises(SpecError):
         encode_name("../etc")
+
+
+@pytest.mark.parametrize("version", ["1\uff12.0.0", "1.0.0-\u0661a", "1.0.0-1\u0661"])
+def test_digits_of_other_scripts_are_not_a_version(version):
+    assert not is_exact_version(version)
+    with pytest.raises(SpecError):
+        parse_spec(f"express@{version}")
