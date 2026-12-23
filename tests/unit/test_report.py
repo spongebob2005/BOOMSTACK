@@ -412,12 +412,28 @@ def test_a_bare_word_is_never_a_file(tmp_path, monkeypatch):
 # The committed sample
 
 
+def without_archive_bytes(report):
+    """The report with its archive's hashes and size replaced wherever they appear.
+
+    zlib builds compress the same files to different bytes, so these values can differ between a
+    machine that runs the test and the one that wrote the sample.
+    """
+    package = report["package"]
+    body = json.dumps(report)
+    body = body.replace(package["integrity"], "<sri>").replace(package["sha256"], "<sha256>")
+    body = body.replace(f"{package['size_bytes']} bytes downloaded", "<size> bytes downloaded")
+    stable = json.loads(body)
+    stable["package"]["size_bytes"] = 0
+    return stable
+
+
 def test_sample_report_is_current(monkeypatch):
     monkeypatch.chdir(ROOT)
     committed = json.loads((ROOT / SAMPLE_PATH).read_text(encoding="utf-8"))
     fresh = sample_report()
     committed["tool"]["version"] = fresh["tool"]["version"]
-    assert fresh == committed, "rebuild it: python -m tests.fixtures.report_sample"
+    current, stored = without_archive_bytes(fresh), without_archive_bytes(committed)
+    assert current == stored, "rebuild it: python -m tests.fixtures.report_sample"
 
 
 def test_sample_report_meets_the_contract():

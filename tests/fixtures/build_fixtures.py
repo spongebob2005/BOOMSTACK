@@ -1,4 +1,6 @@
-"""Build the harmless test packages as .tgz files, byte for byte reproducibly.
+"""Build the harmless test packages as .tgz files.
+
+The same zlib build always gives the same bytes; another build may compress them differently.
 
 These packages imitate patterns seen in malicious npm packages (install scripts that download and
 run code, obfuscation, typosquatted names, hostile archive entries) so the scanner can be tested and
@@ -52,7 +54,7 @@ def text(source: str) -> bytes:
 
 
 def make_tgz(members: Iterable[Member]) -> bytes:
-    """Gzipped tar with fixed metadata, so the same members always give the same bytes."""
+    """Gzipped tar with fixed metadata, so the bytes depend only on the members and zlib."""
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as archive:
         for member in members:
