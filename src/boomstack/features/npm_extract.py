@@ -122,13 +122,14 @@ def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
 
     analyses = graph.analyses
     return Extraction(
+        language="JavaScript",
         features=_feature_set(observations),
         observations=tuple(observations),
         script_files=frozenset(script_files),
         manifest=manifest,
         parse_errors=tuple(a.path for a in analyses if a.had_errors),
         regex_only=tuple(a.path for a in analyses if a.method == "regex"),
-        js_files_analysed=len(analyses),
+        files_analysed=len(analyses),
         files_without_text=tuple(graph.unread),
     )
 

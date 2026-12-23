@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -34,6 +35,7 @@ TOP_LEVEL = [
     "tool",
     "command",
     "mode",
+    "package_manager",
     "target",
     "package",
     "stages",
@@ -356,6 +358,23 @@ def test_a_mandatory_plugin_that_does_not_cover_the_package_is_named(config, tmp
     assert report["risk"]["incomplete_reasons"] == [
         "mandatory plugin pypi-only did not run: it does not check npm packages"
     ]
+
+
+@pytest.mark.parametrize(("manager", "ecosystem"), [("bun", "npm"), ("pip", "pypi")])
+def test_the_report_names_the_package_manager_and_ecosystem_of_the_scan(config, manager, ecosystem):
+    fetcher = serve("bs-fixture-benign", {"1.0.0": build("bs-fixture-benign")})
+    tarball = next(u for u in fetcher.responses if u.endswith(".tgz"))
+    fetcher.responses[tarball] = FetchError("network error")
+    run = run_scan("bs-fixture-benign", config, POLICY, "developer", fetcher=fetcher, now=NOW)
+    identity = replace(run.acquisition.identity, package_manager=manager)
+    run = replace(
+        run,
+        acquisition=replace(run.acquisition, identity=identity),
+        evaluation=replace(run.evaluation, identity=identity),
+    )
+    report = build_report(run, config, POLICY)
+    assert (report["package_manager"], report["package"]["ecosystem"]) == (manager, ecosystem)
+    assert f"({manager}, registry, developer mode)" in render_text(report)
 
 
 # Attacker-controlled text

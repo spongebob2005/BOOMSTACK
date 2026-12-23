@@ -106,6 +106,7 @@ def report_event(report: dict[str, Any], event_id: str) -> dict[str, Any]:
         "tool": report["tool"],
         "command": report["command"],
         "mode": report["mode"],
+        "package_manager": report["package_manager"],
         "target": _target(report["target"]),
         "package": _package(report["package"]),
         "feature_schema": features["schema"] if features else None,

@@ -41,6 +41,7 @@ def test_a_scan_appends_one_event_that_matches_the_report(runner, tmp_path, audi
     assert event["schema"] == "boomstack.audit/v2"
     assert event["exit_code"] == report["exit_code"] == result.exit_code == 4
     assert event["decision"]["action"] == "block"
+    assert event["package_manager"] == report["package_manager"] == "npm"
     assert event["decision"]["policy_sha256"] == report["decision"]["policy_sha256"]
     assert event["package"]["sha256"] == report["package"]["sha256"]
     assert event["risk"]["rules_fired"] == [r["id"] for r in report["risk"]["rules_fired"]]

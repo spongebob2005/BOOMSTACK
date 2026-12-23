@@ -102,6 +102,7 @@ def build_report(run: ScanRun, config: Config, policy: Policy) -> dict[str, Any]
         "tool": {"name": TOOL_NAME, "version": __version__},
         "command": "scan",
         "mode": run.mode,
+        "package_manager": run.evaluation.identity.package_manager,
         "target": {"kind": run.target.kind, "spec": run.target.spec, "path": run.target.path},
         "package": _package(run),
         "stages": _stages(run, config),
@@ -200,7 +201,7 @@ def _package(run: ScanRun) -> dict[str, Any] | None:
 
     if artifact is None:  # resolved, but the download failed: no bytes to describe
         return {
-            "ecosystem": "npm",
+            "ecosystem": acquisition.identity.ecosystem,
             "name": resolution.name,
             "version": resolution.version,
             "registry": run.evaluation.identity.registry or None,
@@ -307,7 +308,11 @@ def _stages(run: ScanRun, config: Config) -> list[dict[str, Any]]:
     else:
         unread = len(extraction.regex_only) + len(extraction.files_without_text)
         detail = (
-            _plural(extraction.js_files_analysed, "JavaScript file", "JavaScript files")
+            _plural(
+                extraction.files_analysed,
+                f"{extraction.language} file",
+                f"{extraction.language} files",
+            )
             + f" analysed, {len(extraction.features.values)} features"
         )
         if unread:
@@ -573,14 +578,15 @@ def _limitations(run: ScanRun, config: Config) -> list[str]:
     if extraction is None:
         notes.append("The package contents were not analysed because acquisition did not finish.")
     else:
+        language = extraction.language
         if extraction.regex_only:
             count = _plural(
-                len(extraction.regex_only), "JavaScript file was", "JavaScript files were"
+                len(extraction.regex_only), f"{language} file was", f"{language} files were"
             )
             notes.append(f"{count} too large or unparseable and got only a pattern check.")
         if extraction.files_without_text:
             count = _plural(
-                len(extraction.files_without_text), "JavaScript file was", "JavaScript files were"
+                len(extraction.files_without_text), f"{language} file was", f"{language} files were"
             )
             notes.append(f"{count} not read because of size limits.")
     if evaluation.plugin_run is not None:
@@ -692,7 +698,8 @@ def render_text(report: dict[str, Any], *, color: bool = False) -> str:
     where = "local file" if target["kind"] == "local" else "registry"
     command = report["command"]
     identity = paint(s(subject), {"fg": "cyan", "bold": True})
-    lines.append(f"BOOM STACK {command}: {identity} (npm, {where}, {report['mode']} mode)")
+    manager = report["package_manager"]
+    lines.append(f"BOOM STACK {command}: {identity} ({manager}, {where}, {report['mode']} mode)")
     integrity_text, integrity_style = _integrity_line(package)
     lines.append(f"Integrity: {paint(integrity_text, integrity_style)}")
     advisory = next((st for st in report["stages"] if st["id"] == "advisories"), None)
@@ -775,7 +782,7 @@ def render_text(report: dict[str, Any], *, color: bool = False) -> str:
     if install is not None:
         stage = next(st for st in report["stages"] if st["id"] == "install")
         lines.append("")
-        command_line = " ".join(["npm", *install["argv"][1:]])
+        command_line = " ".join([report["package_manager"], *install["argv"][1:]])
         if install["attempted"]:
             lines.append(f"Install:   ran {s(command_line)}")
             lines.append(f"           {s(stage['detail'])}")
