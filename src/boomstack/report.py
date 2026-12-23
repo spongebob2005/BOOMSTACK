@@ -600,9 +600,12 @@ def _limitations(run: ScanRun, config: Config) -> list[str]:
 
 # Terminal view
 
-# C0 and C1 controls (newline and tab included: an excerpt is one line) and the bidirectional
-# formatting characters that can reorder what a terminal shows.
-_UNSAFE_RE = re.compile("[\x00-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]")
+# C0 and C1 controls (newline and tab included: an excerpt is one line), the line separators and
+# bidirectional formatting characters that can reorder what a terminal shows, and surrogates, which
+# a JSON escape can put into a string but no encoding can write.
+_UNSAFE_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]"
+)
 _MAX_TERMINAL_FINDINGS = 10
 _LINE_WIDTH = 100
 _STRONGEST_ALGORITHMS = ("sha512", "sha384", "sha256", "sha1")
@@ -632,7 +635,7 @@ _STAGE_STYLE = {
 
 
 def terminal_safe(text: str) -> str:
-    """Show control and bidirectional characters as escapes instead of letting them act."""
+    """Show control, bidirectional and surrogate characters as escapes, not as themselves."""
 
     def escape(match: re.Match[str]) -> str:
         code = ord(match.group())

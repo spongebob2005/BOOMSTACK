@@ -8,6 +8,8 @@ Commands:
   boomstack plugin list            (built-in plugins; adding plugins is not supported yet)
 """
 
+import sys
+
 import click
 
 from . import __version__
@@ -18,7 +20,11 @@ from .commands import install, plugin, scan
 @click.version_option(version=__version__, prog_name="boomstack")
 def main():
     """BOOM STACK: a pre-install security gate for npm packages."""
-    pass
+    # A report quotes package text, which can hold any character, while the output may have a
+    # small character set (cp1252 for a pipe on Windows). What it lacks is shown as an escape;
+    # by default it would be an error, and a traceback would replace the verdict and exit code.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
 
 
 main.add_command(scan)
