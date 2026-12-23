@@ -1,4 +1,4 @@
-"""Walk the entries of a gzipped tar archive so that none of them can hide.
+"""Walk the entries of a compressed tar archive so that none of them can hide.
 
 Python's ``tarfile`` and the library npm extracts with agree on ordinary archives and disagree on
 odd ones. ``tarfile`` takes the first empty block or unreadable header for the end, for example,
@@ -50,6 +50,12 @@ _READ_ERRORS = (
 )
 
 T = TypeVar("T")
+# Wraps the compressed archive in a file that reads as the decompressed one.
+Decompressor = Callable[[io.BytesIO], io.BufferedIOBase]
+
+
+def gunzip(data: io.BytesIO) -> io.BufferedIOBase:
+    return gzip.GzipFile(fileobj=data, mode="rb")
 
 
 class TarEntries:
@@ -59,9 +65,15 @@ class TarEntries:
     ``doubts`` is final after the last entry.
     """
 
-    def __init__(self, data: bytes, limits: Limits, deadline: Deadline) -> None:
+    def __init__(
+        self,
+        data: bytes,
+        limits: Limits,
+        deadline: Deadline,
+        decompressor: Decompressor = gunzip,
+    ) -> None:
         self.doubts: list[str] = []
-        self._data = data
+        self._source = decompressor(io.BytesIO(data))
         self._deadline = deadline
         self._max_bytes = (
             limits.max_declared_total_mb * MB
@@ -71,7 +83,7 @@ class TarEntries:
         self._archive: tarfile.TarFile | None = None
 
     def __iter__(self) -> Iterator[ArchiveEntry]:
-        stream = _TarStream(self._data, self._max_bytes, self._deadline)
+        stream = _TarStream(self._source, self._max_bytes, self._deadline)
         # ignore_zeros reads on after empty blocks and after unreadable headers.
         archive = self._archive = _guarded(
             lambda: tarfile.open(  # noqa: SIM115 - it holds nothing but the stream in memory
@@ -108,8 +120,8 @@ class _TarStream:
     the end of one entry and the data of the next are kept for ``_header_problem``.
     """
 
-    def __init__(self, data: bytes, max_bytes: int, deadline: Deadline) -> None:
-        self._source = gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb")
+    def __init__(self, source: io.BufferedIOBase, max_bytes: int, deadline: Deadline) -> None:
+        self._source = source
         self._max_bytes = max_bytes
         self._deadline = deadline
         self._position = 0
