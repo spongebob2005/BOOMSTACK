@@ -1,6 +1,9 @@
 """The whole chain on the harmless test packages: acquisition, features, plugins, risk, policy."""
 
 import json
+import subprocess
+import sys
+import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -10,6 +13,7 @@ from boomstack.acquisition.acquire import acquire_local, acquire_registry
 from boomstack.acquisition.fetch import FetchError
 from boomstack.ecosystems.npm.spec import parse_spec
 from boomstack.evaluate import evaluate
+from boomstack.features.extraction import run_extractor
 from boomstack.models import PackageIdentity
 from boomstack.policy.engine import load_policy
 from tests.conftest import REGISTRY, FakeFetcher, packument, serve
@@ -260,3 +264,36 @@ def test_a_hook_that_runs_unanalysed_code_is_never_allowed(config, tmp_path, mod
     result = evaluate(acquire_local(path, config), config, POLICY, mode, now=NOW)
     assert "hooks.runs_unreadable" in {f.signal_id for f in result.assessment.findings}
     assert (result.assessment.band, result.decision.action) == ("high", action)
+
+
+def test_deeply_nested_source_does_not_end_the_process(tmp_path):
+    # The parser recurses in native code, so without a larger stack this input kills the process.
+    # It runs in one of its own, because a failure here would otherwise take pytest with it.
+    source = b"{a:" * 100_000
+    tarball = tmp_path / "deep.tgz"
+    tarball.write_bytes(
+        make_tgz([Member("package/package.json", manifest("p")), Member("package/a.js", source)])
+    )
+    program = (
+        "import sys\n"
+        "from boomstack.config import load_config\n"
+        "from boomstack.policy.engine import load_policy\n"
+        "from boomstack.scan import run_scan\n"
+        "run = run_scan(sys.argv[1], load_config(), load_policy(), 'developer')\n"
+        "print(run.evaluation.extraction.files_analysed)\n"
+    )
+    done = subprocess.run(  # noqa: S603 - this interpreter and a program written above
+        [sys.executable, "-c", program, str(tarball)], capture_output=True, text=True, timeout=120
+    )
+    assert (done.returncode, done.stdout.strip()) == (0, "1"), done.stderr
+
+
+def test_an_extractor_failure_is_raised_and_the_stack_size_restored(config):
+    before = threading.stack_size()
+
+    def broken(contents, limits):
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        run_extractor(broken, None, config.limits)
+    assert threading.stack_size() == before

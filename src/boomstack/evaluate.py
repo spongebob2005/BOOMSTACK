@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 
 from .acquisition.acquire import Acquisition
 from .config import Config
-from .features.extraction import Extraction
+from .features.extraction import Extraction, run_extractor
 from .features.npm_extract import extract
 from .models import Mode, PackageIdentity, PolicyDecision, RiskAssessment
 from .plugins.base import AnalysisContext, Plugin, PluginRun, run_plugins
@@ -62,7 +62,7 @@ def evaluate(
 
     if acquisition.contents is not None:
         started = time.perf_counter()
-        extraction = extract(acquisition.contents, config.limits)
+        extraction = run_extractor(extract, acquisition.contents, config.limits)
         durations["features"] = _elapsed_ms(started)
         context = AnalysisContext(
             identity, acquisition.contents, extraction, acquisition.history, now
