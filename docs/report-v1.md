@@ -189,7 +189,9 @@ text above leaves a choice:
   In every case `risk.complete` is false and `incomplete_reasons` names the time limit.
 - **Archives that tools read differently.** An `archive.invalid` finding (high) covers an archive that
   cannot be read, and one with entries that npm could read differently from the scan, such as files
-  after an empty or damaged block. Its excerpt says what was found, and the scan is incomplete.
+  after an empty or damaged block, or a path such as `package//package.json`. Its excerpt says what was
+  found, and the scan is incomplete. Paths that differ only in upper and lower case are an
+  `archive.duplicate_entry` finding (medium), and every copy is analysed.
 - **Stages.** Reading the archive is part of `acquisition`. `rules` is timed together with `risk`, so
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
   `audit` is `ok` when the CLI wrote the audit event (its `detail` names the event id) and `failed`

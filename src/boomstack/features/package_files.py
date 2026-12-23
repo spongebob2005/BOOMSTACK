@@ -5,8 +5,8 @@ and ``other/a.js`` are written to the same file. Lookups here use that installed
 package's main root), and each installed path keeps every archive entry written there: which copy
 an installer keeps is not something a scanner should bet on, so callers look at all of them.
 
-A lookup that fails exactly falls back to a case-insensitive match, because Windows and macOS
-file systems ignore case: ``node Install.js`` runs ``install.js`` there.
+Paths that differ only in case count as one path, because Windows and macOS file systems ignore
+case: ``node Install.js`` runs ``install.js`` there, and ``PACKAGE.JSON`` replaces ``package.json``.
 """
 
 from __future__ import annotations
@@ -85,10 +85,12 @@ class PackageFiles:
 
     def __init__(self, root: str, copies: Mapping[str, Sequence[Copy]]) -> None:
         self.root = root
-        self._copies = {path: tuple(found) for path, found in copies.items()}
-        self._folded: dict[str, str] = {}
-        for path in sorted(self._copies):
-            self._folded.setdefault(path.casefold(), path)
+        self._spelling: dict[str, str] = {}
+        merged: dict[str, list[Copy]] = {}
+        for path, found in copies.items():
+            spelling = self._spelling.setdefault(path.casefold(), path)
+            merged.setdefault(spelling, []).extend(found)
+        self._copies = {path: tuple(found) for path, found in merged.items()}
 
     @classmethod
     def from_texts(cls, root: str, texts: Mapping[str, str | None]) -> PackageFiles:
@@ -109,13 +111,15 @@ class PackageFiles:
         return isinstance(path, str) and self.lookup(path) is not None
 
     def lookup(self, path: str) -> str | None:
-        """The installed path of a file, matched exactly or ignoring case."""
-        if path in self._copies:
-            return path
-        return self._folded.get(path.casefold())
+        """The installed path of a file as this object spells it: the first spelling found."""
+        return self._spelling.get(path.casefold())
+
+    def spelled(self, path: str) -> str:
+        """``path`` in the spelling of ``lookup``, or as given if there is no such file."""
+        return self.lookup(path) or path
 
     def copies(self, path: str) -> tuple[Copy, ...]:
-        return self._copies.get(path, ())
+        return self._copies.get(self.spelled(path), ())
 
     def readable(self, path: str) -> bool:
         """True if every copy at ``path`` was read as text."""

@@ -243,6 +243,47 @@ def test_quoted_separators_do_not_split_a_command():
     assert "package/a.sh" in {o.path for o in observations if o.kind == "script.runs_file"}
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "package//package.json",
+        "package/./package.json",
+        "package\\\\package.json",
+        "./package.json",
+        "other/package.json",
+        "package/PACKAGE.JSON",
+        "package/node_modules//dep/package.json",
+        "package/Node_Modules/dep/Package.json",
+    ],
+)
+def test_a_manifest_installed_from_an_odd_path_is_analysed(config, name):
+    members = [
+        Member("package/package.json", manifest("p")),
+        Member(name, manifest("p", scripts={"postinstall": "node run.js"})),
+    ]
+    assert extracted(members, config).features.values["hasInstallScript"].value
+
+
+def test_a_hook_runs_whichever_copy_a_case_insensitive_disk_keeps(config):
+    members = hooked(
+        "node install.js",
+        Member("package/install.js", b"console.log(1);\n"),
+        Member("package/INSTALL.JS", EXEC),
+    )
+    extraction = extracted(members, config)
+    assert extraction.script_files == {"package/install.js", "package/INSTALL.JS"}
+    assert extraction.features.values["useProcessInScript"].value
+    assert extraction.files_analysed == 2
+
+
+def test_javascript_with_an_upper_case_extension_is_analysed(config):
+    members = [
+        Member("package/package.json", manifest("p", main="run.JS")),
+        Member("package/run.JS", EXEC),
+    ]
+    assert extracted(members, config).features.values["useProcess"].value
+
+
 def test_case_insensitive_file_systems_run_a_differently_cased_name():
     assert runs_js(follow("node Install.JS", {"package/install.js": "1;"})) == {
         "package/install.js"

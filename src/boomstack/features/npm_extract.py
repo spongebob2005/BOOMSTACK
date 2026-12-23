@@ -70,7 +70,9 @@ from .schema import (
 from .scripts import analyse_scripts
 
 JS_SUFFIXES = (".js", ".cjs", ".mjs")
-_BUNDLED_MANIFEST_RE = re.compile(r"^([^/]+)/(?:node_modules/(?:@[^/]+/)?[^/]+/)+package\.json$")
+_BUNDLED_MANIFEST_RE = re.compile(
+    r"^([^/]+)/(?:node_modules/(?:@[^/]+/)?[^/]+/)+package\.json$", re.IGNORECASE
+)
 _MAX_EVIDENCE_PER_FEATURE = 5
 
 
@@ -95,8 +97,7 @@ def extract(
     for entry in contents.files:
         if entry.kind != "file" or entry.text is None or "/" not in entry.path:
             continue
-        installed = installed_path(root, entry.path)
-        package_root = _package_root(installed, root)
+        package_root = _package_root(installed_path(root, entry.path), root)
         if package_root is None:
             continue
         try:
@@ -122,12 +123,14 @@ def extract(
     # it as JavaScript whatever its extension. A .js file with executable magic bytes is still
     # analysed as text; the archive reader reports the disguise separately.
     entry_points = {
-        installed_path(root, o.path) for o in script_observations if o.kind == KIND_SCRIPT_RUNS_JS
+        files.spelled(installed_path(root, o.path))
+        for o in script_observations
+        if o.kind == KIND_SCRIPT_RUNS_JS
     }
     javascript = dict.fromkeys(
-        installed_path(root, entry.path)
+        files.spelled(installed_path(root, entry.path))
         for entry in contents.files
-        if entry.kind == "file" and "/" in entry.path and entry.path.endswith(JS_SUFFIXES)
+        if entry.kind == "file" and "/" in entry.path and entry.path.lower().endswith(JS_SUFFIXES)
     )
     graph.follow(sorted(entry_points))
     graph.follow(javascript)
@@ -164,12 +167,12 @@ def _package_root(path: str, root: str) -> str | None:
     npm runs the install scripts of bundled dependencies too, so their manifests are analysed
     with the same rules. Other package.json files (test fixtures, examples) are never installed.
     """
-    if path == f"{root}/package.json":
+    if path.casefold() == f"{root}/package.json".casefold():
         return root
     match = _BUNDLED_MANIFEST_RE.match(path)
     if match is None or match.group(1) != root:
         return None
-    return path.removesuffix("/package.json")
+    return path.rpartition("/")[0]
 
 
 class _CodeGraph:
