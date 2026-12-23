@@ -77,6 +77,14 @@ def test_skip_and_foreign_findings(config):
     assert run.findings == ()
 
 
+@pytest.mark.parametrize("mandatory", [True, False])
+def test_a_mandatory_plugin_cannot_excuse_itself(config, mandatory):
+    skipping = _Plugin("skip", mandatory, _raise(SkipPlugin("nothing to check")))
+    run = run_plugins([skipping], context(config))
+    assert run.outcomes[0].unfinished is mandatory
+    assert run.complete is not mandatory
+
+
 def for_pip(ctx):
     return replace(ctx, identity=PackageIdentity("pip", "demo", "1.0.0", ""))
 
@@ -190,7 +198,13 @@ def test_ordinary_code_keeps_base_severities(config):
 def test_code_is_judged_by_capability_whatever_language_it_is_written_in(config):
     ctx = context(config)
     code = Observation(
-        "py.call", "demo/setup.py", 3, "subprocess.run(x)", True, "subprocess", Capability.PROCESS
+        "py.call",
+        "demo/setup.py",
+        3,
+        "subprocess.run(x)",
+        True,
+        "subprocess",
+        capability=Capability.PROCESS,
     )
     unjudged = replace(code, detail="os.path", capability=None)
     extraction = replace(ctx.extraction, observations=(code, unjudged))

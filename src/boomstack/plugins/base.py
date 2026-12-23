@@ -35,7 +35,11 @@ _MAX_ERROR_CHARS = 200
 
 
 class SkipPlugin(Exception):  # noqa: N818 (a signal, not an error)
-    """Raised by a plugin that has nothing to check for this package (the message says why)."""
+    """Raised by a plugin that cannot check this package (the message says why).
+
+    A mandatory check that was not made leaves the scan incomplete, whatever the reason. A
+    mandatory plugin that checked and found nothing returns no findings instead.
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +79,7 @@ class PluginOutcome:
 class PluginRun:
     findings: tuple[PluginFinding, ...]
     outcomes: tuple[PluginOutcome, ...]
-    complete: bool  # False if a mandatory plugin failed or does not cover the ecosystem
+    complete: bool  # False if a mandatory plugin failed or was skipped
 
 
 def make_finding(
@@ -121,7 +125,9 @@ def run_plugins(plugins: Sequence[Plugin], context: AnalysisContext) -> PluginRu
                 if not isinstance(item, PluginFinding) or item.plugin_id != plugin.id:
                     raise TypeError(f"returned something other than its own findings: {item!r}")
         except SkipPlugin as exc:
-            outcomes.append(_outcome(plugin, started, "skipped", str(exc)))
+            outcomes.append(
+                _outcome(plugin, started, "skipped", str(exc), unfinished=plugin.mandatory)
+            )
             continue
         except Exception as exc:
             # Deliberately broad: one faulty check must not stop the others or hide the scan.
