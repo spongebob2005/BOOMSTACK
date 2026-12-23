@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -89,6 +90,9 @@ _SECRETS_RE = re.compile(
 )
 
 _EXCERPT_CHARS = 200
+# Per kind and file: enough to show and count a behaviour. A script of 1 MB can hold more than a
+# hundred thousand download commands.
+_MAX_OBSERVATIONS = 100
 _MAX_FOLLOWED = 50  # files, package scripts and inline programs followed from one manifest
 _MAX_DEPTH = 12  # nesting of scripts, files and "sh -c" strings; deeper is reported, not followed
 _MAX_SEGMENTS = 200  # commands looked at in one logical line
@@ -390,6 +394,7 @@ class _Follower:
         self.manifest_text = manifest_text
         self.manifest_path = manifest_path
         self.observations: list[Observation] = []
+        self._counts: Counter[tuple[str, str]] = Counter()
         self._followed: set[str] = set()
         self._reported: set[tuple[str, str, str]] = set()
         self._out_of_budget = False
@@ -397,6 +402,9 @@ class _Follower:
     # Recording
 
     def add(self, kind: str, path: str, line: int, excerpt: str, detail: str) -> None:
+        self._counts[kind, path] += 1
+        if self._counts[kind, path] > _MAX_OBSERVATIONS:
+            return
         excerpt = excerpt.strip()[:_EXCERPT_CHARS]
         self.observations.append(
             Observation(kind, path, line, excerpt, True, detail, capability=None)
@@ -404,7 +412,7 @@ class _Follower:
 
     def report(self, kind: str, target: str, where: _Where) -> None:
         key = (kind, where.path, target)
-        if key not in self._reported:
+        if key not in self._reported and self._counts[kind, where.path] < _MAX_OBSERVATIONS:
             self._reported.add(key)
             self.add(kind, where.path, where.line, where.excerpt, target)
 

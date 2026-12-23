@@ -2,6 +2,7 @@ import json
 import re
 import shlex
 import time
+from collections import Counter
 
 import pytest
 from hypothesis import given
@@ -268,3 +269,19 @@ def test_following_scripts_stops_at_the_deadline_but_every_hook_is_listed():
     assert (KIND_SCRIPT_SENSITIVE_PATH, "package/a.sh") in everything
     assert (KIND_SCRIPT_SENSITIVE_PATH, "package/a.sh") not in partial
     assert nothing == [(KIND_HOOK, "package/package.json")] * 2
+
+
+def test_a_script_of_many_commands_gives_a_limited_number_of_observations():
+    script = "".join(f"curl http://192.0.2.1/{n}\n/opt/tool{n}\n" for n in range(2_000))
+    observations = analyse_scripts(
+        {"scripts": {"install": "sh a.sh"}},
+        "{}",
+        "package/package.json",
+        "package",
+        {"package/a.sh": script + "sh b.sh\n", "package/b.sh": "printenv\n"},
+        False,
+    )
+    counts = Counter(o.kind for o in observations)
+    assert counts[KIND_SCRIPT_NETWORK] == counts[KIND_SCRIPT_RUNS_EXTERNAL] == 100
+    # What comes after them is still followed.
+    assert counts[KIND_SCRIPT_SECRETS] == 1
