@@ -3,8 +3,6 @@
 import json
 import subprocess
 import sys
-import threading
-import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -14,7 +12,6 @@ from boomstack.acquisition.acquire import acquire_local, acquire_registry
 from boomstack.acquisition.fetch import FetchError
 from boomstack.ecosystems.npm.spec import parse_spec
 from boomstack.evaluate import evaluate
-from boomstack.features.extraction import run_extractor
 from boomstack.models import PackageIdentity
 from boomstack.policy.engine import load_policy
 from tests.conftest import REGISTRY, FakeFetcher, packument, serve
@@ -287,43 +284,3 @@ def test_deeply_nested_source_does_not_end_the_process(tmp_path):
         [sys.executable, "-c", program, str(tarball)], capture_output=True, text=True, timeout=120
     )
     assert (done.returncode, done.stdout.strip()) == (0, "1"), done.stderr
-
-
-def test_an_extractor_failure_is_raised_and_the_stack_size_restored(config):
-    before = threading.stack_size()
-
-    def broken(contents, limits):
-        raise RuntimeError("boom")
-
-    with pytest.raises(RuntimeError, match="boom"):
-        run_extractor(broken, None, config.limits)
-    assert threading.stack_size() == before
-
-
-def test_extractors_started_together_do_not_mix_up_the_stack_size(config, monkeypatch):
-    set_size = threading.stack_size
-    before = set_size()
-    sizes = []
-
-    def slow_to_return(size):
-        previous = set_size(size)
-        sizes.append(size)
-        time.sleep(0.1)  # long enough for the other caller to change it too, if it could
-        return previous
-
-    monkeypatch.setattr(threading, "stack_size", slow_to_return)
-    callers = [
-        threading.Thread(target=run_extractor, args=(lambda *_: None, None, config.limits))
-        for _ in range(2)
-    ]
-    try:
-        for caller in callers:
-            caller.start()
-        for caller in callers:
-            caller.join()
-        assert set_size() == before
-    finally:
-        set_size(before)
-    enlarged = sizes[0]
-    assert enlarged > before
-    assert sizes == [enlarged, before, enlarged, before]

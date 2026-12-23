@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from ..config import Limits
+from ..deadline import NO_DEADLINE, run_until
 from ..models import ArchiveContents, FeatureSet
 from .schema import Observation
 
@@ -17,10 +17,6 @@ from .schema import Observation
 _STACK_MB_PER_FILE_MB = 64
 _MAX_STACK_MB = 255  # Python accepts less than 256 MB on Windows; enough for a 15 MB file
 _MB = 1024 * 1024
-# How often the wait for the analysis looks for Ctrl+C, which a plain join would hold back.
-_WAKE_S = 0.1
-# The stack size for new threads is one setting for the whole process.
-_STACK_SIZE_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,30 +39,12 @@ def run_extractor(
 ) -> Extraction:
     """Run ``extractor`` with enough stack for the deepest source the size limits let through.
 
-    Only a new thread can be given a larger stack. Whatever the extractor raises is raised here.
+    Whatever the extractor raises is raised here.
     """
-    results: list[Extraction] = []
-    errors: list[BaseException] = []
-
-    def work() -> None:
-        try:
-            results.append(extractor(contents, limits))
-        except BaseException as exc:
-            errors.append(exc)
-
     stack_mb = min(limits.max_file_mb * _STACK_MB_PER_FILE_MB, _MAX_STACK_MB)
-    # A daemon, so that an interrupted scan does not wait for the analysis to finish.
-    worker = threading.Thread(target=work, name="extractor", daemon=True)
-    # Without the lock, two scans starting together could each restore the other's size: one
-    # would run with the small default stack, or every later thread would get the large one.
-    with _STACK_SIZE_LOCK:
-        default = threading.stack_size(stack_mb * _MB)
-        try:
-            worker.start()
-        finally:
-            threading.stack_size(default)
-    while worker.is_alive():
-        worker.join(_WAKE_S)
-    if errors:
-        raise errors[0]
-    return results[0]
+    return run_until(
+        NO_DEADLINE,
+        lambda: extractor(contents, limits),
+        name="extractor",
+        stack_bytes=stack_mb * _MB,
+    )
