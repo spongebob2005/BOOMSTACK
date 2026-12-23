@@ -10,6 +10,10 @@ A file counts as install-time code ("in script") when an install hook runs it wi
 it through relative ``require``/``import`` calls. This follows the paper's InScript features,
 extended through local requires because a hook that runs a small loader which requires the payload
 is the common shape.
+
+Install-time code is analysed first: it runs on every machine that installs the package, so it is
+the part that must not be missed if the analysis cannot finish. The results are in archive order
+all the same.
 """
 
 from __future__ import annotations
@@ -17,7 +21,7 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..config import Limits
@@ -69,13 +73,22 @@ _BUNDLED_MANIFEST_RE = re.compile(r"^([^/]+)/(?:node_modules/(?:@[^/]+/)?[^/]+/)
 _MAX_EVIDENCE_PER_FEATURE = 5
 
 
+@dataclass(slots=True)
+class _Manifest:
+    """An installable package.json, and what its install scripts do."""
+
+    content: Mapping[str, Any]
+    text: str
+    path: str
+    package_root: str
+    observations: list[Observation] = field(default_factory=list)
+
+
 def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
     root = contents.root
     files = PackageFiles.from_entries(root, contents.files)
-    manifest_path = f"{root}/package.json"
 
-    script_observations: list[Observation] = []
-    manifest: Mapping[str, Any] | None = None
+    manifests: list[_Manifest] = []
     for entry in contents.files:
         if entry.kind != "file" or entry.text is None or "/" not in entry.path:
             continue
@@ -89,42 +102,47 @@ def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
             continue
         if not isinstance(parsed, dict):
             continue
-        if installed == manifest_path:
-            manifest = parsed  # the last readable copy, as an installer would keep it
-        has_gyp = files.lookup(f"{package_root}/binding.gyp") is not None
-        script_observations.extend(
-            analyse_scripts(parsed, entry.text, entry.path, package_root, files, has_gyp)
+        manifests.append(_Manifest(parsed, entry.text, entry.path, package_root))
+
+    for item in sorted(manifests, key=lambda m: m.package_root != root):
+        has_gyp = files.lookup(f"{item.package_root}/binding.gyp") is not None
+        item.observations = analyse_scripts(
+            item.content, item.text, item.path, item.package_root, files, has_gyp
         )
+    script_observations = [o for item in manifests for o in item.observations]
 
     graph = _CodeGraph(files, limits.max_file_mb * 1024 * 1024)
     # Every JavaScript file is analysed, and so is any other file a hook runs with node: node runs
     # it as JavaScript whatever its extension. A .js file with executable magic bytes is still
     # analysed as text; the archive reader reports the disguise separately.
-    for entry in contents.files:
-        if entry.kind == "file" and "/" in entry.path and entry.path.endswith(JS_SUFFIXES):
-            graph.analyse(installed_path(root, entry.path))
     entry_points = {
         installed_path(root, o.path) for o in script_observations if o.kind == KIND_SCRIPT_RUNS_JS
     }
-    for path in sorted(entry_points):
-        graph.analyse(path)
-    graph.follow_requires()
+    javascript = dict.fromkeys(
+        installed_path(root, entry.path)
+        for entry in contents.files
+        if entry.kind == "file" and "/" in entry.path and entry.path.endswith(JS_SUFFIXES)
+    )
+    graph.follow(sorted(entry_points))
+    graph.follow(javascript)
     reached, unscanned = graph.reachable(entry_points)
+    analyses = graph.analyses(javascript)
 
     script_files = {copy.path for path in reached for copy in files.copies(path)}
     observations = list(script_observations)
     observations.extend(unscanned)
-    for analysis in graph.analyses:
+    for analysis in analyses:
         in_script = analysis.path in script_files
         observations.extend(replace(o, in_script=in_script) for o in analysis.observations)
 
-    analyses = graph.analyses
+    # The last readable copy, as an installer would keep it.
+    own = [item.content for item in manifests if item.package_root == root]
     return Extraction(
         language="JavaScript",
         features=_feature_set(observations),
         observations=tuple(observations),
         script_files=frozenset(script_files),
-        manifest=manifest,
+        manifest=own[-1] if own else None,
         parse_errors=tuple(a.path for a in analyses if a.had_errors),
         regex_only=tuple(a.path for a in analyses if a.method == "regex"),
         files_analysed=len(analyses),
@@ -157,48 +175,52 @@ class _CodeGraph:
     def __init__(self, files: PackageFiles, max_tree_bytes: int) -> None:
         self.files = files
         self.max_tree_bytes = max_tree_bytes
-        self.analyses: list[FileAnalysis] = []
         self.unread: list[str] = []
         self._by_path: dict[str, list[FileAnalysis]] = {}
         self._edges: dict[str, set[str]] = {}
 
-    def analyse(self, path: str) -> None:
-        if path in self._by_path:
-            return
-        found: list[FileAnalysis] = []
-        self._by_path[path] = found
+    def follow(self, paths: Iterable[str]) -> None:
+        """Analyse the files, and everything they load in turn, except what already is."""
+        pending = list(paths)[::-1]
+        while pending:
+            path = pending.pop()
+            if path in self._edges:
+                continue
+            self._analyse(path)
+            targets = self._edges[path] = self._loaded_by(path)
+            pending.extend(t for t in targets if t not in self._edges and not t.endswith(".json"))
+
+    def analyses(self, first: Iterable[str]) -> list[FileAnalysis]:
+        """The results for the paths in ``first``, then the others by name."""
+        ordered = dict.fromkeys([*first, *sorted(self._by_path)])
+        return [analysis for path in ordered for analysis in self._by_path.get(path, ())]
+
+    def _analyse(self, path: str) -> None:
+        found = self._by_path[path] = []
         for copy in self.files.copies(path):
             if copy.text is None:
                 self.unread.append(copy.path)
                 continue
             use_tree = len(copy.text.encode("utf-8", "replace")) <= self.max_tree_bytes
-            analysis = analyse_js(copy.path, copy.text, use_tree=use_tree)
-            found.append(analysis)
-            self.analyses.append(analysis)
+            found.append(analyse_js(copy.path, copy.text, use_tree=use_tree))
 
-    def follow_requires(self) -> None:
-        pending = list(self._by_path)
-        while pending:
-            path = pending.pop()
-            folder = posixpath.dirname(path)
-            targets = self._edges.setdefault(path, set())
-            for analysis in self._by_path.get(path, ()):
-                for specifier in analysis.relative_requires:
-                    normal = specifier.replace("\\", "/")
-                    folder_only = normal in (".", "..") or normal.endswith("/")
-                    target = self.files.resolve(
-                        self.files.inside(folder, specifier), folder_only=folder_only
-                    )
-                    if target:
-                        targets.add(target)
-                for specifier in analysis.package_requires:
-                    target = self.files.resolve_package(folder, specifier)
-                    if target:
-                        targets.add(target)
-            for target in targets:
-                if target not in self._by_path and not target.endswith(".json"):
-                    self.analyse(target)
-                    pending.append(target)
+    def _loaded_by(self, path: str) -> set[str]:
+        folder = posixpath.dirname(path)
+        targets: set[str] = set()
+        for analysis in self._by_path[path]:
+            for specifier in analysis.relative_requires:
+                normal = specifier.replace("\\", "/")
+                folder_only = normal in (".", "..") or normal.endswith("/")
+                target = self.files.resolve(
+                    self.files.inside(folder, specifier), folder_only=folder_only
+                )
+                if target:
+                    targets.add(target)
+            for specifier in analysis.package_requires:
+                target = self.files.resolve_package(folder, specifier)
+                if target:
+                    targets.add(target)
+        return targets
 
     def reachable(self, entry_points: Iterable[str]) -> tuple[set[str], list[Observation]]:
         """Installed paths install-time code reaches, and what it loads but could not be read."""

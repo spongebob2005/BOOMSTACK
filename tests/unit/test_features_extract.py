@@ -2,6 +2,8 @@ import dataclasses
 import json
 
 from boomstack.acquisition.unpack import read_archive
+from boomstack.features import npm_extract
+from boomstack.features.js_ast import analyse_js
 from boomstack.features.npm_extract import FEATURE_RULES, extract
 from boomstack.features.schema import (
     FEATURE_KEYS,
@@ -196,3 +198,37 @@ def test_install_scripts_of_bundled_dependencies_are_analysed(config):
     assert extraction.script_files == {f"{bundled}/install.js"}
     assert extraction.manifest["name"] == "p"
     assert "scriptRemoteExec" not in on(extraction)
+
+
+def test_install_time_code_is_analysed_first_and_reported_in_archive_order(config, monkeypatch):
+    analysed = []
+
+    def recording(path, source, **kwargs):
+        analysed.append(path)
+        return analyse_js(path, source, **kwargs)
+
+    monkeypatch.setattr(npm_extract, "analyse_js", recording)
+    code = b"eval(x);\n"
+    members = [
+        Member("package/a.js", code),
+        Member(
+            "package/node_modules/dep/package.json",
+            manifest("dep", scripts={"install": "node run.js"}),
+        ),
+        Member("package/node_modules/dep/run.js", code),
+        Member("package/z/helper.js", code),
+        Member("package/z/setup.js", b"require('./helper');\n" + code),
+        Member("package/package.json", manifest("p", scripts={"install": "node z/setup.js"})),
+    ]
+    extraction = run(members, config)
+    first = {"package/z/setup.js", "package/z/helper.js", "package/node_modules/dep/run.js"}
+    assert set(analysed[:3]) == first
+    assert extraction.script_files == first
+    assert analysed[3:] == ["package/a.js"]
+    evals = [o.path for o in extraction.observations if o.kind == KIND_EVAL]
+    assert evals == [
+        "package/a.js",
+        "package/node_modules/dep/run.js",
+        "package/z/helper.js",
+        "package/z/setup.js",
+    ]
