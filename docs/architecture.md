@@ -1,0 +1,71 @@
+# Architecture
+
+How a scan flows through the code, and what a new package ecosystem has to provide.
+
+Only npm packages are scanned today. The parts that judge a package do not depend on npm, so that
+another ecosystem can be added without rewriting them.
+
+## One scan
+
+| Step | Code | Result |
+|---|---|---|
+| Resolve, look up, download, verify, read | `acquisition/`, `advisories.py`, `ecosystems/` | `Acquisition`: identity, archive contents, history |
+| Extract | `features/` | `Extraction`: observations and features |
+| Judge | `plugins/` | Findings with evidence |
+| Score | `risk/` | `RiskAssessment` |
+| Decide | `policy/` | Allow, Warn or Block |
+| Report and record | `report.py`, `audit.py` | `boomstack.report/v1`, the audit log |
+| Install, if asked and allowed | `installer.py` | The scanned version, scripts disabled |
+
+`scan.py` runs the first step and hands over to `evaluate.py`, which runs extraction to policy. Package
+code is never executed, and archives are read in memory.
+
+## Package managers and ecosystems
+
+An ecosystem is where a name is registered; a package manager is the program that installs it.
+
+| Package manager | Ecosystem |
+|---|---|
+| `npm`, `bun` | `npm` |
+| `pip` | `pypi` |
+
+Every `PackageIdentity` stores the package manager, and the ecosystem is derived from it. Names,
+advisories, cached answers and policy entries belong to an ecosystem, because the same name can be an
+unrelated package in another one. `bun` and `pip` are defined here but cannot be scanned yet.
+
+## Adapters translate, plugins judge
+
+A plugin never reads registry metadata or source code. The ecosystem's own code translates both into
+neutral records:
+
+| Record | What it says | npm source |
+|---|---|---|
+| `PackageHistory` | age, releases, publishers, repository | packument (`ecosystems/npm/history.py`) |
+| `Observation.capability` | what a piece of code can do or tries to hide | JavaScript syntax tree (`features/js_ast.py`) |
+| `Observation.kind` | what was seen, in the terms of the language | the same, and install scripts (`features/scripts.py`) |
+| `PackageReference` | how a policy names a package | `ecosystems/reference.py` |
+
+`code-behaviour` judges only capabilities. `install-hooks` judges the `script.*` kinds, which describe
+install steps. Features use `kind`, because their published definitions are about JavaScript.
+
+## Adding an ecosystem
+
+1. **Names and versions:** what is valid, and which spellings mean the same package. Add them to
+   `ecosystems/reference.py`.
+2. **Acquisition:** resolve to one exact version, verify the bytes against the registry's hash, and read
+   the archive within the configured limits.
+3. **History:** translate the registry's metadata into `PackageHistory`.
+4. **Extraction:** return an `Extraction` in which every observation states its capability, or that it has
+   none, and list in `script_files` the files that run at install time. Code written inside an install
+   command is judged like code in a file.
+5. **Advisories:** the ecosystem's name in OSV.
+6. **Plugins:** add the ecosystem to a plugin's `ecosystems` once it has been tested there.
+
+Rules every adapter follows:
+
+- Registry data and package contents are untrusted. A malformed answer is a failed stage or an unknown
+  value, never an exception and never a sign of safety.
+- Anything that could not be checked leaves the scan incomplete. An incomplete scan is never reported as
+  low risk.
+- A mandatory plugin that does not run leaves the scan incomplete, so a half-added ecosystem cannot
+  produce a clean result.

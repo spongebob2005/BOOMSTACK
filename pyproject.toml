@@ -13,6 +13,7 @@ requires-python = ">=3.11"
 # may break the API this code uses.
 dependencies = [
     "click>=8.5.1,<9",
+    "packaging>=26.4,<27",
     "requests>=2.34.2,<3",
     # tree-sitter is pre-1.0 and changes its API between minor releases; the grammar's
     # ABI must match the binding, so both are pinned to a minor line.

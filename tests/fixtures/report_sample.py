@@ -2,9 +2,9 @@
 
 The harmless ``bs-fixture-install-remote`` package is served from an in-memory registry (no
 network), scanned with ``samples/policy.sample.toml`` so one finding is waived by an exception, and
-reported at a fixed time. Durations are set to 0 so the file is byte-for-byte reproducible; a test
-fails when the report code changes and the sample was not rebuilt. Usage, from the repository
-root::
+reported at a fixed time. Durations are set to 0 so that only the archive's hashes and size can
+differ, and only between zlib builds; a test fails when the report code changes and the sample was
+not rebuilt. Usage, from the repository root::
 
     python -m tests.fixtures.report_sample
 """

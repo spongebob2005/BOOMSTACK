@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .models import PackageManager
 
 SCHEMA = "boomstack.audit/v2"
 LOG_DISPLAY = "~/.boomstack/events.log"
@@ -106,6 +107,7 @@ def report_event(report: dict[str, Any], event_id: str) -> dict[str, Any]:
         "tool": report["tool"],
         "command": report["command"],
         "mode": report["mode"],
+        "package_manager": report["package_manager"],
         "target": _target(report["target"]),
         "package": _package(report["package"]),
         "feature_schema": features["schema"] if features else None,
@@ -152,7 +154,12 @@ def report_event(report: dict[str, Any], event_id: str) -> dict[str, Any]:
 
 
 def error_event(
-    command: str, target: str, mode: str | None, exit_code: int, error: BaseException
+    command: str,
+    package_manager: PackageManager,
+    target: str,
+    mode: str | None,
+    exit_code: int,
+    error: BaseException,
 ) -> dict[str, Any]:
     """The audit event for a run that stopped before it produced a report.
 
@@ -165,6 +172,7 @@ def error_event(
         "tool": {"name": "boomstack", "version": __version__},
         "command": command,
         "mode": mode,
+        "package_manager": package_manager,
         "target": {"text": _text(target)},
         "error": type(error).__name__,
         "exit_code": exit_code,

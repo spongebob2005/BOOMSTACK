@@ -51,7 +51,8 @@ class ScanRun:
 
 
 def classify_target(text: str) -> Target:
-    stripped = text.strip()
+    # Only spaces, so that parse_spec still sees a line break and refuses it.
+    stripped = text.strip(" ")
     if (
         stripped.startswith(_PATH_PREFIXES)
         or stripped.lower().endswith(_TARBALL_SUFFIXES)
@@ -97,7 +98,6 @@ def run_scan(
 
     if spec is None:
         acquisition = acquire_local(Path(target.path or "").expanduser(), config)
-        requested_name = "unknown"
     else:
         fetcher = fetcher or RequestsFetcher(
             config.registry,
@@ -106,11 +106,8 @@ def run_scan(
         )
         lookup = advisories if advisories is not None else default_advisories(config)
         acquisition = acquire_registry(spec, config, fetcher, lookup)
-        requested_name = spec.name
 
-    evaluation = evaluate(
-        acquisition, config, policy, mode, requested_name=requested_name, now=started_at
-    )
+    evaluation = evaluate(acquisition, config, policy, mode, now=started_at)
     duration_ms = int((time.perf_counter() - started) * 1000)
     finished_at = now or datetime.now(UTC)
     return ScanRun(

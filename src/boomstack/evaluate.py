@@ -12,9 +12,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from .acquisition.acquire import UNKNOWN, Acquisition
+from .acquisition.acquire import Acquisition
 from .config import Config
-from .features.npm_extract import Extraction, extract
+from .features.extraction import Extraction, run_extractor
+from .features.npm_extract import extract
 from .models import Mode, PackageIdentity, PolicyDecision, RiskAssessment
 from .plugins.base import AnalysisContext, Plugin, PluginRun, run_plugins
 from .plugins.registry import builtin_plugins
@@ -48,16 +49,11 @@ def evaluate(
     policy: Policy,
     mode: Mode,
     *,
-    requested_name: str = UNKNOWN,
     plugins: Sequence[Plugin] | None = None,
     now: datetime | None = None,
 ) -> Evaluation:
     now = now or datetime.now(UTC)
-    identity = (
-        acquisition.artifact.identity
-        if acquisition.artifact
-        else PackageIdentity("npm", requested_name, UNKNOWN, config.registry)
-    )
+    identity = acquisition.identity
     findings = list(acquisition.findings)
     complete = acquisition.complete
     extraction = None
@@ -66,10 +62,11 @@ def evaluate(
 
     if acquisition.contents is not None:
         started = time.perf_counter()
-        extraction = extract(acquisition.contents, config.limits)
+        extraction = run_extractor(extract, acquisition.contents, config.limits)
         durations["features"] = _elapsed_ms(started)
-        packument = acquisition.resolution.packument if acquisition.resolution else None
-        context = AnalysisContext(identity, acquisition.contents, extraction, packument, now)
+        context = AnalysisContext(
+            identity, acquisition.contents, extraction, acquisition.history, now
+        )
         started = time.perf_counter()
         plugin_run = run_plugins(builtin_plugins() if plugins is None else plugins, context)
         durations["plugins"] = _elapsed_ms(started)

@@ -64,7 +64,7 @@ _VERSION_TIMEOUT_S = 30
 _MAX_LOCK_VALUE = 200
 
 # Every argument given to npm must match this: characters cmd.exe gives no meaning to.
-_SAFE_ARGUMENT_RE = re.compile(r"^[A-Za-z0-9@/._~:=+-]+$")
+_SAFE_ARGUMENT_RE = re.compile(r"^[A-Za-z0-9@/._~:=+-]+\Z")
 # Python quotes the npm path only when it contains a space, and cmd.exe expands % and ! and
 # reads the rest as operators even then, so a path containing any of these is refused.
 _UNSAFE_PATH_CHARACTERS = frozenset('%!^"&|<>\r\n')

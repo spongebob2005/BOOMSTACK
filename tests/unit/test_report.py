@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -34,6 +35,7 @@ TOP_LEVEL = [
     "tool",
     "command",
     "mode",
+    "package_manager",
     "target",
     "package",
     "stages",
@@ -315,6 +317,7 @@ def test_builtin_policy_is_named_builtin(config, tmp_path):
 def test_failing_mandatory_plugin_is_a_failed_stage(config, tmp_path, monkeypatch):
     class Broken:
         id, version, mandatory, summary = "broken", "0", True, "fails"
+        ecosystems = frozenset({"npm"})
 
         def analyse(self, context):
             raise RuntimeError("bug")
@@ -336,6 +339,42 @@ def test_failing_mandatory_plugin_is_a_failed_stage(config, tmp_path, monkeypatc
     assert report["risk"]["incomplete_reasons"] == [
         "mandatory plugin broken failed: RuntimeError: bug"
     ]
+
+
+def test_a_mandatory_plugin_that_does_not_cover_the_package_is_named(config, tmp_path, monkeypatch):
+    class PypiOnly:
+        id, version, mandatory, summary = "pypi-only", "0", True, "checks PyPI packages"
+        ecosystems = frozenset({"pypi"})
+
+        def analyse(self, context):
+            return []
+
+    monkeypatch.setattr("boomstack.evaluate.builtin_plugins", lambda: [PypiOnly()])
+    report = local_report(config, tmp_path, "bs-fixture-benign")
+    assert_contract(report)
+    assert {s["id"]: s["status"] for s in report["stages"]}["plugins"] == "warn"
+    assert report["plugins"][0]["status"] == "skipped"
+    assert (report["risk"]["band"], report["decision"]["action"]) == ("unknown", "warn")
+    assert report["risk"]["incomplete_reasons"] == [
+        "mandatory plugin pypi-only did not run: it does not check npm packages"
+    ]
+
+
+@pytest.mark.parametrize(("manager", "ecosystem"), [("bun", "npm"), ("pip", "pypi")])
+def test_the_report_names_the_package_manager_and_ecosystem_of_the_scan(config, manager, ecosystem):
+    fetcher = serve("bs-fixture-benign", {"1.0.0": build("bs-fixture-benign")})
+    tarball = next(u for u in fetcher.responses if u.endswith(".tgz"))
+    fetcher.responses[tarball] = FetchError("network error")
+    run = run_scan("bs-fixture-benign", config, POLICY, "developer", fetcher=fetcher, now=NOW)
+    identity = replace(run.acquisition.identity, package_manager=manager)
+    run = replace(
+        run,
+        acquisition=replace(run.acquisition, identity=identity),
+        evaluation=replace(run.evaluation, identity=identity),
+    )
+    report = build_report(run, config, POLICY)
+    assert (report["package_manager"], report["package"]["ecosystem"]) == (manager, ecosystem)
+    assert f"({manager}, registry, developer mode)" in render_text(report)
 
 
 # Attacker-controlled text
@@ -412,12 +451,28 @@ def test_a_bare_word_is_never_a_file(tmp_path, monkeypatch):
 # The committed sample
 
 
+def without_archive_bytes(report):
+    """The report with its archive's hashes and size replaced wherever they appear.
+
+    zlib builds compress the same files to different bytes, so these values can differ between a
+    machine that runs the test and the one that wrote the sample.
+    """
+    package = report["package"]
+    body = json.dumps(report)
+    body = body.replace(package["integrity"], "<sri>").replace(package["sha256"], "<sha256>")
+    body = body.replace(f"{package['size_bytes']} bytes downloaded", "<size> bytes downloaded")
+    stable = json.loads(body)
+    stable["package"]["size_bytes"] = 0
+    return stable
+
+
 def test_sample_report_is_current(monkeypatch):
     monkeypatch.chdir(ROOT)
     committed = json.loads((ROOT / SAMPLE_PATH).read_text(encoding="utf-8"))
     fresh = sample_report()
     committed["tool"]["version"] = fresh["tool"]["version"]
-    assert fresh == committed, "rebuild it: python -m tests.fixtures.report_sample"
+    current, stored = without_archive_bytes(fresh), without_archive_bytes(committed)
+    assert current == stored, "rebuild it: python -m tests.fixtures.report_sample"
 
 
 def test_sample_report_meets_the_contract():

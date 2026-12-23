@@ -9,6 +9,7 @@ import gzip
 import json
 from datetime import UTC, datetime
 
+import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -18,6 +19,7 @@ from boomstack.acquisition.integrity import verify
 from boomstack.acquisition.unpack import read_archive
 from boomstack.advisories import AdvisoryCache, InvalidAnswer, OsvClient, parse_osv_page
 from boomstack.config import load_config
+from boomstack.ecosystems.npm.history import package_history
 from boomstack.ecosystems.npm.registry import (
     PackageNotFound,
     RegistryError,
@@ -33,6 +35,7 @@ from boomstack.plugins.base import AnalysisContext, run_plugins
 from boomstack.plugins.builtin.metadata_anomaly import MetadataAnomalyPlugin
 from boomstack.plugins.registry import builtin_plugins
 from boomstack.policy.engine import PolicyError, load_policy
+from boomstack.untrusted import MAX_JSON_DEPTH, parse_json
 from tests.conftest import REGISTRY, FakeFetcher
 from tests.fixtures.build_fixtures import Member, build, make_tgz
 
@@ -224,7 +227,8 @@ def test_metadata_plugin_never_fails_on_arbitrary_history(doc, version):
         return
     contents = read_archive(build("bs-fixture-benign"), CONFIG.limits)
     identity = PackageIdentity("npm", "express", version, REGISTRY)
-    context = AnalysisContext(identity, contents, extract(contents, CONFIG.limits), doc, NOW)
+    history = package_history(doc, version)
+    context = AnalysisContext(identity, contents, extract(contents, CONFIG.limits), history, NOW)
     list(MetadataAnomalyPlugin().analyse(context))
 
 
@@ -292,7 +296,7 @@ class _Session:
 )
 def test_osv_lookup_always_ends_in_a_result(status, body):
     osv = OsvClient(connect_timeout_s=1, read_timeout_s=1, session=_Session(status, body))
-    result = osv.lookup("express", "5.2.1")
+    result = osv.lookup(PackageIdentity("npm", "express", "5.2.1", REGISTRY))
     assert result.status in ("ok", "failed")
     if result.status == "failed":
         assert result.failure_signal in ("advisory.unreachable", "advisory.invalid_answer")
@@ -303,7 +307,7 @@ def test_osv_lookup_always_ends_in_a_result(status, body):
 def test_advisory_cache_reader_never_raises(content, tmp_path_factory):
     path = tmp_path_factory.mktemp("cache") / "osv-cache.json"
     path.write_bytes(content)
-    cached = AdvisoryCache(path).load("express", "5.2.1")
+    cached = AdvisoryCache(path).load(PackageIdentity("npm", "express", "5.2.1", REGISTRY))
     assert cached is None or isinstance(cached, tuple)
 
 
@@ -316,3 +320,22 @@ def test_policy_loader_only_raises_policy_errors(text, tmp_path_factory):
         load_policy(path)
     except PolicyError:
         return
+
+
+@pytest.mark.parametrize(("opening", "closing"), [("[", "]"), ('{"a":', "}")])
+def test_json_nesting_has_the_same_limit_on_every_python(opening, closing):
+    def nested(depth):
+        return opening * (depth - 1) + "[]" + closing * (depth - 1)
+
+    parse_json(nested(MAX_JSON_DEPTH))
+    for depth in (MAX_JSON_DEPTH + 1, 100_000):
+        with pytest.raises(ValueError, match="too deep"):
+            parse_json(nested(depth))
+
+
+@pytest.mark.parametrize("use_tree", [True, False])
+def test_digits_of_other_scripts_do_not_stop_the_analysis(use_tree):
+    # A digit that is not ASCII is not part of an address, and must not end the scan either.
+    source = "a = '1.1.1.\u0663'; b = '192.0.2.\uff11'; require('child_process');"
+    found = analyse_js("package/a.js", source, use_tree=use_tree).observations
+    assert [o.detail for o in found] == ["child_process"]

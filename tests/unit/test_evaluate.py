@@ -1,6 +1,11 @@
 """The whole chain on the harmless test packages: acquisition, features, plugins, risk, policy."""
 
 import json
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -9,6 +14,8 @@ from boomstack.acquisition.acquire import acquire_local, acquire_registry
 from boomstack.acquisition.fetch import FetchError
 from boomstack.ecosystems.npm.spec import parse_spec
 from boomstack.evaluate import evaluate
+from boomstack.features.extraction import run_extractor
+from boomstack.models import PackageIdentity
 from boomstack.policy.engine import load_policy
 from tests.conftest import REGISTRY, FakeFetcher, packument, serve
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest
@@ -106,14 +113,55 @@ def test_tampered_download_is_blocked_without_being_read(config):
 def test_unreachable_registry_is_never_allowed(config, mode, action):
     fetcher = FakeFetcher({f"{REGISTRY}/express": FetchError("network error")})
     acquisition = acquire_registry(parse_spec("express"), config, fetcher)
-    result = evaluate(acquisition, config, POLICY, mode, requested_name="express", now=NOW)
-    assert result.identity.name == "express"
+    result = evaluate(acquisition, config, POLICY, mode, now=NOW)
+    assert (result.identity.name, result.identity.version) == ("express", "unknown")
+    assert (result.assessment.band, result.decision.action) == ("unknown", action)
+
+
+@pytest.mark.parametrize(
+    ("package", "rule_id"),
+    [("bs-fixture-benign@1.0.0", "blocked-version"), ("bs-fixture-benign@2.0.0", None)],
+)
+def test_a_block_on_one_version_holds_when_its_download_fails(config, tmp_path, package, rule_id):
+    path = tmp_path / "policy.toml"
+    path.write_text(
+        f"""
+version = "test"
+[[rule]]
+id = "blocked-version"
+when = {{ package = "{package}" }}
+action = "block"
+[[rule]]
+id = "otherwise"
+action = "warn"
+""",
+        encoding="utf-8",
+    )
+    fetcher = serve("bs-fixture-benign", {"1.0.0": build("bs-fixture-benign")})
+    tarball = next(u for u in fetcher.responses if u.endswith(".tgz"))
+    fetcher.responses[tarball] = FetchError("network error")
+    acquisition = acquire_registry(parse_spec("bs-fixture-benign"), config, fetcher)
+    result = evaluate(acquisition, config, load_policy(path), "developer", now=NOW)
+    assert result.identity.spec == "bs-fixture-benign@1.0.0"
+    assert result.decision.rule_id == (rule_id or "otherwise")
+
+
+@pytest.mark.parametrize(("mode", "action"), [("developer", "warn"), ("ci", "block")])
+def test_a_package_the_plugins_do_not_cover_is_never_allowed(config, tmp_path, mode, action):
+    path = tmp_path / "p.tgz"
+    path.write_bytes(build("bs-fixture-benign"))
+    acquisition = acquire_local(path, config)
+    assert evaluate(acquisition, config, POLICY, mode, now=NOW).decision.action == "allow"
+
+    unfamiliar = replace(acquisition, identity=PackageIdentity("pip", "demo", "1.0.0", ""))
+    result = evaluate(unfamiliar, config, POLICY, mode, now=NOW)
     assert (result.assessment.band, result.decision.action) == ("unknown", action)
 
 
 def test_failing_mandatory_plugin_leaves_the_scan_incomplete(config, tmp_path):
     class Broken:
         id, version, mandatory, summary = "broken", "0", True, "fails"
+        ecosystems = frozenset({"npm"})
 
         def analyse(self, context):
             raise RuntimeError("bug")
@@ -217,3 +265,65 @@ def test_a_hook_that_runs_unanalysed_code_is_never_allowed(config, tmp_path, mod
     result = evaluate(acquire_local(path, config), config, POLICY, mode, now=NOW)
     assert "hooks.runs_unreadable" in {f.signal_id for f in result.assessment.findings}
     assert (result.assessment.band, result.decision.action) == ("high", action)
+
+
+def test_deeply_nested_source_does_not_end_the_process(tmp_path):
+    # The parser recurses in native code, so without a larger stack this input kills the process.
+    # It runs in one of its own, because a failure here would otherwise take pytest with it.
+    source = b"{a:" * 100_000
+    tarball = tmp_path / "deep.tgz"
+    tarball.write_bytes(
+        make_tgz([Member("package/package.json", manifest("p")), Member("package/a.js", source)])
+    )
+    program = (
+        "import sys\n"
+        "from boomstack.config import load_config\n"
+        "from boomstack.policy.engine import load_policy\n"
+        "from boomstack.scan import run_scan\n"
+        "run = run_scan(sys.argv[1], load_config(), load_policy(), 'developer')\n"
+        "print(run.evaluation.extraction.files_analysed)\n"
+    )
+    done = subprocess.run(  # noqa: S603 - this interpreter and a program written above
+        [sys.executable, "-c", program, str(tarball)], capture_output=True, text=True, timeout=120
+    )
+    assert (done.returncode, done.stdout.strip()) == (0, "1"), done.stderr
+
+
+def test_an_extractor_failure_is_raised_and_the_stack_size_restored(config):
+    before = threading.stack_size()
+
+    def broken(contents, limits):
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        run_extractor(broken, None, config.limits)
+    assert threading.stack_size() == before
+
+
+def test_extractors_started_together_do_not_mix_up_the_stack_size(config, monkeypatch):
+    set_size = threading.stack_size
+    before = set_size()
+    sizes = []
+
+    def slow_to_return(size):
+        previous = set_size(size)
+        sizes.append(size)
+        time.sleep(0.1)  # long enough for the other caller to change it too, if it could
+        return previous
+
+    monkeypatch.setattr(threading, "stack_size", slow_to_return)
+    callers = [
+        threading.Thread(target=run_extractor, args=(lambda *_: None, None, config.limits))
+        for _ in range(2)
+    ]
+    try:
+        for caller in callers:
+            caller.start()
+        for caller in callers:
+            caller.join()
+        assert set_size() == before
+    finally:
+        set_size(before)
+    enlarged = sizes[0]
+    assert enlarged > before
+    assert sizes == [enlarged, before, enlarged, before]

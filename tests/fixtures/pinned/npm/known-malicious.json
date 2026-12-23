@@ -1,0 +1,232 @@
+{
+  "report": {
+    "schema": "boomstack.report/v1",
+    "generated_at": "2026-12-09T12:00:00.000Z",
+    "tool": {
+      "name": "boomstack",
+      "version": "0.0.0"
+    },
+    "command": "scan",
+    "mode": "developer",
+    "target": {
+      "kind": "registry",
+      "spec": "bs-fixture-benign@1.0.0",
+      "path": null
+    },
+    "package": {
+      "ecosystem": "npm",
+      "name": "bs-fixture-benign",
+      "version": "1.0.0",
+      "registry": "https://registry.npmjs.org",
+      "tarball_url": "https://registry.npmjs.org/bs-fixture-benign/-/bs-fixture-benign-1.0.0.tgz",
+      "integrity": "sha512-IoEyA7gLRR5Nht0t3d6qKd38nYZ22eb9cTjV348Jl9QK97Q6UV4f++9LkxXKNL20YrREY5VaXZDytuSIBFjywg==",
+      "integrity_source": "registry",
+      "integrity_verified": false,
+      "sha256": null,
+      "size_bytes": null,
+      "file_count": null
+    },
+    "stages": [
+      {
+        "id": "interception",
+        "label": "Interception",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "scan bs-fixture-benign@1.0.0"
+      },
+      {
+        "id": "resolution",
+        "label": "Resolution",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "bs-fixture-benign@1.0.0 -> 1.0.0"
+      },
+      {
+        "id": "advisories",
+        "label": "Advisory lookup",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "OSV lists bs-fixture-benign@1.0.0 as malicious (MAL-0000-1)"
+      },
+      {
+        "id": "acquisition",
+        "label": "Acquisition",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "not downloaded: OSV lists it as malicious"
+      },
+      {
+        "id": "integrity",
+        "label": "Integrity",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "not run: an earlier stage stopped the scan"
+      },
+      {
+        "id": "features",
+        "label": "Features",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "not run: an earlier stage stopped the scan"
+      },
+      {
+        "id": "plugins",
+        "label": "Plugins",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "not run: an earlier stage stopped the scan"
+      },
+      {
+        "id": "rules",
+        "label": "Rule engine",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "none fired"
+      },
+      {
+        "id": "ml",
+        "label": "ML model",
+        "status": "disabled",
+        "duration_ms": 0,
+        "detail": "no trained model in this build"
+      },
+      {
+        "id": "risk",
+        "label": "Risk scoring",
+        "status": "warn",
+        "duration_ms": 0,
+        "detail": "score 0.85, band critical, scan incomplete"
+      },
+      {
+        "id": "policy",
+        "label": "Policy",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "block by rule block-known-malicious"
+      },
+      {
+        "id": "install",
+        "label": "Install gate",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "scan does not install"
+      },
+      {
+        "id": "audit",
+        "label": "Audit log",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "no audit event written"
+      }
+    ],
+    "features": null,
+    "plugins": [],
+    "findings": [
+      {
+        "id": "f1",
+        "plugin_id": "known-malicious",
+        "plugin_version": "0.1.0",
+        "signal_id": "advisory.known_malicious",
+        "family": "advisory",
+        "group": "advisory",
+        "severity": "critical",
+        "confidence": 1.0,
+        "weight": 0.85,
+        "contribution": 0.85,
+        "in_script": false,
+        "counted": true,
+        "suppressed_by": null,
+        "explanation": "OSV lists bs-fixture-benign@1.0.0 as a malicious package (MAL-0000-1); it was not downloaded.",
+        "evidence": [
+          {
+            "kind": "url",
+            "location": "https://osv.dev/vulnerability/MAL-0000-1",
+            "excerpt": "Fixture: malicious code"
+          }
+        ]
+      }
+    ],
+    "risk": {
+      "score": 0.85,
+      "band": "critical",
+      "complete": false,
+      "incomplete_reasons": [
+        "the package was not downloaded: OSV lists it as malicious"
+      ],
+      "components": {
+        "s_rule": 0.0,
+        "s_plugin": 0.85,
+        "s_ml": null
+      },
+      "aggregation": "max(s_rule, s_plugin)",
+      "ml": {
+        "enabled": false,
+        "reason": "no trained model in this build"
+      },
+      "family_scores": {
+        "advisory": 0.85
+      },
+      "rules_fired": [],
+      "thresholds": {
+        "medium": 0.2,
+        "t1": 0.4,
+        "t2": 0.75,
+        "calibrated": false
+      },
+      "reasons": [
+        "advisory.known_malicious (critical) at https://osv.dev/vulnerability/MAL-0000-1",
+        "the scan is incomplete: some checks did not finish"
+      ]
+    },
+    "decision": {
+      "action": "block",
+      "rule_id": "block-known-malicious",
+      "policy_version": "default-0.2",
+      "policy_source": "builtin",
+      "policy_sha256": "9729ce8ce0491a9af69055762f638b10448a2ad66e74b8470c133c227c04ff01",
+      "exception_id": null,
+      "confirmed_by_user": null,
+      "effective_action": "block"
+    },
+    "install": null,
+    "limitations": [
+      "The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
+      "No machine-learning model is used in this version: the score comes from rules and plugins only.",
+      "Only this package was checked; its dependencies were not scanned.",
+      "Nothing was installed: scan only downloads and reads the package.",
+      "The package contents were not analysed because acquisition did not finish."
+    ],
+    "exit_code": 4,
+    "duration_ms": 0
+  },
+  "text": [
+    "BOOM STACK scan: bs-fixture-benign@1.0.0 (npm, registry, developer mode)",
+    "Integrity: NOT verified against registry.npmjs.org",
+    "Advisory:  OSV lists bs-fixture-benign@1.0.0 as malicious (MAL-0000-1)",
+    "Verdict:   BLOCK   rule block-known-malicious, policy default-0.2 (builtin)",
+    "Risk:      0.85 of 1, band critical   (warn at 0.40, block at 0.75; placeholder thresholds)",
+    "           s_rule 0.00   s_plugin 0.85   s_ml disabled   (s = max(s_rule, s_plugin))",
+    "           incomplete: the package was not downloaded: OSV lists it as malicious",
+    "Pipeline:  interception ok > resolution ok > advisories ok > acquisition skipped >",
+    "           integrity skipped > features skipped > plugins skipped > rules ok > ml disabled >",
+    "           risk warn > policy ok > install skipped > audit skipped",
+    "",
+    "Findings: 1 (1 counted in the score)",
+    "  CRITICAL advisory.known_malicious  https://osv.dev/vulnerability/MAL-0000-1",
+    "           OSV lists bs-fixture-benign@1.0.0 as a malicious package (MAL-0000-1); it was not downloaded.",
+    "           > Fixture: malicious code",
+    "",
+    "Top reasons:",
+    "  - advisory.known_malicious (critical) at https://osv.dev/vulnerability/MAL-0000-1",
+    "  - the scan is incomplete: some checks did not finish",
+    "",
+    "Limitations:",
+    "  - The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
+    "  - No machine-learning model is used in this version: the score comes from rules and plugins only.",
+    "  - Only this package was checked; its dependencies were not scanned.",
+    "  - Nothing was installed: scan only downloads and reads the package.",
+    "  - The package contents were not analysed because acquisition did not finish.",
+    "",
+    "Exit code 4: blocked by policy"
+  ]
+}

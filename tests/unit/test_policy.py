@@ -1,7 +1,9 @@
 from datetime import date
+from importlib import resources
 
 import pytest
 
+from boomstack.ecosystems.reference import PackageReference
 from boomstack.models import (
     Evidence,
     PackageIdentity,
@@ -12,6 +14,7 @@ from boomstack.models import (
     Thresholds,
 )
 from boomstack.policy.engine import (
+    DEFAULT_POLICY_RESOURCE,
     PolicyError,
     apply_exceptions,
     decide,
@@ -154,6 +157,16 @@ def test_ci_warn_can_be_configured_to_allow(tmp_path):
         ('version = "t"\n[[rule]]\nid = "Bad Id"\naction = "allow"\n', "'id'"),
         ('version = "t"\n' + BASE_RULES + '[modes.ci]\nwarn = "warn"\n', "modes.ci.warn"),
         ('version = "t"\nrule = ]\nx = 1\n', "line 2"),
+        (
+            'version = "t"\n[[rule]]\nid = "x"\nwhen = { package = "PyPI:evil" }\n'
+            'action = "block"\n' + BASE_RULES,
+            "unknown ecosystem 'PyPI', expected 'npm:' or 'pypi:'",
+        ),
+        (
+            'version = "t"\n[[rule]]\nid = "x"\nwhen = { package = "evil\\n" }\n'
+            'action = "block"\n' + BASE_RULES,
+            "not a valid npm name",
+        ),
     ],
 )
 def test_invalid_policies_are_rejected_with_a_location(tmp_path, text, message):
@@ -178,6 +191,12 @@ def exception_policy(tmp_path, **fields):
     [
         ({"package": '"sharp"'}, "exact name@version"),
         ({"package": '"sharp@^0.33"'}, "exact name@version"),
+        ({"package": "7"}, "exact name@version"),
+        ({"package": '"sharp@"'}, "not an exact npm version"),
+        ({"package": '"requests@2.34"'}, "a name without a prefix is an npm package"),
+        ({"package": '"pip:requests@2.34.2"'}, "unknown ecosystem 'pip'"),
+        ({"package": '"pypi:requests"'}, "exact name@version"),
+        ({"package": '"pypi:requests@2.*"'}, "not an exact pypi version"),
         ({"expires": None}, "missing"),
         ({"reason": '""'}, "reason"),
         ({"allow_signals": "[]"}, "non-empty"),
@@ -258,7 +277,59 @@ def test_applied_exceptions_are_named_in_the_decision(tmp_path):
 
 def test_scoped_package_exceptions(tmp_path):
     policy = load_policy(exception_policy(tmp_path, package='"@img/sharp@0.33.5"'))
-    assert policy.exceptions[0].name == "@img/sharp"
+    assert policy.exceptions[0].package == PackageReference("npm", "@img/sharp", "0.33.5")
+
+
+@pytest.mark.parametrize(
+    ("package", "manager", "waived"),
+    [
+        ("requests@2.34.2", "npm", True),
+        ("requests@2.34.2", "bun", True),
+        ("requests@2.34.2", "pip", False),
+        ("npm:requests@2.34.2", "npm", True),
+        ("npm:requests@2.34.2", "pip", False),
+        ("pypi:requests@2.34.2", "npm", False),
+        ("pypi:requests@2.34.2", "bun", False),
+        ("pypi:requests@2.34.2", "pip", True),
+        ("pypi:requests@2.34.1", "pip", False),
+    ],
+)
+def test_an_exception_holds_in_one_ecosystem_only(tmp_path, package, manager, waived):
+    policy = load_policy(exception_policy(tmp_path, package=f'"{package}"'))
+    identity = PackageIdentity(manager, "requests", "2.34.2", "https://registry.example")
+    result = apply_exceptions(
+        policy, identity, [finding("hooks.present")], TODAY, identity_verified=True
+    )
+    assert bool(result.applied) is waived
+    assert bool(result.findings) is not waived
+
+
+@pytest.mark.parametrize(
+    ("package", "manager", "name", "version", "blocked"),
+    [
+        ("evil", "npm", "evil", "1.0.0", True),
+        ("evil", "pip", "evil", "1.0.0", False),
+        ("pypi:evil", "npm", "evil", "1.0.0", False),
+        ("pypi:evil", "pip", "evil", "1.0.0", True),
+        # A block has to hold for every spelling PyPI treats as the same project and version.
+        ("pypi:Evil_Pkg", "pip", "evil-pkg", "1.0.0", True),
+        ("pypi:evil-pkg@1.0", "pip", "Evil.Pkg", "1.0.0", True),
+        ("pypi:evil-pkg@1.0", "pip", "evil-pkg", "1.0.1", False),
+    ],
+)
+def test_a_package_rule_holds_in_one_ecosystem_only(
+    tmp_path, package, manager, name, version, blocked
+):
+    policy = load_policy(
+        write(
+            tmp_path,
+            f'version = "t"\n[[rule]]\nid = "deny"\nwhen = {{ package = "{package}" }}\n'
+            'action = "block"\n' + BASE_RULES,
+        )
+    )
+    package_scanned = assessment(identity=PackageIdentity(manager, name, version, ""))
+    decision = decide(policy, package_scanned, "developer", identity_verified=False)
+    assert (decision.rule_id == "deny") is blocked
 
 
 @pytest.mark.parametrize(
@@ -278,3 +349,9 @@ def test_detect_mode(flag, env, mode):
 def test_unreadable_policy_file(tmp_path):
     with pytest.raises(PolicyError, match="cannot read"):
         load_policy(tmp_path / "missing.toml")
+
+
+def test_the_built_in_policy_has_the_same_bytes_on_every_system():
+    # Its sha256 is in every report, so a checkout that converts line endings would change it.
+    raw = resources.files("boomstack").joinpath(DEFAULT_POLICY_RESOURCE).read_bytes()
+    assert b"\r" not in raw

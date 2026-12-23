@@ -1,1 +1,1 @@
-"""Ecosystem-specific resolution (npm today)."""
+"""What differs between package ecosystems: names, versions and registries."""

@@ -7,6 +7,7 @@
   },
   "command": "scan",
   "mode": "developer",
+  "package_manager": "npm",
   "target": {
     "kind": "registry",
     "spec": "bs-fixture-install-remote@1.0.0",

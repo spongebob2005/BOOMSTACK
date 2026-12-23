@@ -12,6 +12,7 @@ from datetime import date
 import pytest
 
 from boomstack.acquisition.unpack import read_archive
+from boomstack.ecosystems.reference import PackageReference
 from boomstack.features.js_ast import MAX_OBSERVATIONS_PER_FILE, analyse_js
 from boomstack.features.npm_extract import extract
 from boomstack.features.schema import (
@@ -24,6 +25,7 @@ from boomstack.features.schema import (
     KIND_SCRIPT_RUNS_JS,
     KIND_SCRIPT_RUNS_UNREADABLE,
     KIND_SENSITIVE_PATH,
+    Observation,
 )
 from boomstack.features.scripts import analyse_scripts
 from boomstack.models import Evidence, PackageIdentity, PluginFinding, Severity
@@ -70,7 +72,41 @@ def install_time_modules(extraction):
     return {o.detail for o in extraction.observations if o.kind == KIND_MODULE and o.in_script}
 
 
+def judged(members, config):
+    """What the plugin that judges code finds, as signal -> severity."""
+    data = make_tgz(members)
+    contents = read_archive(data, config.limits)
+    identity = PackageIdentity("npm", "p", "1.0.0", "")
+    ctx = AnalysisContext(identity, contents, extract(contents, config.limits), None, None)
+    return {f.signal_id: f.severity for f in CodeBehaviourPlugin().analyse(ctx)}
+
+
+def test_an_observation_must_say_what_capability_it_shows():
+    # Left out, it would read as "none", and the plugin that judges code would ignore it.
+    with pytest.raises(TypeError, match="capability"):
+        Observation("js.eval", "package/a.js", 1, "eval(x)")
+
+
 # Hook commands
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "require('child_process').exec('echo harmless')",
+        "require('https').get('https://192.0.2.1/x')",
+        "eval(process.env.X)",
+        "var _0x1a2b = 1",
+        "require('fs').readFileSync('.npmrc')",
+    ],
+)
+def test_code_inside_a_hook_is_judged_like_code_in_a_file_the_hook_runs(config, code):
+    expected = judged(hooked("node a.js", Member("package/a.js", code.encode())), config)
+    assert expected
+    script = f"node <<EOF\n{code}\nEOF\n".encode()
+    assert judged(hooked(f'node -e "{code}"'), config) == expected
+    assert judged(hooked(f'echo "{code}" | node'), config) == expected
+    assert judged(hooked("sh a.sh", Member("package/a.sh", script)), config) == expected
 
 
 @pytest.mark.parametrize(
@@ -400,7 +436,11 @@ def test_archive_and_analysis_signals_cannot_be_waived(tmp_path, signal):
 def test_a_non_waivable_signal_is_kept_even_by_an_unvalidated_exception():
     policy = dataclasses.replace(
         load_policy(),
-        exceptions=(PolicyException("x", "p", "1.0.0", ("archive.*",), "r", date(2027, 1, 1)),),
+        exceptions=(
+            PolicyException(
+                "x", PackageReference("npm", "p", "1.0.0"), ("archive.*",), "r", date(2027, 1, 1)
+            ),
+        ),
     )
     finding = PluginFinding(
         "t", "1", "finding", "archive.link", Severity.MEDIUM, 1.0, (Evidence("file", "a"),)

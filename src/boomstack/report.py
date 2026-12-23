@@ -74,7 +74,7 @@ _NOT_RUN = "not run: an earlier stage stopped the scan"
 LOCAL_ADVISORY_NOTE = "local file: not looked up, because its name is only its own claim"
 ML_REASON = "no trained model in this build"
 _STATUS_ORDER: tuple[StageStatus, ...] = ("disabled", "skipped", "ok", "warn", "failed")
-_SHA1_HEX_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
+_SHA1_HEX_RE = re.compile(r"^[0-9a-f]{40}\Z", re.IGNORECASE)
 _HOOKS_FAMILY = "hooks"
 SCAN_ONLY_NOTE = "Nothing was installed: scan only downloads and reads the package."
 
@@ -102,6 +102,7 @@ def build_report(run: ScanRun, config: Config, policy: Policy) -> dict[str, Any]
         "tool": {"name": TOOL_NAME, "version": __version__},
         "command": "scan",
         "mode": run.mode,
+        "package_manager": run.evaluation.identity.package_manager,
         "target": {"kind": run.target.kind, "spec": run.target.spec, "path": run.target.path},
         "package": _package(run),
         "stages": _stages(run, config),
@@ -200,7 +201,7 @@ def _package(run: ScanRun) -> dict[str, Any] | None:
 
     if artifact is None:  # resolved, but the download failed: no bytes to describe
         return {
-            "ecosystem": "npm",
+            "ecosystem": acquisition.identity.ecosystem,
             "name": resolution.name,
             "version": resolution.version,
             "registry": run.evaluation.identity.registry or None,
@@ -307,7 +308,11 @@ def _stages(run: ScanRun, config: Config) -> list[dict[str, Any]]:
     else:
         unread = len(extraction.regex_only) + len(extraction.files_without_text)
         detail = (
-            _plural(extraction.js_files_analysed, "JavaScript file", "JavaScript files")
+            _plural(
+                extraction.files_analysed,
+                f"{extraction.language} file",
+                f"{extraction.language} files",
+            )
             + f" analysed, {len(extraction.features.values)} features"
         )
         if unread:
@@ -325,7 +330,7 @@ def _stages(run: ScanRun, config: Config) -> list[dict[str, Any]]:
         status: StageStatus = "ok"
         if any(o.mandatory for o in errors):
             status = "failed"
-        elif errors:
+        elif errors or not plugin_run.complete:
             status = "warn"
         ran = sum(1 for o in outcomes if o.status == "ok")
         skipped = sum(1 for o in outcomes if o.status == "skipped")
@@ -484,9 +489,10 @@ def _incomplete_reasons(run: ScanRun) -> list[str]:
         reasons.append("the tarball's package.json names a different package or version")
     if evaluation.plugin_run is not None:
         reasons.extend(
-            f"mandatory plugin {o.id} failed: {o.detail}"
+            f"mandatory plugin {o.id} {'failed' if o.status == 'error' else 'did not run'}: "
+            f"{o.detail}"
             for o in evaluation.plugin_run.outcomes
-            if o.status == "error" and o.mandatory
+            if o.unfinished
         )
     return reasons or ["some checks did not finish"]
 
@@ -572,14 +578,15 @@ def _limitations(run: ScanRun, config: Config) -> list[str]:
     if extraction is None:
         notes.append("The package contents were not analysed because acquisition did not finish.")
     else:
+        language = extraction.language
         if extraction.regex_only:
             count = _plural(
-                len(extraction.regex_only), "JavaScript file was", "JavaScript files were"
+                len(extraction.regex_only), f"{language} file was", f"{language} files were"
             )
             notes.append(f"{count} too large or unparseable and got only a pattern check.")
         if extraction.files_without_text:
             count = _plural(
-                len(extraction.files_without_text), "JavaScript file was", "JavaScript files were"
+                len(extraction.files_without_text), f"{language} file was", f"{language} files were"
             )
             notes.append(f"{count} not read because of size limits.")
     if evaluation.plugin_run is not None:
@@ -593,9 +600,12 @@ def _limitations(run: ScanRun, config: Config) -> list[str]:
 
 # Terminal view
 
-# C0 and C1 controls (newline and tab included: an excerpt is one line) and the bidirectional
-# formatting characters that can reorder what a terminal shows.
-_UNSAFE_RE = re.compile("[\x00-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]")
+# C0 and C1 controls (newline and tab included: an excerpt is one line), the line separators and
+# bidirectional formatting characters that can reorder what a terminal shows, and surrogates, which
+# a JSON escape can put into a string but no encoding can write.
+_UNSAFE_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]"
+)
 _MAX_TERMINAL_FINDINGS = 10
 _LINE_WIDTH = 100
 _STRONGEST_ALGORITHMS = ("sha512", "sha384", "sha256", "sha1")
@@ -625,7 +635,7 @@ _STAGE_STYLE = {
 
 
 def terminal_safe(text: str) -> str:
-    """Show control and bidirectional characters as escapes instead of letting them act."""
+    """Show control, bidirectional and surrogate characters as escapes, not as themselves."""
 
     def escape(match: re.Match[str]) -> str:
         code = ord(match.group())
@@ -691,7 +701,8 @@ def render_text(report: dict[str, Any], *, color: bool = False) -> str:
     where = "local file" if target["kind"] == "local" else "registry"
     command = report["command"]
     identity = paint(s(subject), {"fg": "cyan", "bold": True})
-    lines.append(f"BOOM STACK {command}: {identity} (npm, {where}, {report['mode']} mode)")
+    manager = report["package_manager"]
+    lines.append(f"BOOM STACK {command}: {identity} ({manager}, {where}, {report['mode']} mode)")
     integrity_text, integrity_style = _integrity_line(package)
     lines.append(f"Integrity: {paint(integrity_text, integrity_style)}")
     advisory = next((st for st in report["stages"] if st["id"] == "advisories"), None)
@@ -774,7 +785,7 @@ def render_text(report: dict[str, Any], *, color: bool = False) -> str:
     if install is not None:
         stage = next(st for st in report["stages"] if st["id"] == "install")
         lines.append("")
-        command_line = " ".join(["npm", *install["argv"][1:]])
+        command_line = " ".join([report["package_manager"], *install["argv"][1:]])
         if install["attempted"]:
             lines.append(f"Install:   ran {s(command_line)}")
             lines.append(f"           {s(stage['detail'])}")

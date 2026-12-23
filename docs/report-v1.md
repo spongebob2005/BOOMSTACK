@@ -20,11 +20,12 @@ section populated).
 | `tool` | object | `{ name: "boomstack", version }` |
 | `command` | `"scan" \| "install"` | |
 | `mode` | `"developer" \| "ci"` | |
+| `package_manager` | `"npm"` | The one that would install the package; present even when `package` is null. `"bun"` and `"pip"` are reserved. Reports written before this field was added do not have it |
 | `target` | object | `{ kind: "registry" \| "local", spec: string \| null, path: string \| null }` |
 | `package` | object \| null | null only if resolution failed (6.2) |
 | `stages` | array | Ordered pipeline stages (6.3); always all ids, in order |
 | `features` | object \| null | `{ schema, extractor_version, values: { key: bool \| int } }` |
-| `plugins` | array | `{ id, version, mandatory, status, duration_ms, error: string \| null }`; status `"finding" \| "no_finding" \| "skipped" \| "error"` |
+| `plugins` | array | `{ id, version, mandatory, status, duration_ms, error: string \| null }`; status `"finding" \| "no_finding" \| "skipped" \| "error"`. A mandatory plugin that was skipped or failed leaves the scan incomplete |
 | `findings` | array | 6.4; ordered by contribution, descending, ties by signal_id then location |
 | `risk` | object | 6.5 |
 | `decision` | object | 6.6 |
@@ -35,7 +36,7 @@ section populated).
 
 ### 6.2 `package`
 
-`ecosystem` ("npm"), `name`, `version` (exact), `registry` (URL or null for local), `tarball_url` (or null),
+`ecosystem` (`"npm"`; `"pypi"` is reserved), `name`, `version` (exact), `registry` (URL or null for local), `tarball_url` (or null),
 `integrity` (SSRI string), `integrity_source` (`"registry" | "computed"`), `integrity_verified` (bool; false
 for local files and for mismatches), `sha256`, `size_bytes`, `file_count`.
 

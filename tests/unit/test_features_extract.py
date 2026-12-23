@@ -10,6 +10,7 @@ from boomstack.features.schema import (
     KIND_HOOK,
     KIND_SCRIPT_RUNS_UNREADABLE,
     MALPACDETECTOR_KEYS,
+    Capability,
 )
 from tests.fixtures.build_fixtures import FIXTURES, Member, build, make_tgz, manifest
 
@@ -86,6 +87,21 @@ def test_large_files_get_the_regex_pass_and_unread_files_are_listed(config):
     assert extraction.regex_only == ("package/big.js",)
     assert "useEval" in on(extraction)
     assert extraction.files_without_text == ("package/b.js",)
+
+
+def test_capabilities_survive_from_the_file_to_the_extraction(config):
+    source = b"require('child_process'); eval(x); require('./lib/b');\n"
+    members = [
+        Member("package/package.json", manifest("p", scripts={"postinstall": "node a.js"})),
+        Member("package/a.js", source),
+        Member("package/lib/b.js", b"require('https');\n"),
+    ]
+    found = {(o.path, o.capability, o.in_script) for o in run(members, config).observations}
+    assert {
+        ("package/a.js", Capability.PROCESS, True),
+        ("package/a.js", Capability.DYNAMIC_CODE, True),
+        ("package/lib/b.js", Capability.NETWORK, True),
+    } <= found
 
 
 def test_extraction_is_deterministic(config):

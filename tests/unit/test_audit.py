@@ -7,7 +7,9 @@ import stat
 import pytest
 from click.testing import CliRunner
 
-from boomstack import audit, cli
+from boomstack import audit, cli, commands, scan
+from boomstack.ecosystems.npm.spec import SpecError
+from tests.conftest import serve
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest, text
 
 
@@ -41,6 +43,7 @@ def test_a_scan_appends_one_event_that_matches_the_report(runner, tmp_path, audi
     assert event["schema"] == "boomstack.audit/v2"
     assert event["exit_code"] == report["exit_code"] == result.exit_code == 4
     assert event["decision"]["action"] == "block"
+    assert event["package_manager"] == report["package_manager"] == "npm"
     assert event["decision"]["policy_sha256"] == report["decision"]["policy_sha256"]
     assert event["package"]["sha256"] == report["package"]["sha256"]
     assert event["risk"]["rules_fired"] == [r["id"] for r in report["risk"]["rules_fired"]]
@@ -149,6 +152,7 @@ def test_a_usage_error_is_logged_with_its_type_only(runner, audit_log):
     assert event["exit_code"] == 2
     assert event["error"] == "SpecError"
     assert event["mode"] == "developer"
+    assert event["package_manager"] == "npm"
     assert "message" not in event
     # The target is kept so an auditor can see what was refused, but no error message is.
     assert set(event) == {
@@ -158,6 +162,7 @@ def test_a_usage_error_is_logged_with_its_type_only(runner, audit_log):
         "tool",
         "command",
         "mode",
+        "package_manager",
         "target",
         "error",
         "exit_code",
@@ -168,12 +173,53 @@ def test_an_internal_error_is_logged(runner, audit_log, monkeypatch):
     def broken(*args, **kwargs):
         raise KeyError("secret detail")
 
-    monkeypatch.setattr(cli, "run_scan", broken)
+    monkeypatch.setattr(commands, "run_scan", broken)
     result = runner.invoke(cli.main, ["scan", "express"])
     assert result.exit_code == 1
     [event] = events(audit_log)
     assert event["error"] == "KeyError"
     assert "secret detail" not in audit_log.read_text(encoding="ascii")
+
+
+@pytest.mark.parametrize("command", [["scan"], ["install", "npm"]])
+@pytest.mark.parametrize(
+    ("error", "exit_code"),
+    [(KeyboardInterrupt(), 1), (SpecError("bad", "invalid"), 2), (KeyError("bug"), 1)],
+)
+def test_a_run_without_a_report_still_names_the_package_manager(
+    runner, audit_log, monkeypatch, command, error, exit_code
+):
+    def stopped(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(commands, "run_scan", stopped)
+    result = runner.invoke(cli.main, [*command, "express"])
+    assert result.exit_code == exit_code
+    [event] = events(audit_log)
+    assert (event["command"], event["package_manager"]) == (command[0], "npm")
+
+
+@pytest.mark.parametrize("command", [["scan"], ["install", "npm"]])
+def test_an_unwritable_report_file_still_names_the_package_manager(
+    runner, tmp_path, audit_log, monkeypatch, command
+):
+    fetcher = serve("bs-fixture-benign", {"1.0.0": build("bs-fixture-benign")})
+    monkeypatch.setattr(scan, "RequestsFetcher", lambda *args, **kwargs: fetcher)
+    missing = tmp_path / "missing" / "report.json"
+    result = runner.invoke(
+        cli.main, [*command, "bs-fixture-benign@1.0.0", "--json-out", str(missing)]
+    )
+    assert result.exit_code == 2
+    [event] = events(audit_log)
+    assert event["error"] == "FileNotFoundError"
+    assert event["package_manager"] == "npm"
+
+
+def test_a_refused_install_names_the_package_manager(runner, tmp_path, audit_log):
+    path = tarball(tmp_path, "bs-fixture-benign")
+    assert runner.invoke(cli.main, ["install", "npm", path]).exit_code == 2
+    [event] = events(audit_log)
+    assert (event["error"], event["package_manager"]) == ("InstallError", "npm")
 
 
 def loose_log(tmp_path):

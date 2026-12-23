@@ -93,6 +93,8 @@ def test_registry_url_accepted(url):
         "https://registry.npmjs.org:99999",
         "https://registry.npm\tjs.org",
         "https://registry.npmjs.org/\r\nx",
+        "https://registry.npmjs.org\n",
+        "https://registry.npmjs.org/x\n",
         "https://registry.npmjs.org/ x",
         "https://registry.npmjs.org/\u00e9",
         "https://[bad",

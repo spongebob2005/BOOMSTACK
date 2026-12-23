@@ -1,4 +1,4 @@
-"""Findings for what the package's JavaScript can do, from its syntax trees.
+"""Findings for what a package's code can do, from the capabilities its extractor recognised.
 
 Each signal has two placeholder severities: one for ordinary code and one for code an install hook
 runs. Capabilities that installers routinely need (spawning a build tool, a download, reading the
@@ -13,51 +13,24 @@ rules can tell whether two signals sit in the same file.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 
-from ...features.schema import (
-    CRYPTO_MODULES,
-    FILE_SYSTEM_MODULES,
-    KIND_BASE64_STRING,
-    KIND_BYTE_STRING,
-    KIND_DYNAMIC_FUNCTION,
-    KIND_ENV,
-    KIND_EVAL,
-    KIND_IP,
-    KIND_MANGLED,
-    KIND_MODULE,
-    KIND_OS_CALL,
-    KIND_SENSITIVE_PATH,
-    NETWORK_MODULES,
-    PROCESS_MODULES,
-    Observation,
-)
+from ...features.schema import Capability, Observation
 from ...models import Evidence, PluginFinding, Severity
 from ..base import AnalysisContext, evidence_of, make_finding
 
-Match = Callable[[Observation], bool]
-
-
-def _module(names: frozenset[str]) -> Match:
-    return lambda o: o.kind == KIND_MODULE and o.detail in names
-
-
-def _kinds(*kinds: str) -> Match:
-    return lambda o: o.kind in kinds
-
-
-# signal -> (match, severity, severity in install-time code, explanation)
-_SIGNALS: dict[str, tuple[Match, Severity, Severity, str]] = {
+# signal -> (capability, severity, severity in install-time code, explanation)
+_SIGNALS: dict[str, tuple[Capability, Severity, Severity, str]] = {
     # Command-line tools and build tools start processes all the time; at install time it is
     # still what native-binary installers do, so it is raised one level, not more.
     "exec.child_process": (
-        _module(PROCESS_MODULES),
+        Capability.PROCESS,
         Severity.LOW,
         Severity.MEDIUM,
         "The code can start other programs (child_process).",
     ),
     "net.outbound": (
-        _module(NETWORK_MODULES),
+        Capability.NETWORK,
         Severity.LOW,
         Severity.MEDIUM,
         "The code loads a network module.",
@@ -65,19 +38,19 @@ _SIGNALS: dict[str, tuple[Match, Severity, Severity, str]] = {
     # Large bundles carry addresses for ordinary reasons (DNS defaults, test data); a public
     # address in code that runs at install time is another matter.
     "net.ip_literal": (
-        _kinds(KIND_IP),
+        Capability.IP_LITERAL,
         Severity.LOW,
         Severity.HIGH,
         "The code contains a public IP address.",
     ),
     "env.read": (
-        _kinds(KIND_ENV),
+        Capability.ENVIRONMENT,
         Severity.INFO,
         Severity.LOW,
         "The code reads environment variables.",
     ),
     "fs.access": (
-        _module(FILE_SYSTEM_MODULES),
+        Capability.FILE_SYSTEM,
         Severity.INFO,
         Severity.INFO,
         "The code loads a file-system module.",
@@ -85,13 +58,13 @@ _SIGNALS: dict[str, tuple[Match, Severity, Severity, str]] = {
     # Tools legitimately name config files such as ".npmrc"; naming one in install-time code is
     # the credential-theft pattern.
     "fs.sensitive_path": (
-        _kinds(KIND_SENSITIVE_PATH),
+        Capability.SENSITIVE_PATH,
         Severity.LOW,
         Severity.HIGH,
         "The code names a credential or shell start-up file.",
     ),
     "os.fingerprint": (
-        _kinds(KIND_OS_CALL),
+        Capability.SYSTEM_INFO,
         Severity.LOW,
         Severity.LOW,
         "The code queries the operating system (os module).",
@@ -99,32 +72,32 @@ _SIGNALS: dict[str, tuple[Match, Severity, Severity, str]] = {
     # Bundlers, template engines and polyfills generate code at run time; eval combined with an
     # encoded payload is caught by a rule, and at install time it is raised to high.
     "code.dynamic_eval": (
-        _kinds(KIND_EVAL, KIND_DYNAMIC_FUNCTION),
+        Capability.DYNAMIC_CODE,
         Severity.LOW,
         Severity.HIGH,
         "The code runs strings as code (eval, new Function or vm).",
     ),
     # Minifiers shorten names but never produce _0x names; obfuscators do, so this is high.
     "obf.identifier_mangling": (
-        _kinds(KIND_MANGLED),
+        Capability.MANGLED_NAMES,
         Severity.HIGH,
         Severity.CRITICAL,
         "The code uses _0x-style names produced by obfuscators.",
     ),
     "obf.byte_string": (
-        _kinds(KIND_BYTE_STRING),
+        Capability.ESCAPED_TEXT,
         Severity.LOW,
         Severity.MEDIUM,
         "The code hides text as \\x byte escapes.",
     ),
     "obf.base64_payload": (
-        _kinds(KIND_BASE64_STRING),
+        Capability.ENCODED_PAYLOAD,
         Severity.LOW,
         Severity.HIGH,
         "The code carries a base64-encoded block of text or code.",
     ),
     "obf.crypto_or_compression": (
-        _module(CRYPTO_MODULES),
+        Capability.CRYPTO,
         Severity.INFO,
         Severity.LOW,
         "The code loads crypto or compression modules.",
@@ -139,17 +112,18 @@ class CodeBehaviourPlugin:
     id = "code-behaviour"
     version = "0.1.0"
     mandatory = True
+    ecosystems = frozenset({"npm"})
     summary = "JavaScript behaviour: processes, network, environment, dynamic code, obfuscation"
 
     def analyse(self, context: AnalysisContext) -> Iterable[PluginFinding]:
-        observations = [o for o in context.extraction.observations if o.kind.startswith("js.")]
+        observations = [o for o in context.extraction.observations if o.capability is not None]
         # Files where an encoded payload and dynamic code meet decide a deterministic rule, so
         # they are never among the files dropped by the per-signal cap.
-        encoded = {o.path for o in observations if o.kind == KIND_BASE64_STRING}
-        dynamic = {o.path for o in observations if o.kind in (KIND_EVAL, KIND_DYNAMIC_FUNCTION)}
+        encoded = {o.path for o in observations if o.capability == Capability.ENCODED_PAYLOAD}
+        dynamic = {o.path for o in observations if o.capability == Capability.DYNAMIC_CODE}
         decisive = encoded & dynamic
-        for signal, (match, severity, script_severity, explanation) in _SIGNALS.items():
-            matched = [o for o in observations if match(o)]
+        for signal, (capability, severity, script_severity, explanation) in _SIGNALS.items():
+            matched = [o for o in observations if o.capability == capability]
             if not matched:
                 continue
             # Install-time evidence first: it is what decides the severity.

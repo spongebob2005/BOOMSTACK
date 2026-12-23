@@ -19,7 +19,8 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Literal
 
-Ecosystem = Literal["npm"]
+Ecosystem = Literal["npm", "pypi"]
+PackageManager = Literal["npm", "bun", "pip"]
 Band = Literal["low", "medium", "high", "critical", "unknown"]
 Action = Literal["allow", "warn", "block"]
 Mode = Literal["developer", "ci"]
@@ -28,8 +29,13 @@ EvidenceKind = Literal["file", "manifest_field", "metadata", "url"]
 ArchiveEntryKind = Literal["file", "dir", "symlink", "hardlink", "special"]
 StageStatus = Literal["ok", "warn", "failed", "skipped", "disabled"]
 
+# npm and Bun install the same packages from the same registry, so they share an ecosystem.
+_ECOSYSTEMS: Mapping[PackageManager, Ecosystem] = MappingProxyType(
+    {"npm": "npm", "bun": "npm", "pip": "pypi"}
+)
+
 # Lowercase "family.name", e.g. "hooks.remote_exec"; both parts must be non-empty.
-_SIGNAL_ID_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$")
+_SIGNAL_ID_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\Z")
 
 # Long excerpts make reports unreadable and can carry whole payloads into logs and web pages.
 MAX_EXCERPT_CHARS = 200
@@ -70,10 +76,19 @@ def _check_unit_interval(name: str, value: float | None) -> None:
 
 @dataclass(frozen=True, slots=True)
 class PackageIdentity:
-    ecosystem: Ecosystem
+    package_manager: PackageManager  # the one that would install it
     name: str  # "@scope/name" allowed
     version: str  # always exact, never a range
     registry: str  # base URL actually used; empty for a local tarball
+
+    def __post_init__(self) -> None:
+        if self.package_manager not in _ECOSYSTEMS:
+            raise ValueError(f"unknown package manager: {self.package_manager!r}")
+
+    @property
+    def ecosystem(self) -> Ecosystem:
+        """Where the name is registered. Derived, so it cannot contradict the package manager."""
+        return _ECOSYSTEMS[self.package_manager]
 
     @property
     def spec(self) -> str:
@@ -97,6 +112,48 @@ class PackageArtifact:
     # top-level dependency, and archives are read in memory, so nothing is unpacked to disk.
     lock_path: str = ""
     is_direct: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class Timestamp:
+    at: datetime  # timezone-aware
+    text: str  # as the registry wrote it
+
+
+@dataclass(frozen=True, slots=True)
+class Release:
+    version: str
+    published: Timestamp | None = None
+    publisher: str | None = None  # the account that published it
+
+
+@dataclass(frozen=True, slots=True)
+class HistorySource:
+    """Where in the registry's answer each fact is found, so that evidence can point at it."""
+
+    created: str
+    published: str
+    releases: str
+    publisher: str
+    maintainers: str
+    repository: str
+
+
+@dataclass(frozen=True, slots=True)
+class PackageHistory:
+    """What a registry says about a package's past, in the same terms for every ecosystem.
+
+    None means that the registry does not say, or that what it said could not be read. That is
+    never evidence, of safety or of risk.
+    """
+
+    release: Release  # the version being scanned
+    releases: tuple[Release, ...]  # every published version, the scanned one included
+    created: Timestamp | None
+    maintainers: int | None
+    publisher_is_maintainer: bool | None
+    has_repository: bool | None
+    source: HistorySource
 
 
 @dataclass(frozen=True, slots=True)

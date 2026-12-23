@@ -1,31 +1,34 @@
 """Findings for package names that imitate a popular package.
 
-The name is compared with a dated list of popular npm names (``data/popular_npm.txt``) using the
-optimal string alignment form of Damerau-Levenshtein distance, which counts swapped neighbours
-as one edit. Short names have too many legitimate one-edit neighbours, so distance 1 is only
-reported against names of 4+ characters and distance 2 against names of 7+. A name on the list
-itself is never reported. A similar name is a reason to look, not proof: real, unrelated
-packages also have similar names.
+The name is compared with a dated list of popular names in the same ecosystem (the
+``data/popular_*.txt`` files) using the optimal string alignment form of Damerau-Levenshtein
+distance, which counts swapped neighbours as one edit. Short names have too many legitimate
+one-edit neighbours, so distance 1 is only reported against names of 4+ characters and distance 2
+against names of 7+. A name on the list itself is never reported. A similar name is a reason to
+look, not proof: real, unrelated packages also have similar names.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from functools import cache
 from importlib import resources
 
-from ...models import Evidence, PluginFinding, Severity
+from ...models import Ecosystem, Evidence, PluginFinding, Severity
 from ..base import AnalysisContext, SkipPlugin, make_finding
 
+# A name imitates one that is popular in its own ecosystem, so each has its own list. The plugin
+# covers exactly the ecosystems that have one.
+_POPULAR_LISTS: Mapping[Ecosystem, str] = {"npm": "data/popular_npm.txt"}
 _SEPARATORS_RE = re.compile(r"[-_.]")
 _MIN_LENGTH_DISTANCE_1 = 4
 _MIN_LENGTH_DISTANCE_2 = 7
 
 
 @cache
-def popular_names() -> tuple[str, ...]:
-    text = resources.files("boomstack").joinpath("data/popular_npm.txt").read_text("utf-8")
+def popular_names(ecosystem: Ecosystem) -> tuple[str, ...]:
+    text = resources.files("boomstack").joinpath(_POPULAR_LISTS[ecosystem]).read_text("utf-8")
     return tuple(
         line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")
     )
@@ -54,6 +57,7 @@ class TyposquatPlugin:
     id = "typosquat"
     version = "0.1.0"
     mandatory = False
+    ecosystems = frozenset(_POPULAR_LISTS)
     summary = "Package names one or two edits away from a popular package"
 
     def __init__(self, names: Sequence[str] | None = None) -> None:
@@ -63,7 +67,9 @@ class TyposquatPlugin:
         name = context.identity.name.lower()
         if name == "unknown":
             raise SkipPlugin("the package has no valid name to compare")
-        names = self._names if self._names is not None else popular_names()
+        names = self._names
+        if names is None:
+            names = popular_names(context.identity.ecosystem)
         if name in names:
             return
         squashed = _SEPARATORS_RE.sub("", name)

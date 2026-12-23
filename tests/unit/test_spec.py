@@ -4,6 +4,7 @@ from boomstack.ecosystems.npm.spec import (
     MAX_NAME_LENGTH,
     SpecError,
     encode_name,
+    is_exact_version,
     is_valid_name,
     parse_spec,
 )
@@ -101,8 +102,30 @@ def test_name_length_limit_includes_scope():
     assert not is_valid_name("@s/" + "a" * (MAX_NAME_LENGTH - 2))
 
 
+def test_a_trailing_newline_is_not_part_of_a_name_or_version():
+    # A registry can send one in a dist-tag; "$" in a pattern would let it through.
+    assert not is_valid_name("express\n")
+    assert not is_exact_version("5.2.1\n")
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\r", "\x0b", "\x1c", "\x85", "\u2028"])
+@pytest.mark.parametrize("spec", ["express", "express@5.2.1", "express@next", "@types/node"])
+def test_line_breaks_around_a_spec_are_refused_not_trimmed(spec, end):
+    for text in (spec + end, end + spec, f" {spec}{end} "):
+        with pytest.raises(SpecError, match="line break") as caught:
+            parse_spec(text)
+        assert caught.value.kind == "invalid"
+
+
 def test_scoped_names_are_encoded_for_urls():
     assert encode_name("@types/node") == "@types%2Fnode"
     assert encode_name("express") == "express"
     with pytest.raises(SpecError):
         encode_name("../etc")
+
+
+@pytest.mark.parametrize("version", ["1\uff12.0.0", "1.0.0-\u0661a", "1.0.0-1\u0661"])
+def test_digits_of_other_scripts_are_not_a_version(version):
+    assert not is_exact_version(version)
+    with pytest.raises(SpecError):
+        parse_spec(f"express@{version}")

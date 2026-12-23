@@ -21,6 +21,7 @@ from pathlib import Path
 
 from ..advisories import AdvisoryLookup, AdvisoryResult, advisory_findings
 from ..config import Config
+from ..ecosystems.npm.history import package_history
 from ..ecosystems.npm.registry import (
     PackageNotFound,
     RegistryError,
@@ -34,6 +35,7 @@ from ..models import (
     ArchiveContents,
     Evidence,
     PackageArtifact,
+    PackageHistory,
     PackageIdentity,
     PluginFinding,
     Severity,
@@ -53,9 +55,7 @@ from .unpack import MB, read_archive
 
 UNKNOWN = "unknown"
 
-# npm cleans a version on publish ("v1.0.0" -> "1.0.0", build metadata dropped), so the registry's
-# record and the tarball's own package.json may legitimately differ in these parts only.
-_VERSION_NOISE_RE = re.compile(r"^[v=\s]+|\+.*$")
+_VERSION_PREFIX_RE = re.compile(r"^[v=\s]+")
 
 
 class LocalFileError(Exception):
@@ -64,6 +64,9 @@ class LocalFileError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Acquisition:
+    # What the scan is about, known even when nothing was downloaded. The version is "unknown"
+    # until the registry has resolved it.
+    identity: PackageIdentity
     artifact: PackageArtifact | None
     contents: ArchiveContents | None
     resolution: Resolution | None  # None for local files
@@ -71,6 +74,7 @@ class Acquisition:
     stages: tuple[StageResult, ...]
     complete: bool
     advisories: AdvisoryResult | None = None  # None when no lookup ran
+    history: PackageHistory | None = None  # None for a local file, or when nothing was read
 
 
 class _Stages:
@@ -111,6 +115,7 @@ def acquire_registry(
     """
     stages = _Stages()
     limits = config.limits
+    identity = PackageIdentity("npm", spec.name, UNKNOWN, config.registry)
 
     try:
         packument = fetch_packument(
@@ -133,7 +138,9 @@ def acquire_registry(
             "The registry did not return a usable answer, so the package was not checked.",
             str(exc),
         )
-        return Acquisition(None, None, None, (finding,), tuple(stages.done), complete=False)
+        return Acquisition(
+            identity, None, None, None, (finding,), tuple(stages.done), complete=False
+        )
     except RegistryError as exc:
         stages.record("resolution", "failed", str(exc))
         finding = _failure(
@@ -143,14 +150,16 @@ def acquire_registry(
             "not checked.",
             str(exc),
         )
-        return Acquisition(None, None, None, (finding,), tuple(stages.done), complete=False)
+        return Acquisition(
+            identity, None, None, None, (finding,), tuple(stages.done), complete=False
+        )
     stages.record("resolution", "ok", f"{spec} -> {resolution.version}")
 
     identity = PackageIdentity("npm", resolution.name, resolution.version, config.registry)
     advisory: AdvisoryResult | None = None
     findings: list[PluginFinding] = []
     if advisories is not None:
-        advisory = advisories.lookup(resolution.name, resolution.version)
+        advisory = advisories.lookup(identity)
         findings.extend(advisory_findings(advisory, identity.spec))
         if advisory.status == "failed":
             status: StageStatus = "failed"
@@ -161,6 +170,7 @@ def acquire_registry(
             stages.record("acquisition", "skipped", "not downloaded: OSV lists it as malicious")
             # Complete stays False: nothing was analysed. The advisory alone decides the block.
             return Acquisition(
+                identity,
                 None,
                 None,
                 resolution,
@@ -186,6 +196,7 @@ def acquire_registry(
             str(exc),
         )
         return Acquisition(
+            identity,
             None,
             None,
             resolution,
@@ -214,6 +225,7 @@ def acquire_registry(
         stages.record("integrity", "failed", "bytes do not match the registry's record")
         # The bytes are not what the registry published: they are neither read nor installed.
         return Acquisition(
+            identity,
             artifact,
             None,
             resolution,
@@ -234,6 +246,7 @@ def acquire_registry(
         complete = False
     stages.record("unpack", "ok" if complete else "warn", f"{len(contents.files)} entries")
     return Acquisition(
+        identity,
         artifact,
         contents,
         resolution,
@@ -241,6 +254,7 @@ def acquire_registry(
         tuple(stages.done),
         complete and looked_up,
         advisories=advisory,
+        history=package_history(resolution.packument, resolution.version),
     )
 
 
@@ -266,8 +280,9 @@ def acquire_local(path: Path, config: Config) -> Acquisition:
     stages.record("unpack", "ok" if contents.complete else "warn", f"{len(contents.files)} entries")
 
     name, version = _manifest_identity(contents)
+    identity = PackageIdentity("npm", name, version, "")
     artifact = PackageArtifact(
-        identity=PackageIdentity("npm", name, version, ""),
+        identity=identity,
         resolved_url="",
         integrity=sri,
         sha256=check.sha256,
@@ -276,7 +291,13 @@ def acquire_local(path: Path, config: Config) -> Acquisition:
         integrity_source="computed",
     )
     return Acquisition(
-        artifact, contents, None, contents.findings, tuple(stages.done), contents.complete
+        identity,
+        artifact,
+        contents,
+        None,
+        contents.findings,
+        tuple(stages.done),
+        contents.complete,
     )
 
 
@@ -290,6 +311,15 @@ def _read_manifest(contents: ArchiveContents) -> dict | None:
     except ValueError:
         return None
     return manifest if isinstance(manifest, dict) else None
+
+
+def _published_form(version: str) -> str:
+    """The parts of a version that the registry's record and the tarball must agree on.
+
+    npm cleans a version on publish ("v1.0.0" -> "1.0.0", build metadata dropped), so the two may
+    legitimately differ in the rest.
+    """
+    return _VERSION_PREFIX_RE.sub("", version).partition("+")[0]
 
 
 def _identity_mismatch(contents: ArchiveContents, resolution: Resolution) -> PluginFinding | None:
@@ -308,7 +338,7 @@ def _identity_mismatch(contents: ArchiveContents, resolution: Resolution) -> Plu
     if (
         name == resolution.name
         and isinstance(version, str)
-        and _VERSION_NOISE_RE.sub("", version) == _VERSION_NOISE_RE.sub("", resolution.version)
+        and _published_form(version) == _published_form(resolution.version)
     ):
         return None
     return PluginFinding(

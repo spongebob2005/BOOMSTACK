@@ -200,6 +200,27 @@ report counts them.
 | `boomstack plugin add <name>` | Not supported yet (third-party plugins) |
 | `boomstack ai audit <logfile>` | Placeholder for future Shadow AI log analysis |
 
+### Packages in a policy file
+
+Rules and exceptions name a package as `[ecosystem:]name[@version]`. A name without a prefix is an
+npm package; `pypi:` names a PyPI project. The same name can belong
+to unrelated packages in the two, so an entry for one never applies to the other.
+
+```toml
+[[exception]]
+package = "sharp@0.33.5"        # npm; an exception always names one exact version
+allow_signals = ["hooks.present"]
+reason = "native build reviewed by the team"
+expires = 2027-03-01
+
+[[rule]]
+id = "no-left-pad"
+when = { package = "left-pad" } # every version
+action = "block"
+```
+
+PyPI packages are not scanned yet, so `pypi:` entries are checked for mistakes but match nothing.
+
 ### Exit codes
 
 | Code | Meaning |
@@ -236,15 +257,18 @@ scan times it measured (`--offline` leaves out express and needs no network).
 │   ├── BOOM_STACK_The_Gatekeeper.mp4
 │   ├── BOOM_STACK_teaser.mp4
 │   └── boom-stack-walkthrough.gif
-├── docs/                   # Report format, fixture benchmark, demo script
+├── docs/                   # Architecture, report format, fixture benchmark, demo script
 ├── pyproject.toml
 ├── tests/                  # Unit tests and the handmade fixture builder
 ├── tools/                  # Fixture benchmark and the popular-name list builder
 ├── web/                    # Project website and report viewer
 └── src/
     └── boomstack/
-        ├── cli.py          # Click command definitions
+        ├── cli.py          # The root command
+        ├── commands.py     # The scan, install and plugin commands
         ├── scan.py         # One scan, from the typed target to a decision
+        ├── evaluate.py     # From an acquired package to a decision
+        ├── models.py       # The records the stages exchange
         ├── advisories.py   # Known-malicious lookup in OSV, with an answer cache
         ├── report.py       # report/v1 JSON and the terminal view
         ├── audit.py        # Audit log events
@@ -254,8 +278,11 @@ scan times it measured (`--offline` leaves out express and needs no network).
         ├── plugins/        # Built-in detection plugins
         ├── risk/           # Rules and risk score
         ├── policy/         # Policy engine and default policy
-        └── ecosystems/     # npm spec parsing and registry, PyPI metadata
+        └── ecosystems/     # Names, versions and registry data of each ecosystem
 ```
+
+[docs/architecture.md](docs/architecture.md) follows a scan through these parts and lists what a new
+package ecosystem has to provide.
 
 ## Roadmap
 

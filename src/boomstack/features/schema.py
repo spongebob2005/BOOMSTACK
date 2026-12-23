@@ -11,7 +11,8 @@ The schema is a draft: it is frozen only when a trained model depends on it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import StrEnum
 
 FEATURE_SCHEMA_ID = "npm-features-v1"
 EXTRACTOR_VERSION = "0.1.0"
@@ -57,9 +58,34 @@ FEATURE_KEYS: tuple[str, ...] = MALPACDETECTOR_KEYS + BOOMSTACK_KEYS
 DOMAIN_OTHER = 3
 
 
+class Capability(StrEnum):
+    """What a piece of code can do or tries to hide, whatever language it is written in.
+
+    Extractors translate their language into these; plugins judge only these. ``child_process``
+    in JavaScript and ``subprocess`` in Python are both PROCESS.
+    """
+
+    PROCESS = "process"  # start other programs
+    NETWORK = "network"
+    FILE_SYSTEM = "file_system"
+    ENVIRONMENT = "environment"  # read environment variables
+    SYSTEM_INFO = "system_info"  # ask what machine and user it runs as
+    CRYPTO = "crypto"  # encryption or compression
+    DYNAMIC_CODE = "dynamic_code"  # run a string as code
+    IP_LITERAL = "ip_literal"  # name a public address
+    SENSITIVE_PATH = "sensitive_path"  # name a credential or shell start-up file
+    MANGLED_NAMES = "mangled_names"  # names only an obfuscator produces
+    ESCAPED_TEXT = "escaped_text"  # text hidden as byte escapes
+    ENCODED_PAYLOAD = "encoded_payload"  # a block of encoded text or code
+
+
 @dataclass(frozen=True, slots=True)
 class Observation:
-    """One thing seen in one place. Features and plugin findings are both built from these."""
+    """One thing seen in one place. Features and plugin findings are both built from these.
+
+    ``kind`` says what was seen in the terms of the language, which the feature definitions need.
+    ``capability`` says what it means, which is all a plugin that judges code looks at.
+    """
 
     kind: str  # see the KIND_* constants
     path: str  # archive path, e.g. "package/install.js"
@@ -67,6 +93,9 @@ class Observation:
     excerpt: str  # untrusted source text, rendered as text only
     in_script: bool = False  # the file is run by an install hook, directly or through require
     detail: str = ""  # module name, hook name or matched pattern
+    # None if it only feeds a feature, or is an install step. It has no default because an
+    # observation built without it would silently be ignored by the plugins that judge code.
+    capability: Capability | None = field(kw_only=True)
 
     @property
     def location(self) -> str:
@@ -104,6 +133,7 @@ KIND_SCRIPT_RUNS_UNREADABLE = "script.runs_unreadable"  # detail = package file 
 KIND_SCRIPT_RUNS_EXTERNAL = "script.runs_external"  # detail = path outside the package
 KIND_IMPLICIT_GYP = "script.implicit_node_gyp"
 
+# Node modules, by what loading one lets the code do.
 NETWORK_MODULES = frozenset(
     {
         "http",

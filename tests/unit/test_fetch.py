@@ -132,3 +132,13 @@ def test_malformed_redirect_location_is_still_a_refused_redirect():
     response = FakeResponse(status=301, headers={"Location": "http://[bad"})
     with pytest.raises(RedirectRefused, match="malformed location"):
         fetcher(FakeSession(response)).get(f"{REGISTRY}/a", accept="*/*", max_bytes=100)
+
+
+@pytest.mark.parametrize("header", ["\u00b2", "9" * 5000, "-1", "x", ""])
+def test_an_unusable_content_length_is_ignored_and_the_body_still_capped(header):
+    small = FakeResponse(body=b"ok", headers={"Content-Length": header})
+    got = fetcher(FakeSession(small)).get(f"{REGISTRY}/a", accept="x", max_bytes=10)
+    assert got == b"ok"
+    large = FakeResponse(body=b"x" * 50, headers={"Content-Length": header})
+    with pytest.raises(ResponseTooLarge):
+        fetcher(FakeSession(large)).get(f"{REGISTRY}/a", accept="x", max_bytes=10)

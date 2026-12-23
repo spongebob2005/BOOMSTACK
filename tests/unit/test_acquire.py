@@ -1,4 +1,5 @@
 import json
+import time
 
 import pytest
 
@@ -230,7 +231,17 @@ def test_tarball_naming_another_package_or_version_is_an_incomplete_scan(config,
     assert result.artifact.identity.spec == "bs-fixture-benign@1.0.0"
 
 
-@pytest.mark.parametrize("version", ["v1.0.0", "1.0.0+build.7"])
+def test_a_hostile_version_in_the_tarball_is_compared_in_linear_time(config):
+    fields = {"name": "bs-fixture-benign", "version": "+" * 100_000 + "\nx"}
+    tarball = make_tgz([Member("package/package.json", json.dumps(fields).encode())])
+    fetcher = serve("bs-fixture-benign", {"1.0.0": tarball})
+    started = time.perf_counter()
+    result = acquire_registry(parse_spec("bs-fixture-benign"), config, fetcher)
+    assert time.perf_counter() - started < 10  # well under a second; minutes if quadratic
+    assert [f.signal_id for f in result.findings] == ["manifest.identity_mismatch"]
+
+
+@pytest.mark.parametrize("version", ["v1.0.0", "1.0.0+build.7", "= v1.0.0+build.7"])
 def test_version_parts_npm_cleans_on_publish_are_not_a_mismatch(config, version):
     fields = {"name": "bs-fixture-benign", "version": version}
     tarball = make_tgz([Member("package/package.json", json.dumps(fields).encode())])

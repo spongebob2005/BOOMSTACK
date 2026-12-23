@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from boomstack import cli, installer, scan
+from boomstack import cli, commands, installer, scan
 from boomstack.acquisition import acquire
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.installer import InstallError
@@ -130,6 +130,7 @@ def test_a_scoped_package_is_pinned_to_the_scanned_registry():
         "a!b!",
         "a b",
         "a\nb",
+        "a\n",
         "a(b)",
         "-g",
         "--registry=https://evil.example",
@@ -142,7 +143,7 @@ def test_a_name_cmd_exe_or_npm_could_misread_is_refused(name):
 
 
 @pytest.mark.parametrize(
-    "version", ["1.0.0&calc", "1.0.0 ", "^1.0.0", "1.0", "latest", "1.0.0|x", "1.0.0%x%"]
+    "version", ["1.0.0&calc", "1.0.0 ", "^1.0.0", "1.0", "latest", "1.0.0|x", "1.0.0%x%", "1.0.0\n"]
 )
 def test_a_version_that_is_not_exact_and_plain_is_refused(version):
     with pytest.raises(InstallError):
@@ -158,6 +159,7 @@ def test_a_version_that_is_not_exact_and_plain_is_refused(version):
         "http://registry.npmjs.org",
         "https://user:pass@r.example",
         "https://r.example/?q=1",
+        "https://r.example\n",
     ],
 )
 def test_an_unsafe_registry_is_refused(registry):
@@ -547,7 +549,7 @@ def test_a_warn_asks_in_a_terminal_and_defaults_to_no(
     sri = served(monkeypatch, "expresz")
     fake = FakeNpm(lock_entry=("expresz", "1.0.0", sri))
     use_npm(monkeypatch, fake)
-    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(commands, "_interactive", lambda: True)
     result = runner.invoke(
         cli.main, ["install", "npm", "expresz@1.0.0", "--execute", "--json"], input=answer
     )
@@ -642,7 +644,7 @@ def test_no_project_fails_before_the_scan(runner, tmp_path, monkeypatch):
     def must_not_scan(*args, **kwargs):
         raise AssertionError("scanned without a project")
 
-    monkeypatch.setattr(cli, "run_scan", must_not_scan)
+    monkeypatch.setattr(commands, "run_scan", must_not_scan)
     result = install(runner, "express@5.2.1", "--execute")
     assert result.exit_code == 2
     assert "npm init -y" in result.stderr
@@ -654,7 +656,7 @@ def test_no_npm_fails_before_the_scan(runner, project, monkeypatch):
     def must_not_scan(*args, **kwargs):
         raise AssertionError("scanned without npm")
 
-    monkeypatch.setattr(cli, "run_scan", must_not_scan)
+    monkeypatch.setattr(commands, "run_scan", must_not_scan)
     result = install(runner, "express@5.2.1", "--execute")
     assert result.exit_code == 5
     assert "npm was not found" in result.stderr
@@ -749,7 +751,7 @@ def test_nobody_is_asked_to_confirm_a_package_that_cannot_be_installed(
     served_with_integrity(monkeypatch, None)
     fake = FakeNpm()
     use_npm(monkeypatch, fake)
-    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(commands, "_interactive", lambda: True)
     result = runner.invoke(
         cli.main, ["install", "npm", "bs-fixture-benign@1.0.0", "--execute", "--json"], input="y\n"
     )
@@ -827,7 +829,7 @@ def test_pip_refuses_names_that_could_change_the_url(runner, name, monkeypatch):
     def must_not_fetch(*args, **kwargs):
         raise AssertionError("fetched")
 
-    monkeypatch.setattr(cli, "RequestsFetcher", must_not_fetch)
+    monkeypatch.setattr(commands, "RequestsFetcher", must_not_fetch)
     result = runner.invoke(cli.main, ["install", "pip", name])
     assert result.exit_code == 2
 
@@ -846,7 +848,7 @@ def test_pip_shows_sanitised_metadata_and_installs_nothing(runner, monkeypatch):
         "releases": {"1.2.3": []},
     }
     fetcher = FakeFetcher({"https://pypi.org/pypi/demo-pkg/json": json.dumps(body).encode()})
-    monkeypatch.setattr(cli, "RequestsFetcher", lambda *args, **kwargs: fetcher)
+    monkeypatch.setattr(commands, "RequestsFetcher", lambda *args, **kwargs: fetcher)
     result = runner.invoke(cli.main, ["install", "pip", "Demo_Pkg"])
     assert result.exit_code == 0
     assert fetcher.requests == ["https://pypi.org/pypi/demo-pkg/json"]
@@ -868,7 +870,7 @@ def test_pip_reports_an_unusable_answer_as_a_failure(runner, monkeypatch, body, 
     from tests.conftest import FakeFetcher
 
     fetcher = FakeFetcher({"https://pypi.org/pypi/requests/json": body})
-    monkeypatch.setattr(cli, "RequestsFetcher", lambda *args, **kwargs: fetcher)
+    monkeypatch.setattr(commands, "RequestsFetcher", lambda *args, **kwargs: fetcher)
     result = runner.invoke(cli.main, ["install", "pip", "requests"])
     assert result.exit_code == 1
     assert "could not fetch the PyPI metadata" in result.stderr
@@ -880,16 +882,20 @@ def test_the_final_character_check_stands_on_its_own(monkeypatch):
     # Even if the name validator let something through, no argument reaches npm unless every
     # character is one cmd.exe treats literally.
     monkeypatch.setattr(installer, "is_valid_name", lambda name: True)
+    monkeypatch.setattr(installer, "is_exact_version", lambda version: True)
     for name in ("a&calc", "a%PATH%", "a b", 'a"b', "a^b", "a|b", "a!b"):
         with pytest.raises(InstallError):
             installer.install_argv("npm", name, "1.0.0", REGISTRY)
+    # cmd.exe ends the command at a newline, which would drop --ignore-scripts.
+    with pytest.raises(InstallError, match="unsafe npm argument"):
+        installer.install_argv("npm", "a", "1.0.0\n", REGISTRY)
 
 
 def test_a_warn_left_by_a_ci_policy_is_never_confirmed():
     package = {"integrity": compute_sri(b"x"), "integrity_verified": True}
     report = {"decision": {"action": "warn"}, "package": package}
-    assert cli._confirm_warn(report, "ci", execute=True, yes_warn=True) is False
-    assert cli._confirm_warn(report, "developer", execute=False, yes_warn=True) is None
+    assert commands._confirm_warn(report, "ci", execute=True, yes_warn=True) is False
+    assert commands._confirm_warn(report, "developer", execute=False, yes_warn=True) is None
 
 
 # Found in the final review

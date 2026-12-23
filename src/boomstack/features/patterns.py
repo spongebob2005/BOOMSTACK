@@ -12,7 +12,8 @@ import ipaddress
 import re
 
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
-_IPV4_RE = re.compile(rf"(?<![\d.])(?:{_OCTET}\.){{3}}{_OCTET}(?![\d.])")
+# ASCII because \d also matches the digits of other scripts, which are not part of an address.
+_IPV4_RE = re.compile(rf"(?<![\d.])(?:{_OCTET}\.){{3}}{_OCTET}(?![\d.])", re.ASCII)
 _URL_RE = re.compile(r"\b(?:https?|wss?|ftp)://([A-Za-z0-9.-]{1,253})", re.IGNORECASE)
 
 # Addresses that say nothing about where data goes: unspecified, loopback, private (RFC 1918),

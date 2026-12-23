@@ -1,0 +1,447 @@
+{
+  "report": {
+    "schema": "boomstack.report/v1",
+    "generated_at": "2026-12-09T12:00:00.000Z",
+    "tool": {
+      "name": "boomstack",
+      "version": "0.0.0"
+    },
+    "command": "scan",
+    "mode": "developer",
+    "target": {
+      "kind": "registry",
+      "spec": "bs-pinned-history@99.0.0",
+      "path": null
+    },
+    "package": {
+      "ecosystem": "npm",
+      "name": "bs-pinned-history",
+      "version": "99.0.0",
+      "registry": "https://registry.npmjs.org",
+      "tarball_url": "https://registry.npmjs.org/bs-pinned-history/-/bs-pinned-history-99.0.0.tgz",
+      "integrity": "sha512-IoEyA7gLRR5Nht0t3d6qKd38nYZ22eb9cTjV348Jl9QK97Q6UV4f++9LkxXKNL20YrREY5VaXZDytuSIBFjywg==",
+      "integrity_source": "registry",
+      "integrity_verified": true,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 1000,
+      "file_count": 1
+    },
+    "stages": [
+      {
+        "id": "interception",
+        "label": "Interception",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "scan bs-pinned-history@99.0.0"
+      },
+      {
+        "id": "resolution",
+        "label": "Resolution",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "bs-pinned-history@99.0.0 -> 99.0.0"
+      },
+      {
+        "id": "advisories",
+        "label": "Advisory lookup",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "OSV: no advisories for bs-pinned-history@99.0.0"
+      },
+      {
+        "id": "acquisition",
+        "label": "Acquisition",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "1000 bytes downloaded; 1 file read in memory, nothing written to disk"
+      },
+      {
+        "id": "integrity",
+        "label": "Integrity",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "sha512: verified"
+      },
+      {
+        "id": "features",
+        "label": "Features",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "0 JavaScript files analysed, 28 features"
+      },
+      {
+        "id": "plugins",
+        "label": "Plugins",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "4 ran, 0 skipped, 0 failed; 7 findings"
+      },
+      {
+        "id": "rules",
+        "label": "Rule engine",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "none fired"
+      },
+      {
+        "id": "ml",
+        "label": "ML model",
+        "status": "disabled",
+        "duration_ms": 0,
+        "detail": "no trained model in this build"
+      },
+      {
+        "id": "risk",
+        "label": "Risk scoring",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "score 0.30, band medium"
+      },
+      {
+        "id": "policy",
+        "label": "Policy",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "allow by rule default"
+      },
+      {
+        "id": "install",
+        "label": "Install gate",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "scan does not install"
+      },
+      {
+        "id": "audit",
+        "label": "Audit log",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "no audit event written"
+      }
+    ],
+    "features": {
+      "schema": "npm-features-v1",
+      "extractor_version": "0.1.0",
+      "values": {
+        "hasInstallScript": false,
+        "useFileSystem": false,
+        "useFileSystemInScript": false,
+        "containSuspicousString": false,
+        "includeIP": false,
+        "includeDomain": 0,
+        "includeDomainInScript": 0,
+        "useNetwork": false,
+        "useNetworkInScript": false,
+        "useProcess": false,
+        "useProcessInScript": false,
+        "useProcessEnv": false,
+        "useProcessEnvInScript": false,
+        "useOperatingSystem": false,
+        "useEval": false,
+        "includeObfuscatedCode": false,
+        "includeBase64String": false,
+        "includeBase64StringInScript": false,
+        "includeByteString": false,
+        "useBase64Conversion": false,
+        "useBase64ConversionInScript": false,
+        "useBuffer": false,
+        "useEncryptAndEncode": false,
+        "hasImplicitInstallScript": false,
+        "scriptRemoteExec": false,
+        "scriptInlineNode": false,
+        "scriptReadsSecrets": false,
+        "useDynamicFunction": false
+      }
+    },
+    "plugins": [
+      {
+        "id": "install-hooks",
+        "version": "0.1.0",
+        "mandatory": true,
+        "status": "no_finding",
+        "duration_ms": 0,
+        "error": null
+      },
+      {
+        "id": "code-behaviour",
+        "version": "0.1.0",
+        "mandatory": true,
+        "status": "no_finding",
+        "duration_ms": 0,
+        "error": null
+      },
+      {
+        "id": "typosquat",
+        "version": "0.1.0",
+        "mandatory": false,
+        "status": "no_finding",
+        "duration_ms": 0,
+        "error": null
+      },
+      {
+        "id": "metadata-anomaly",
+        "version": "0.1.0",
+        "mandatory": false,
+        "status": "finding",
+        "duration_ms": 0,
+        "error": null
+      }
+    ],
+    "findings": [
+      {
+        "id": "f1",
+        "plugin_id": "metadata-anomaly",
+        "plugin_version": "0.1.0",
+        "signal_id": "meta.new_package",
+        "family": "meta",
+        "group": "meta",
+        "severity": "medium",
+        "confidence": 1.0,
+        "weight": 0.3,
+        "contribution": 0.3,
+        "in_script": false,
+        "counted": true,
+        "suppressed_by": null,
+        "explanation": "The package was first published less than 30 days ago.",
+        "evidence": [
+          {
+            "kind": "metadata",
+            "location": "time.created",
+            "excerpt": "created 2026-12-03T12:00:00Z (6 days ago)"
+          }
+        ]
+      },
+      {
+        "id": "f2",
+        "plugin_id": "metadata-anomaly",
+        "plugin_version": "0.1.0",
+        "signal_id": "meta.publisher_change",
+        "family": "meta",
+        "group": "meta",
+        "severity": "medium",
+        "confidence": 1.0,
+        "weight": 0.3,
+        "contribution": 0.3,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "This version was published by an account that published none of the previous 1 versions.",
+        "evidence": [
+          {
+            "kind": "metadata",
+            "location": "versions.99.0.0._npmUser",
+            "excerpt": "published by fixture-z; previous 1 by fixture-a"
+          }
+        ]
+      },
+      {
+        "id": "f3",
+        "plugin_id": "metadata-anomaly",
+        "plugin_version": "0.1.0",
+        "signal_id": "meta.version_jump",
+        "family": "meta",
+        "group": "meta",
+        "severity": "medium",
+        "confidence": 1.0,
+        "weight": 0.3,
+        "contribution": 0.3,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "The version number is unusually high or jumps many major versions, a pattern used in dependency-confusion attacks.",
+        "evidence": [
+          {
+            "kind": "metadata",
+            "location": "version",
+            "excerpt": "99.0.0 (previous highest major: 0)"
+          }
+        ]
+      },
+      {
+        "id": "f4",
+        "plugin_id": "metadata-anomaly",
+        "plugin_version": "0.1.0",
+        "signal_id": "meta.few_versions",
+        "family": "meta",
+        "group": "meta",
+        "severity": "low",
+        "confidence": 1.0,
+        "weight": 0.1,
+        "contribution": 0.1,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "The package has very few published versions.",
+        "evidence": [
+          {
+            "kind": "metadata",
+            "location": "versions",
+            "excerpt": "2 published version(s)"
+          }
+        ]
+      },
+      {
+        "id": "f5",
+        "plugin_id": "metadata-anomaly",
+        "plugin_version": "0.1.0",
+        "signal_id": "meta.new_version_recent",
+        "family": "meta",
+        "group": "meta",
+        "severity": "low",
+        "confidence": 1.0,
+        "weight": 0.1,
+        "contribution": 0.1,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "This version was published less than 3 days ago.",
+        "evidence": [
+          {
+            "kind": "metadata",
+            "location": "time.99.0.0",
+            "excerpt": "published 2026-12-08T12:00:00Z"
+          }
+        ]
+      },
+      {
+        "id": "f6",
+        "plugin_id": "metadata-anomaly",
+        "plugin_version": "0.1.0",
+        "signal_id": "meta.no_repository",
+        "family": "meta",
+        "group": "meta",
+        "severity": "low",
+        "confidence": 1.0,
+        "weight": 0.1,
+        "contribution": 0.1,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "This version names no source repository.",
+        "evidence": [
+          {
+            "kind": "metadata",
+            "location": "versions.99.0.0.repository",
+            "excerpt": "missing"
+          }
+        ]
+      },
+      {
+        "id": "f7",
+        "plugin_id": "metadata-anomaly",
+        "plugin_version": "0.1.0",
+        "signal_id": "meta.single_maintainer",
+        "family": "meta",
+        "group": "meta",
+        "severity": "info",
+        "confidence": 1.0,
+        "weight": 0.0,
+        "contribution": 0.0,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "One account controls every release of this package.",
+        "evidence": [
+          {
+            "kind": "metadata",
+            "location": "maintainers",
+            "excerpt": "1 maintainer"
+          }
+        ]
+      }
+    ],
+    "risk": {
+      "score": 0.3,
+      "band": "medium",
+      "complete": true,
+      "incomplete_reasons": [],
+      "components": {
+        "s_rule": 0.0,
+        "s_plugin": 0.3,
+        "s_ml": null
+      },
+      "aggregation": "max(s_rule, s_plugin)",
+      "ml": {
+        "enabled": false,
+        "reason": "no trained model in this build"
+      },
+      "family_scores": {
+        "meta": 0.3
+      },
+      "rules_fired": [],
+      "thresholds": {
+        "medium": 0.2,
+        "t1": 0.4,
+        "t2": 0.75,
+        "calibrated": false
+      },
+      "reasons": [
+        "meta.new_package (medium) at time.created"
+      ]
+    },
+    "decision": {
+      "action": "allow",
+      "rule_id": "default",
+      "policy_version": "default-0.2",
+      "policy_source": "builtin",
+      "policy_sha256": "9729ce8ce0491a9af69055762f638b10448a2ad66e74b8470c133c227c04ff01",
+      "exception_id": null,
+      "confirmed_by_user": null,
+      "effective_action": "allow"
+    },
+    "install": null,
+    "limitations": [
+      "The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
+      "No machine-learning model is used in this version: the score comes from rules and plugins only.",
+      "Only this package was checked; its dependencies were not scanned.",
+      "Nothing was installed: scan only downloads and reads the package."
+    ],
+    "exit_code": 0,
+    "duration_ms": 0
+  },
+  "text": [
+    "BOOM STACK scan: bs-pinned-history@99.0.0 (npm, registry, developer mode)",
+    "Integrity: sha512 verified against registry.npmjs.org",
+    "Advisory:  OSV: no advisories for bs-pinned-history@99.0.0",
+    "Verdict:   ALLOW   rule default, policy default-0.2 (builtin)",
+    "Risk:      0.30 of 1, band medium   (warn at 0.40, block at 0.75; placeholder thresholds)",
+    "           s_rule 0.00   s_plugin 0.30   s_ml disabled   (s = max(s_rule, s_plugin))",
+    "Pipeline:  interception ok > resolution ok > advisories ok > acquisition ok > integrity ok >",
+    "           features ok > plugins ok > rules ok > ml disabled > risk ok > policy ok >",
+    "           install skipped > audit skipped",
+    "",
+    "Findings: 7 (1 counted in the score)",
+    "  MEDIUM   meta.new_package  time.created",
+    "           The package was first published less than 30 days ago.",
+    "           > created 2026-12-03T12:00:00Z (6 days ago)",
+    "  MEDIUM   meta.publisher_change  versions.99.0.0._npmUser  [not counted]",
+    "           This version was published by an account that published none of the previous 1 versions.",
+    "           > published by fixture-z; previous 1 by fixture-a",
+    "  MEDIUM   meta.version_jump  version  [not counted]",
+    "           The version number is unusually high or jumps many major versions, a pattern used in dependency-confusion attacks.",
+    "           > 99.0.0 (previous highest major: 0)",
+    "  LOW      meta.few_versions  versions  [not counted]",
+    "           The package has very few published versions.",
+    "           > 2 published version(s)",
+    "  LOW      meta.new_version_recent  time.99.0.0  [not counted]",
+    "           This version was published less than 3 days ago.",
+    "           > published 2026-12-08T12:00:00Z",
+    "  LOW      meta.no_repository  versions.99.0.0.repository  [not counted]",
+    "           This version names no source repository.",
+    "           > missing",
+    "  INFO     meta.single_maintainer  maintainers  [not counted]",
+    "           One account controls every release of this package.",
+    "           > 1 maintainer",
+    "",
+    "Top reasons:",
+    "  - meta.new_package (medium) at time.created",
+    "",
+    "Limitations:",
+    "  - The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
+    "  - No machine-learning model is used in this version: the score comes from rules and plugins only.",
+    "  - Only this package was checked; its dependencies were not scanned.",
+    "  - Nothing was installed: scan only downloads and reads the package.",
+    "",
+    "Exit code 0: allowed"
+  ]
+}

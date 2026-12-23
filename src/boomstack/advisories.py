@@ -1,4 +1,4 @@
-"""Known-malicious lookup: what OSV says about one exact npm name and version.
+"""Known-malicious lookup: what OSV says about one exact version of a package.
 
 The lookup runs after the version is resolved and before its tarball is downloaded, so a version
 that an advisory names as malicious is blocked without its code ever being fetched.
@@ -22,7 +22,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -31,8 +31,8 @@ from typing import Any, Literal, Protocol
 import requests
 
 from . import __version__
-from .models import Evidence, PluginFinding, Severity
-from .untrusted import parse_json
+from .models import Ecosystem, Evidence, PackageIdentity, PluginFinding, Severity
+from .untrusted import parse_json, parse_length
 
 OSV_QUERY_URL = "https://api.osv.dev/v1/query"
 OSV_ADVISORY_URL = "https://osv.dev/vulnerability/"
@@ -40,8 +40,12 @@ PLUGIN_ID = "known-malicious"
 PLUGIN_VERSION = "0.1.0"
 MALWARE_CWE = "CWE-506"
 
-# v2 stores each advisory's CWE ids instead of a malicious flag; v1 files are read as empty.
-CACHE_SCHEMA = "boomstack.osv-cache/v2"
+# OSV's own spelling, which is case-sensitive: it refuses a query for "pypi".
+_OSV_ECOSYSTEMS: Mapping[Ecosystem, str] = {"npm": "npm", "pypi": "PyPI"}
+
+# v3 keys each answer by ecosystem; v2 stored CWE ids instead of a malicious flag. Files in an
+# older format are read as empty.
+CACHE_SCHEMA = "boomstack.osv-cache/v3"
 # Enough for every version a team scans in a while; the oldest answers are dropped first.
 _MAX_CACHE_ENTRIES = 5000
 _MAX_ANSWER_BYTES = 8 * 1024 * 1024  # lodash 4.17.15 with five advisories was 27 KB in Dec 2026
@@ -51,7 +55,7 @@ _MAX_EVIDENCE = 5
 _CHUNK_BYTES = 64 * 1024
 # OSV ids such as MAL-2025-20690, GHSA-c2m4-w5hm-vqjw or CVE-2017-16074. Ids are shown in reports
 # and used in URLs, so anything else is rejected rather than escaped.
-_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9._:-]{1,80}$")
+_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9._:-]{1,80}\Z")
 
 
 class AdvisoryError(Exception):
@@ -111,7 +115,7 @@ class AdvisoryResult:
 
 
 class AdvisoryLookup(Protocol):
-    def lookup(self, name: str, version: str) -> AdvisoryResult:
+    def lookup(self, identity: PackageIdentity) -> AdvisoryResult:
         """What is known about this exact version. Never raises; failures are a result."""
         ...
 
@@ -184,27 +188,30 @@ class OsvClient:
         self._session.auth = _no_auth
         self._headers = {"Accept": "application/json", "User-Agent": f"boomstack/{__version__}"}
 
-    def lookup(self, name: str, version: str) -> AdvisoryResult:
+    def lookup(self, identity: PackageIdentity) -> AdvisoryResult:
         try:
-            advisories = self._query(name, version)
+            advisories = self._query(identity)
         except InvalidAnswer as exc:
             # OSV answered and the answer is unreadable: an older cached answer must not stand in
             # for it, or a current answer that marks the version malicious could be replaced.
             return _failed(exc)
         except AdvisoryError as exc:
-            return self._from_cache(name, version, exc)
+            return self._from_cache(identity, exc)
         if self._cache is not None:
-            self._cache.store(name, version, advisories, self._clock())
+            self._cache.store(identity, advisories, self._clock())
         return AdvisoryResult("ok", tuple(advisories))
 
-    def _query(self, name: str, version: str) -> list[Advisory]:
+    def _query(self, identity: PackageIdentity) -> list[Advisory]:
         advisories: list[Advisory] = []
         seen: set[str] = set()
         token: str | None = None
         for _ in range(_MAX_PAGES):
             body: dict[str, Any] = {
-                "package": {"name": name, "ecosystem": "npm"},
-                "version": version,
+                "package": {
+                    "name": identity.name,
+                    "ecosystem": _OSV_ECOSYSTEMS[identity.ecosystem],
+                },
+                "version": identity.version,
             }
             if token:
                 body["page_token"] = token
@@ -249,8 +256,8 @@ class OsvClient:
         # Redirects are not followed: an answer from a host nobody chose is no answer.
         if response.status_code != 200:
             raise AdvisoryError(f"OSV answered HTTP {response.status_code}")
-        declared = response.headers.get("Content-Length", "")
-        if declared.isdigit() and int(declared) > _MAX_ANSWER_BYTES:
+        declared = parse_length(response.headers.get("Content-Length", ""))
+        if declared is not None and declared > _MAX_ANSWER_BYTES:
             raise InvalidAnswer(f"the answer declares {declared} bytes, over the cap")
         body = bytearray()
         for chunk in response.iter_content(_CHUNK_BYTES):
@@ -259,11 +266,11 @@ class OsvClient:
                 raise InvalidAnswer(f"the answer exceeded {_MAX_ANSWER_BYTES} bytes")
         return bytes(body)
 
-    def _from_cache(self, name: str, version: str, error: AdvisoryError) -> AdvisoryResult:
+    def _from_cache(self, identity: PackageIdentity, error: AdvisoryError) -> AdvisoryResult:
         failed = _failed(error)
         if self._cache is None:
             return failed
-        cached = self._cache.load(name, version)
+        cached = self._cache.load(identity)
         if cached is None:
             return failed
         advisories, recorded_at = cached
@@ -288,8 +295,14 @@ def default_cache_path() -> Path:
     return Path.home() / ".boomstack" / "osv-cache.json"
 
 
+def _cache_key(identity: PackageIdentity) -> str:
+    # The ecosystem is part of the key because unrelated packages can share a name and version:
+    # a clean answer for one must never stand in for the other.
+    return f"{identity.ecosystem}:{identity.spec}"
+
+
 class AdvisoryCache:
-    """Answers of successful lookups in one JSON file, keyed by ``name@version``.
+    """Answers of successful lookups in one JSON file, keyed by ecosystem, name and version.
 
     Only answers that OSV actually gave are stored. An unreadable or malformed file, or entry, is
     treated as no answer at all, so a damaged cache can make a lookup fail but never pass. Each
@@ -304,8 +317,8 @@ class AdvisoryCache:
     def __init__(self, path: Path) -> None:
         self.path = path
 
-    def load(self, name: str, version: str) -> tuple[list[Advisory], datetime] | None:
-        entry = self._entries().get(f"{name}@{version}")
+    def load(self, identity: PackageIdentity) -> tuple[list[Advisory], datetime] | None:
+        entry = self._entries().get(_cache_key(identity))
         if not isinstance(entry, dict):
             return None
         try:
@@ -318,10 +331,13 @@ class AdvisoryCache:
             return None
         return advisories, recorded_at
 
-    def store(self, name: str, version: str, advisories: Sequence[Advisory], now: datetime) -> None:
+    def store(
+        self, identity: PackageIdentity, advisories: Sequence[Advisory], now: datetime
+    ) -> None:
         entries = self._entries()
-        entries.pop(f"{name}@{version}", None)  # re-inserted last, as the newest
-        entries[f"{name}@{version}"] = {
+        key = _cache_key(identity)
+        entries.pop(key, None)  # re-inserted last, as the newest
+        entries[key] = {
             "recorded_at": now.astimezone(UTC).isoformat(),
             "advisories": [
                 {"id": a.id, "summary": a.summary, "cwe_ids": list(a.cwe_ids)} for a in advisories

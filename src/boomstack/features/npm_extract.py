@@ -17,12 +17,13 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import replace
 from typing import Any
 
 from ..config import Limits
 from ..models import ArchiveContents, Evidence, FeatureSet, FeatureValue
 from ..untrusted import parse_json
+from .extraction import Extraction
 from .js_ast import FileAnalysis, analyse_js
 from .package_files import PackageFiles, installed_path
 from .schema import (
@@ -66,18 +67,6 @@ from .scripts import analyse_scripts
 JS_SUFFIXES = (".js", ".cjs", ".mjs")
 _BUNDLED_MANIFEST_RE = re.compile(r"^([^/]+)/(?:node_modules/(?:@[^/]+/)?[^/]+/)+package\.json$")
 _MAX_EVIDENCE_PER_FEATURE = 5
-
-
-@dataclass(frozen=True, slots=True)
-class Extraction:
-    features: FeatureSet
-    observations: tuple[Observation, ...]
-    script_files: frozenset[str]  # archive paths of install-time JavaScript
-    manifest: Mapping[str, Any] | None  # the package.json an installer keeps (last copy)
-    parse_errors: tuple[str, ...] = ()  # parsed with a tree that contained syntax errors
-    regex_only: tuple[str, ...] = ()  # too large or not parseable: regex pass only
-    js_files_analysed: int = 0
-    files_without_text: tuple[str, ...] = field(default=())  # JS that was not read (limits)
 
 
 def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
@@ -127,18 +116,18 @@ def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
     observations.extend(unscanned)
     for analysis in graph.analyses:
         in_script = analysis.path in script_files
-        for o in analysis.observations:
-            observations.append(Observation(o.kind, o.path, o.line, o.excerpt, in_script, o.detail))
+        observations.extend(replace(o, in_script=in_script) for o in analysis.observations)
 
     analyses = graph.analyses
     return Extraction(
+        language="JavaScript",
         features=_feature_set(observations),
         observations=tuple(observations),
         script_files=frozenset(script_files),
         manifest=manifest,
         parse_errors=tuple(a.path for a in analyses if a.had_errors),
         regex_only=tuple(a.path for a in analyses if a.method == "regex"),
-        js_files_analysed=len(analyses),
+        files_analysed=len(analyses),
         files_without_text=tuple(graph.unread),
     )
 
@@ -228,7 +217,13 @@ class _CodeGraph:
                     source = self.files.copies(path)[0].path if self.files.copies(path) else path
                     unscanned.append(
                         Observation(
-                            KIND_SCRIPT_RUNS_UNREADABLE, source, 0, f"loads {target}", True, target
+                            KIND_SCRIPT_RUNS_UNREADABLE,
+                            source,
+                            0,
+                            f"loads {target}",
+                            True,
+                            target,
+                            capability=None,
                         )
                     )
                 elif target not in reached:
