@@ -1,11 +1,12 @@
 """HTTPS fetching from the configured registry only.
 
 Every URL is checked before a request is made: it must be HTTPS and point at the registry's own
-host and port. Redirects are not followed, because a redirect could move the download to a host
-nobody checked. Bodies are streamed and stop at a byte cap, so a hostile or broken server cannot
-exhaust memory. A read timeout only limits the wait for the next bytes, so a server that sends one
-now and then could keep a download going for days; the deadline limits the whole request. The
-``Fetcher`` protocol lets tests and the scan pipeline swap in other sources without network access.
+host and port, or at the one other host where the registry keeps its files, as PyPI does. Redirects
+are not followed, because a redirect could move the download to a host nobody checked. Bodies are
+streamed and stop at a byte cap, so a hostile or broken server cannot exhaust memory. A read timeout
+only limits the wait for the next bytes, so a server that sends one now and then could keep a
+download going for days; the deadline limits the whole request. The ``Fetcher`` protocol lets tests
+and the scan pipeline swap in other sources without network access.
 """
 
 from __future__ import annotations
@@ -75,7 +76,7 @@ def _redirect_host(location: str) -> str:
 
 
 class RequestsFetcher:
-    """Fetcher backed by ``requests``, bound to one registry origin."""
+    """Fetcher backed by ``requests``, bound to one registry and, if it has one, its file host."""
 
     def __init__(
         self,
@@ -84,12 +85,17 @@ class RequestsFetcher:
         connect_timeout_s: float,
         read_timeout_s: float,
         deadline: Deadline,
+        file_host: str | None = None,
         session: requests.Session | None = None,
     ) -> None:
-        scheme, host, port = _origin(registry)
-        if scheme != "https" or not host:
-            raise ValueError(f"registry must be an https URL, got {registry!r}")
-        self._origin = (scheme, host, port)
+        self._origins = []
+        for url in (registry, file_host):
+            if url is None:
+                continue
+            scheme, host, port = _origin(url)
+            if scheme != "https" or not host:
+                raise ValueError(f"registry must be an https URL, got {url!r}")
+            self._origins.append((scheme, host, port))
         self._timeout = (connect_timeout_s, read_timeout_s)
         self._deadline = deadline
         self._session = session or requests.Session()
@@ -109,10 +115,11 @@ class RequestsFetcher:
             raise UrlRefused(f"refusing a malformed URL: {exc}") from exc
         if parts.username or parts.password:
             raise UrlRefused(f"refusing a URL with credentials: {parts.hostname}")
-        if origin != self._origin:
+        if origin not in self._origins:
+            hosts = ", ".join(host for _, host, _ in self._origins)
             raise UrlRefused(
                 f"refusing {parts.scheme}://{parts.hostname}: only the configured registry "
-                f"({self._origin[1]}) over https is allowed"
+                f"({hosts}) over https is allowed"
             )
 
     def get(self, url: str, *, accept: str, max_bytes: int) -> bytes:

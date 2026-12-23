@@ -95,6 +95,51 @@ def test_foreign_or_insecure_urls_are_refused_before_any_request(url):
     assert session.calls == []
 
 
+def pypi_fetcher(session):
+    return RequestsFetcher(
+        "https://pypi.org",
+        file_host="https://files.pythonhosted.org",
+        connect_timeout_s=5,
+        read_timeout_s=30,
+        deadline=NO_DEADLINE,
+        session=session,
+    )
+
+
+@pytest.mark.parametrize(
+    "url", ["https://pypi.org/simple/a/", "https://files.pythonhosted.org/packages/a-1.0.tar.gz"]
+)
+def test_a_registry_can_keep_its_files_on_a_host_of_their_own(url):
+    got = pypi_fetcher(FakeSession(FakeResponse(body=b"ok"))).get(url, accept="*/*", max_bytes=10)
+    assert got == b"ok"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://files.pythonhosted.org/packages/a-1.0.tar.gz",
+        "https://files.pythonhosted.org:8443/packages/a-1.0.tar.gz",
+        "https://user:pw@files.pythonhosted.org/packages/a-1.0.tar.gz",
+        "https://pythonhosted.org/packages/a-1.0.tar.gz",
+        "https://files.pythonhosted.org.evil.example/packages/a-1.0.tar.gz",
+        "https://registry.npmjs.org/a",
+    ],
+)
+def test_no_third_host_is_allowed(url):
+    session = FakeSession(FakeResponse())
+    with pytest.raises(UrlRefused):
+        pypi_fetcher(session).get(url, accept="*/*", max_bytes=100)
+    assert session.calls == []
+
+
+def test_a_redirect_between_the_two_hosts_is_refused_too():
+    response = FakeResponse(
+        status=302, headers={"Location": "https://files.pythonhosted.org/packages/a-1.0.tar.gz"}
+    )
+    with pytest.raises(RedirectRefused):
+        pypi_fetcher(FakeSession(response)).get("https://pypi.org/a", accept="*/*", max_bytes=100)
+
+
 def test_redirect_is_refused():
     response = FakeResponse(status=302, headers={"Location": "https://cdn.example/x.tgz"})
     with pytest.raises(RedirectRefused, match="cdn.example"):
@@ -135,6 +180,14 @@ def test_registry_must_be_https():
     with pytest.raises(ValueError):
         RequestsFetcher(
             "http://registry.npmjs.org",
+            connect_timeout_s=1,
+            read_timeout_s=1,
+            deadline=NO_DEADLINE,
+        )
+    with pytest.raises(ValueError):
+        RequestsFetcher(
+            REGISTRY,
+            file_host="http://files.pythonhosted.org",
             connect_timeout_s=1,
             read_timeout_s=1,
             deadline=NO_DEADLINE,
