@@ -9,6 +9,7 @@ import gzip
 import json
 from datetime import UTC, datetime
 
+import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -33,6 +34,7 @@ from boomstack.plugins.base import AnalysisContext, run_plugins
 from boomstack.plugins.builtin.metadata_anomaly import MetadataAnomalyPlugin
 from boomstack.plugins.registry import builtin_plugins
 from boomstack.policy.engine import PolicyError, load_policy
+from boomstack.untrusted import MAX_JSON_DEPTH, parse_json
 from tests.conftest import REGISTRY, FakeFetcher
 from tests.fixtures.build_fixtures import Member, build, make_tgz
 
@@ -316,3 +318,14 @@ def test_policy_loader_only_raises_policy_errors(text, tmp_path_factory):
         load_policy(path)
     except PolicyError:
         return
+
+
+@pytest.mark.parametrize(("opening", "closing"), [("[", "]"), ('{"a":', "}")])
+def test_json_nesting_has_the_same_limit_on_every_python(opening, closing):
+    def nested(depth):
+        return opening * (depth - 1) + "[]" + closing * (depth - 1)
+
+    parse_json(nested(MAX_JSON_DEPTH))
+    for depth in (MAX_JSON_DEPTH + 1, 100_000):
+        with pytest.raises(ValueError, match="too deep"):
+            parse_json(nested(depth))
