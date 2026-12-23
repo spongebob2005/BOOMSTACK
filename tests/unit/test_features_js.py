@@ -29,6 +29,7 @@ from boomstack.features.schema import (
     KIND_URL,
     Capability,
 )
+from tests.conftest import ExpiresAfter
 
 PAYLOAD = "Y29uc29sZS5sb2coImJvb21zdGFjayBmaXh0dXJlOiBoYXJtbGVzcyIp"  # console.log(...)
 
@@ -304,8 +305,8 @@ def test_a_long_member_chain_is_not_copied_for_every_link(monkeypatch):
     copied = []
     original = js_ast._text
 
-    def counting(node):
-        text = original(node)
+    def counting(source, node):
+        text = original(source, node)
         copied.append(len(text))
         return text
 
@@ -327,3 +328,35 @@ def test_the_excerpt_of_a_line_is_made_once():
 def test_known_objects_are_recognised_however_the_member_is_spaced(spacing):
     source = f"process{spacing}.env; vm{spacing}.runInThisContext(x); globalThis{spacing}.eval(y)"
     assert {KIND_ENV, KIND_DYNAMIC_FUNCTION, KIND_EVAL} <= kinds(source)
+
+
+# The deadline
+
+CALLS = "eval(x);\n" + "f(1);\n" * 20_000 + "require('child_process');\n"
+
+
+@pytest.mark.parametrize("use_tree", [True, False])
+def test_analysis_stops_at_the_deadline_and_keeps_what_it_found(use_tree):
+    late = ExpiresAfter(10**9)
+    complete = analyse_js("package/a.js", CALLS, use_tree=use_tree, deadline=late)
+    assert {o.kind for o in complete.observations} == {KIND_EVAL, KIND_MODULE}
+    # Late enough for the tree to be built, too early for the whole walk.
+    deadline = ExpiresAfter(late.checked - 10)
+    partial = analyse_js("package/a.js", CALLS, use_tree=use_tree, deadline=deadline)
+    assert [o.kind for o in partial.observations] == [KIND_EVAL]
+    assert partial.method == complete.method
+
+
+def test_a_file_after_an_interrupted_one_gets_its_own_tree():
+    interrupted = analyse_js("package/a.js", CALLS, deadline=ExpiresAfter(5))
+    assert interrupted.observations == []
+    following = analyse_js("package/b.js", "const cp = require('child_process');\n")
+    assert [(o.kind, o.detail) for o in following.observations] == [(KIND_MODULE, "child_process")]
+
+
+def test_one_very_long_line_does_not_hold_up_the_pattern_pass():
+    deadline = ExpiresAfter(3)
+    line = "eval(x);" + "'a.b';" * 100_000 + "'169.254.169.254'"
+    result = analyse_js("package/a.js", line, use_tree=False, deadline=deadline)
+    assert deadline.expired
+    assert KIND_IP not in {o.kind for o in result.observations}
