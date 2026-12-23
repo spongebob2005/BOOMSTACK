@@ -1,4 +1,5 @@
 from datetime import date
+from importlib import resources
 
 import pytest
 
@@ -12,6 +13,7 @@ from boomstack.models import (
     Thresholds,
 )
 from boomstack.policy.engine import (
+    DEFAULT_POLICY_RESOURCE,
     PolicyError,
     apply_exceptions,
     decide,
@@ -278,3 +280,9 @@ def test_detect_mode(flag, env, mode):
 def test_unreadable_policy_file(tmp_path):
     with pytest.raises(PolicyError, match="cannot read"):
         load_policy(tmp_path / "missing.toml")
+
+
+def test_the_built_in_policy_has_the_same_bytes_on_every_system():
+    # Its sha256 is in every report, so a checkout that converts line endings would change it.
+    raw = resources.files("boomstack").joinpath(DEFAULT_POLICY_RESOURCE).read_bytes()
+    assert b"\r" not in raw

@@ -218,7 +218,7 @@
       "rule_id": "default",
       "policy_version": "default-0.2",
       "policy_source": "builtin",
-      "policy_sha256": "4232e91cdd46690cf7449f461c138565131e79593aafee8defb5b012f45ef151",
+      "policy_sha256": "9729ce8ce0491a9af69055762f638b10448a2ad66e74b8470c133c227c04ff01",
       "exception_id": null,
       "confirmed_by_user": null,
       "effective_action": "allow"

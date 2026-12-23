@@ -2,5 +2,9 @@
 # on every OS.
 samples/** text eol=lf
 
+# Reports record the sha256 of the built-in policy, which must not depend on the system that
+# checked the repository out.
+src/boomstack/**/*.toml text eol=lf
+
 # Written by tests/fixtures/pinned_reports.py; collapsed in pull request diffs.
 tests/fixtures/pinned/** text eol=lf linguist-generated
