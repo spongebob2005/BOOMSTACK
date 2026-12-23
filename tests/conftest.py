@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from urllib.parse import quote
 
 import pytest
 from hypothesis import HealthCheck, settings
@@ -94,6 +95,28 @@ def serve(name: str, tarballs: dict[str, bytes], **kwargs) -> FakeFetcher:
     for version, data in tarballs.items():
         responses[doc["versions"][version]["dist"]["tarball"]] = data
     return FakeFetcher(responses)
+
+
+def simple_index(name: str, files: dict[str, dict]) -> dict:
+    """A project page of PyPI's Simple API; the values override fields of a file's entry."""
+    return {
+        "meta": {"api-version": "1.4"},
+        "name": name,
+        "project-status": {"status": "active"},
+        "files": [
+            {
+                "filename": filename,
+                "url": f"https://files.pythonhosted.org/packages/{quote(filename)}",
+                "hashes": {"sha256": "0" * 64},
+                "requires-python": None,
+                "size": 1000,
+                "upload-time": "2026-05-14T19:25:27.735762Z",
+                "yanked": False,
+                **fields,
+            }
+            for filename, fields in files.items()
+        ],
+    }
 
 
 @pytest.fixture

@@ -15,9 +15,9 @@ from typing import Any
 
 from ...acquisition.fetch import Fetcher, FetchError
 from ...untrusted import parse_json
+from .index import PYPI
 from .spec import normalise
 
-PYPI = "https://pypi.org"
 # The JSON for projects with thousands of releases runs to several megabytes.
 MAX_METADATA_BYTES = 32 * 1024 * 1024
 # Values are shown in the terminal; longer ones are cut.
