@@ -265,6 +265,17 @@ def analyse_js(
     return result.finish()
 
 
+def _as_node_reads(source: str) -> str:
+    """The source without two things that make the parser take code for a comment.
+
+    It ends a first line such as "#!/usr/bin/env node" only at a line feed, where JavaScript also
+    ends it at a carriage return, and it stops at a zero byte inside a comment.
+    """
+    if source.startswith("#!"):
+        source = "//" + source[2:]
+    return source.replace("\0", " ")
+
+
 class _Excerpts:
     """The shortened source lines shown as evidence.
 
@@ -387,6 +398,7 @@ def _is_vm_module(source: bytes, node: Node | None) -> bool:
 
 
 def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: int = 0) -> None:
+    code = _as_node_reads(code)
     source = code.encode("utf-8", "replace")
     root = _parse(source, deadline).root_node
     result.had_errors = root.has_error

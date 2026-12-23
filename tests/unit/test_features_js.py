@@ -360,3 +360,18 @@ def test_one_very_long_line_does_not_hold_up_the_pattern_pass():
     result = analyse_js("package/a.js", line, use_tree=False, deadline=deadline)
     assert deadline.expired
     assert KIND_IP not in {o.kind for o in result.observations}
+
+
+@pytest.mark.parametrize("end", ["\r", "\u2028", "\n", "\r\n"])
+def test_a_hashbang_line_ends_where_javascript_ends_it(end):
+    result = analyse_js("x.js", f"#!/usr/bin/env node{end}require('child_process');")
+    assert "child_process" in {o.detail for o in result.observations}
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["/*\0*/ require('child_process');", "new Function(\"/*\\0*/ require('child_process')\")"],
+)
+def test_a_zero_byte_in_a_comment_does_not_end_the_code(source):
+    result = analyse_js("x.js", source)
+    assert "child_process" in {o.detail for o in result.observations}
