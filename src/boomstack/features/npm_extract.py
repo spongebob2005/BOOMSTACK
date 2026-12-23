@@ -17,6 +17,7 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import replace
 from typing import Any
 
 from ..config import Limits
@@ -115,10 +116,7 @@ def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
     observations.extend(unscanned)
     for analysis in graph.analyses:
         in_script = analysis.path in script_files
-        for o in analysis.observations:
-            observations.append(
-                Observation(o.kind, o.path, o.line, o.excerpt, in_script, o.detail, o.capability)
-            )
+        observations.extend(replace(o, in_script=in_script) for o in analysis.observations)
 
     analyses = graph.analyses
     return Extraction(
@@ -219,7 +217,13 @@ class _CodeGraph:
                     source = self.files.copies(path)[0].path if self.files.copies(path) else path
                     unscanned.append(
                         Observation(
-                            KIND_SCRIPT_RUNS_UNREADABLE, source, 0, f"loads {target}", True, target
+                            KIND_SCRIPT_RUNS_UNREADABLE,
+                            source,
+                            0,
+                            f"loads {target}",
+                            True,
+                            target,
+                            capability=None,
                         )
                     )
                 elif target not in reached:

@@ -11,7 +11,7 @@ The schema is a draft: it is frozen only when a trained model depends on it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 FEATURE_SCHEMA_ID = "npm-features-v1"
@@ -93,7 +93,9 @@ class Observation:
     excerpt: str  # untrusted source text, rendered as text only
     in_script: bool = False  # the file is run by an install hook, directly or through require
     detail: str = ""  # module name, hook name or matched pattern
-    capability: Capability | None = None  # None if it only feeds a feature, or is an install step
+    # None if it only feeds a feature, or is an install step. It has no default because an
+    # observation built without it would silently be ignored by the plugins that judge code.
+    capability: Capability | None = field(kw_only=True)
 
     @property
     def location(self) -> str:

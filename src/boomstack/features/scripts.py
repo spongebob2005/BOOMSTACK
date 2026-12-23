@@ -29,7 +29,7 @@ import hashlib
 import re
 import shlex
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .js_ast import analyse_js, is_relative_specifier
@@ -386,7 +386,9 @@ class _Follower:
 
     def add(self, kind: str, path: str, line: int, excerpt: str, detail: str) -> None:
         excerpt = excerpt.strip()[:_EXCERPT_CHARS]
-        self.observations.append(Observation(kind, path, line, excerpt, True, detail))
+        self.observations.append(
+            Observation(kind, path, line, excerpt, True, detail, capability=None)
+        )
 
     def report(self, kind: str, target: str, where: _Where) -> None:
         key = (kind, where.path, target)
@@ -752,8 +754,7 @@ class _Follower:
         analysis = analyse_js(where.path, code)
         for o in analysis.observations:
             line = start + o.line - 1 if start else 0
-            observation = Observation(o.kind, where.path, line, o.excerpt, True, o.detail)
-            self.observations.append(observation)
+            self.observations.append(replace(o, line=line, in_script=True))
         for specifier in [*analysis.relative_requires, *analysis.package_requires]:
             self.load_module(specifier, where)
 
@@ -808,7 +809,13 @@ def analyse_scripts(
     if has_binding_gyp and "preinstall" not in hooks and "install" not in hooks:
         observations.append(
             Observation(
-                KIND_IMPLICIT_GYP, f"{root}/binding.gyp", 0, "node-gyp rebuild", True, "install"
+                KIND_IMPLICIT_GYP,
+                f"{root}/binding.gyp",
+                0,
+                "node-gyp rebuild",
+                True,
+                "install",
+                capability=None,
             )
         )
     return observations
@@ -825,6 +832,4 @@ def _mark_download_then_run(observations: list[Observation]) -> None:
     for o in list(observations):
         if o.kind == KIND_SCRIPT_RUNS_EXTERNAL and o.path in downloads and o.path not in flagged:
             flagged.add(o.path)
-            observations.append(
-                Observation(KIND_SCRIPT_REMOTE_EXEC, o.path, o.line, o.excerpt, True, o.detail)
-            )
+            observations.append(replace(o, kind=KIND_SCRIPT_REMOTE_EXEC))

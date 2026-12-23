@@ -55,8 +55,9 @@ install steps. Features use `kind`, because their published definitions are abou
 2. **Acquisition:** resolve to one exact version, verify the bytes against the registry's hash, and read
    the archive within the configured limits.
 3. **History:** translate the registry's metadata into `PackageHistory`.
-4. **Extraction:** return an `Extraction` whose observations carry capabilities, and list in
-   `script_files` the files that run at install time.
+4. **Extraction:** return an `Extraction` in which every observation states its capability, or that it has
+   none, and list in `script_files` the files that run at install time. Code written inside an install
+   command is judged like code in a file.
 5. **Advisories:** the ecosystem's name in OSV.
 6. **Plugins:** add the ecosystem to a plugin's `ecosystems` once it has been tested there.
 
@@ -66,5 +67,5 @@ Rules every adapter follows:
   value, never an exception and never a sign of safety.
 - Anything that could not be checked leaves the scan incomplete. An incomplete scan is never reported as
   low risk.
-- A mandatory plugin that does not cover the ecosystem leaves the scan incomplete, so a half-added
-  ecosystem cannot produce a clean result.
+- A mandatory plugin that does not run leaves the scan incomplete, so a half-added ecosystem cannot
+  produce a clean result.
