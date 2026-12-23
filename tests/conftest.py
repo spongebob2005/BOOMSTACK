@@ -11,6 +11,7 @@ from boomstack.acquisition.fetch import NotFound
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.advisories import AdvisoryResult
 from boomstack.config import load_config
+from boomstack.deadline import Deadline
 from boomstack.models import PackageIdentity
 
 # Property tests check what the code answers. Hypothesis also times them, and on a busy machine
@@ -48,6 +49,21 @@ class StaticAdvisories:
     def lookup(self, identity: PackageIdentity) -> AdvisoryResult:
         self.lookups.append(identity)
         return self.result
+
+
+class ExpiresAfter(Deadline):
+    """A deadline that passes at a given check, whatever the machine's speed."""
+
+    def __init__(self, checks: int) -> None:
+        super().__init__(3600)
+        self._allowed = checks
+        self.checked = 0
+
+    def check(self) -> None:
+        self.checked += 1
+        if self.checked > self._allowed:
+            self._end = self._clock()
+        super().check()
 
 
 def packument(name: str, tarballs: dict[str, bytes], latest: str | None = None) -> dict:

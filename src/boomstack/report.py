@@ -478,6 +478,7 @@ def _failed_stage_reason(result: StageResult) -> str:
 # What a finding about the archive says of how much of it was read.
 _UNREAD_CONTENTS = {
     "archive.limit_exceeded": "reading the archive stopped at a safety limit",
+    "analysis.out_of_time": "the time limit was reached while reading the archive",
     "analysis.truncated": "the package has more files or text than the analysis limits allow",
     "archive.invalid": "the archive is damaged or not well formed",
     "manifest.missing": "the archive has no package.json at its root",

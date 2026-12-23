@@ -6,9 +6,9 @@ the header is checked against the caps (member count, declared total size, compr
 before its data is read, so an archive that only claims to be huge is rejected without
 decompressing it. ``tar_entries`` finds the entries and limits what their headers can expand to.
 
-Hostile or unusual entries become findings rather than errors. A gap in what was read (a cap
-reached, an unreadable archive, a missing manifest) sets ``complete = False``: an unread part of a
-package must never look like a clean one.
+Hostile or unusual entries become findings rather than errors. A gap in what was read (a cap or
+the deadline reached, an unreadable archive, a missing manifest) sets ``complete = False``: an
+unread part of a package must never look like a clean one.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from ..config import Limits
+from ..deadline import NO_DEADLINE, Deadline, OutOfTime
 from ..models import ArchiveContents, ArchiveFile, Evidence, PluginFinding, Severity
 from ..untrusted import parse_json
 from .integrity import ACQUISITION_PLUGIN_ID, ACQUISITION_VERSION
@@ -93,11 +94,12 @@ def _looks_binary(head: bytes, suffix: str) -> bool:
     return suffix in BINARY_EXTENSIONS or head.startswith(_BINARY_MAGIC)
 
 
-def read_archive(data: bytes, limits: Limits) -> ArchiveContents:
+def read_archive(data: bytes, limits: Limits, deadline: Deadline = NO_DEADLINE) -> ArchiveContents:
     """Inventory a gzipped tarball and decode the text the analysers need."""
     findings: list[PluginFinding] = []
     files: list[ArchiveFile] = []
     complete = True
+    out_of_time = False
     budget = _Budget(limits.max_js_files, limits.max_js_total_mb * MB)
     declared_total = 0
     members = 0
@@ -106,7 +108,7 @@ def read_archive(data: bytes, limits: Limits) -> ArchiveContents:
 
     max_file = limits.max_file_mb * MB
 
-    entries = TarEntries(data, limits)
+    entries = TarEntries(data, limits, deadline)
     try:
         for member in entries:
             members += 1
@@ -199,6 +201,17 @@ def read_archive(data: bytes, limits: Limits) -> ArchiveContents:
                         "The package contains a device or pipe entry.",
                     )
                 )
+    except OutOfTime:
+        out_of_time = True
+        findings.append(
+            _finding(
+                "analysis.out_of_time",
+                Severity.INFO,  # as for analysis.truncated below
+                "archive",
+                "The time limit for the scan was reached before the whole archive was read.",
+            )
+        )
+        complete = False
     except ArchiveTooLarge as exc:
         findings.append(
             _finding("archive.limit_exceeded", Severity.HIGH, "archive", f"Reading stopped: {exc}.")
@@ -255,6 +268,8 @@ def read_archive(data: bytes, limits: Limits) -> ArchiveContents:
 
     contents = ArchiveContents(root=root, files=tuple(files), findings=(), complete=complete)
     manifest_findings = _check_manifest(contents)
+    if out_of_time and contents.get(f"{root}/package.json") is None:
+        manifest_findings = []  # it may be in the part that was not read
     findings.extend(manifest_findings)
     if manifest_findings:
         complete = False

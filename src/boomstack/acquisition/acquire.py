@@ -21,6 +21,7 @@ from pathlib import Path
 
 from ..advisories import AdvisoryLookup, AdvisoryResult, advisory_findings
 from ..config import Config
+from ..deadline import NO_DEADLINE, Deadline
 from ..ecosystems.npm.history import package_history
 from ..ecosystems.npm.registry import (
     PackageNotFound,
@@ -107,10 +108,12 @@ def acquire_registry(
     config: Config,
     fetcher: Fetcher,
     advisories: AdvisoryLookup | None = None,
+    deadline: Deadline = NO_DEADLINE,
 ) -> Acquisition:
     """Resolve ``spec`` on the configured registry, look it up, download, verify and read it.
 
-    ``advisories`` is the known-malicious lookup; with None no lookup runs. Raises
+    ``advisories`` is the known-malicious lookup; with None no lookup runs. The fetcher and the
+    lookup have the deadline of their own; ``deadline`` limits reading the archive. Raises
     ``PackageNotFound`` or ``VersionNotFound`` when the spec names nothing published.
     """
     stages = _Stages()
@@ -237,7 +240,7 @@ def acquire_registry(
     integrity_status = "ok" if check.status == "verified" else "warn"
     stages.record("integrity", integrity_status, f"{check.algorithm or 'no hash'}: {check.status}")
 
-    contents = read_archive(data, limits)
+    contents = read_archive(data, limits, deadline)
     findings.extend(contents.findings)
     complete = contents.complete
     mismatch = _identity_mismatch(contents, resolution)
@@ -258,7 +261,7 @@ def acquire_registry(
     )
 
 
-def acquire_local(path: Path, config: Config) -> Acquisition:
+def acquire_local(path: Path, config: Config, deadline: Deadline = NO_DEADLINE) -> Acquisition:
     """Read a local ``.tgz``. Its hash is computed, so nothing vouches for the bytes."""
     stages = _Stages()
     limits = config.limits
@@ -276,7 +279,7 @@ def acquire_local(path: Path, config: Config) -> Acquisition:
     check = verify(data, sri, None)
     stages.record("integrity", "warn", "computed sha512; not checked against a registry")
 
-    contents = read_archive(data, limits)
+    contents = read_archive(data, limits, deadline)
     stages.record("unpack", "ok" if contents.complete else "warn", f"{len(contents.files)} entries")
 
     name, version = _manifest_identity(contents)

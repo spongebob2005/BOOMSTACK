@@ -1,10 +1,12 @@
 import dataclasses
 import gzip
+import os
 
 import pytest
 
 from boomstack.acquisition.unpack import is_unsafe_path, normalise_name, read_archive
 from boomstack.models import Severity
+from tests.conftest import ExpiresAfter
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest
 
 MANIFEST = Member("package/package.json", manifest("demo"))
@@ -163,6 +165,24 @@ def test_not_an_archive(config):
         contents = read_archive(data, config.limits)
         assert not contents.complete
         assert "archive.invalid" in signals(contents)
+
+
+def test_reading_stops_at_the_deadline_and_keeps_what_was_read(config):
+    filler = [Member(f"package/data/{n}.bin", os.urandom(20_000)) for n in range(20)]
+    archive = make_tgz([MANIFEST, *filler])
+    full = read_archive(archive, config.limits, ExpiresAfter(10_000))
+    assert full.complete
+
+    contents = read_archive(archive, config.limits, ExpiresAfter(10))
+    assert contents.get("package/package.json") is not None
+    assert 0 < len(contents.files) < len(full.files)
+    assert signals(contents) == ["analysis.out_of_time"]
+    assert not contents.complete
+
+    # The manifest was not reached, which does not mean that there is none.
+    contents = read_archive(archive, config.limits, ExpiresAfter(0))
+    assert signals(contents) == ["analysis.out_of_time"]
+    assert not contents.complete
 
 
 def test_invalid_utf8_is_decoded_with_replacement(config):

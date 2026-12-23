@@ -100,7 +100,7 @@ def run_scan(
     interception_ms = int((time.perf_counter() - started) * 1000)
 
     if spec is None:
-        acquisition = acquire_local(Path(target.path or "").expanduser(), config)
+        acquisition = acquire_local(Path(target.path or "").expanduser(), config, deadline)
     else:
         fetcher = fetcher or RequestsFetcher(
             config.registry,
@@ -109,7 +109,7 @@ def run_scan(
             deadline=deadline,
         )
         lookup = advisories if advisories is not None else default_advisories(config, deadline)
-        acquisition = acquire_registry(spec, config, fetcher, lookup)
+        acquisition = acquire_registry(spec, config, fetcher, lookup, deadline)
 
     evaluation = evaluate(acquisition, config, policy, mode, now=started_at)
     duration_ms = int((time.perf_counter() - started) * 1000)

@@ -25,6 +25,7 @@ from collections.abc import Callable, Iterator
 from typing import TypeVar
 
 from ..config import Limits
+from ..deadline import Deadline
 
 MB = 1024 * 1024
 
@@ -61,12 +62,14 @@ class ArchiveTooLarge(Exception):
 class TarEntries:
     """The entries of an archive, in order. Iterate once, reading each entry before the next.
 
-    Raises ``UnreadableArchive`` or ``ArchiveTooLarge``. ``doubts`` is final after the last entry.
+    Raises ``UnreadableArchive`` or ``ArchiveTooLarge``, and ``OutOfTime`` at the deadline.
+    ``doubts`` is final after the last entry.
     """
 
-    def __init__(self, data: bytes, limits: Limits) -> None:
+    def __init__(self, data: bytes, limits: Limits, deadline: Deadline) -> None:
         self.doubts: list[str] = []
         self._data = data
+        self._deadline = deadline
         self._max_bytes = (
             limits.max_declared_total_mb * MB
             + limits.max_members * _ENTRY_OVERHEAD_BYTES
@@ -75,7 +78,7 @@ class TarEntries:
         self._archive: tarfile.TarFile | None = None
 
     def __iter__(self) -> Iterator[tarfile.TarInfo]:
-        stream = _TarStream(self._data, self._max_bytes)
+        stream = _TarStream(self._data, self._max_bytes, self._deadline)
         # ignore_zeros reads on after empty blocks and after unreadable headers.
         archive = self._archive = _guarded(
             lambda: tarfile.open(  # noqa: SIM115 - it holds nothing but the stream in memory
@@ -107,15 +110,17 @@ class _TarStream:
     the end of one entry and the data of the next are kept for ``_header_problem``.
     """
 
-    def __init__(self, data: bytes, max_bytes: int) -> None:
+    def __init__(self, data: bytes, max_bytes: int, deadline: Deadline) -> None:
         self._source = gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb")
         self._max_bytes = max_bytes
+        self._deadline = deadline
         self._position = 0
         self._kept = bytearray()
         self._kept_from = 0
         self.expect_header_at(0)
 
     def read(self, size: int) -> bytes:
+        self._deadline.check()
         # read1 hands over what came before a damaged part instead of only raising for it.
         chunk = self._source.read1(size)
         self._kept += chunk[max(0, self._kept_from - self._position) :]
