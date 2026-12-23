@@ -49,6 +49,7 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class Limits:
+    scan_timeout_s: int
     connect_timeout_s: int
     read_timeout_s: int
     max_packument_mb: int

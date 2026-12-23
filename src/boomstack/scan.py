@@ -22,6 +22,7 @@ from .acquisition.acquire import Acquisition, acquire_local, acquire_registry
 from .acquisition.fetch import Fetcher, RequestsFetcher
 from .advisories import AdvisoryCache, AdvisoryLookup, OsvClient, default_cache_path
 from .config import Config
+from .deadline import Deadline
 from .ecosystems.npm.spec import parse_spec
 from .evaluate import Evaluation, evaluate
 from .models import Mode
@@ -91,6 +92,7 @@ def run_scan(
     """
     started_at = now or datetime.now(UTC)
     started = time.perf_counter()
+    deadline = Deadline(config.limits.scan_timeout_s)
 
     target = classify_target(text)
     spec = parse_spec(target.spec) if target.kind == "registry" else None
@@ -103,6 +105,7 @@ def run_scan(
             config.registry,
             connect_timeout_s=config.limits.connect_timeout_s,
             read_timeout_s=config.limits.read_timeout_s,
+            deadline=deadline,
         )
         lookup = advisories if advisories is not None else default_advisories(config)
         acquisition = acquire_registry(spec, config, fetcher, lookup)

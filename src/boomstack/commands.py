@@ -11,6 +11,7 @@ from . import audit, installer
 from .acquisition.acquire import LocalFileError
 from .acquisition.fetch import FetchError, NotFound, RequestsFetcher
 from .config import ConfigError, load_config
+from .deadline import Deadline
 from .ecosystems.npm.registry import PackageNotFound, VersionNotFound
 from .ecosystems.npm.spec import SpecError
 from .ecosystems.pypi.metadata import PYPI, fetch_metadata
@@ -336,6 +337,7 @@ def install_pip(package):
             PYPI,
             connect_timeout_s=limits.connect_timeout_s,
             read_timeout_s=limits.read_timeout_s,
+            deadline=Deadline(limits.scan_timeout_s),
         )
         meta = fetch_metadata(package, fetcher)
     except PypiNameError as exc:

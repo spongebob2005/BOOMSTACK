@@ -9,9 +9,13 @@
 registry = "https://registry.npmjs.org"
 
 [limits]
+# Whole scan: gathering evidence stops after this long, downloads included. What was found is still
+# reported and decided on, as an incomplete scan. next (43 MB, 1,800 JavaScript files) took about
+# 90 s on a laptop in Dec 2026.
+scan_timeout_s = 300
 # Network
 connect_timeout_s = 5
-read_timeout_s = 30
+read_timeout_s = 30         # the longest wait for the next bytes, not for the whole answer
 max_packument_mb = 64       # vite's full packument was 39 MB and next's 32 MB in Dec 2026
 max_tarball_mb = 50
 # Archive reading: checked against tar headers before any member data is read

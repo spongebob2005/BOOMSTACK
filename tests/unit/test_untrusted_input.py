@@ -19,6 +19,7 @@ from boomstack.acquisition.integrity import verify
 from boomstack.acquisition.unpack import read_archive
 from boomstack.advisories import AdvisoryCache, InvalidAnswer, OsvClient, parse_osv_page
 from boomstack.config import load_config
+from boomstack.deadline import NO_DEADLINE
 from boomstack.ecosystems.npm.history import package_history
 from boomstack.ecosystems.npm.registry import (
     PackageNotFound,
@@ -99,7 +100,7 @@ def test_resolve_only_raises_registry_errors(doc, spec):
 @FUZZ
 @given(url=st.text(max_size=80) | st.from_regex(r"https://[^/]{0,30}/[a-z]{0,10}", fullmatch=True))
 def test_url_check_only_refuses(url):
-    fetcher = RequestsFetcher(REGISTRY, connect_timeout_s=1, read_timeout_s=1)
+    fetcher = RequestsFetcher(REGISTRY, connect_timeout_s=1, read_timeout_s=1, deadline=NO_DEADLINE)
     try:
         fetcher.check_url(url)
     except UrlRefused:
