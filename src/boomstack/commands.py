@@ -15,6 +15,7 @@ from .ecosystems.npm.registry import PackageNotFound, VersionNotFound
 from .ecosystems.npm.spec import SpecError
 from .ecosystems.pypi.metadata import PYPI, fetch_metadata
 from .ecosystems.pypi.spec import PypiNameError, normalise
+from .models import PackageManager
 from .plugins.registry import builtin_plugins
 from .policy.engine import PolicyError, detect_mode, load_policy
 from .report import (
@@ -46,10 +47,16 @@ _WARN_SUMMARY_FINDINGS = 3
 
 
 def _audit_error(
-    log_path: Path, command: str, target: str, mode, code: int, error: BaseException
+    log_path: Path,
+    command: str,
+    manager: PackageManager,
+    target: str,
+    mode,
+    code: int,
+    error: BaseException,
 ) -> None:
     try:
-        audit.append(audit.error_event(command, target, mode, code, error), log_path)
+        audit.append(audit.error_event(command, manager, target, mode, code, error), log_path)
     except (OSError, RuntimeError) as exc:
         reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
         click.echo(f"boomstack: warning: could not write the audit event: {reason}", err=True)
@@ -119,7 +126,8 @@ def _record_and_emit(
         except OSError as exc:
             message = f"cannot write {json_out}: {exc.strerror}"
             if not installed:
-                _audit_error(log_path, command, target, mode, EXIT_USAGE_ERROR, exc)
+                manager = report["package_manager"]
+                _audit_error(log_path, command, manager, target, mode, EXIT_USAGE_ERROR, exc)
                 _fail(EXIT_USAGE_ERROR, message)
             # npm has already run, so the exit code must keep saying what the install did.
             click.echo(f"boomstack: warning: {terminal_safe(message)}", err=True)
@@ -173,13 +181,13 @@ def scan(target, as_json, json_out, ci_flag, no_color, policy_path, config_path)
     except KeyboardInterrupt as exc:
         # KeyboardInterrupt is not an Exception, so without this branch a cancelled scan would
         # leave no audit event.
-        _audit_error(log_path, "scan", target, mode, EXIT_INTERNAL_ERROR, exc)
+        _audit_error(log_path, "scan", "npm", target, mode, EXIT_INTERNAL_ERROR, exc)
         _fail(EXIT_INTERNAL_ERROR, "interrupted; nothing was installed")
     except _USAGE_ERRORS as exc:
-        _audit_error(log_path, "scan", target, mode, EXIT_USAGE_ERROR, exc)
+        _audit_error(log_path, "scan", "npm", target, mode, EXIT_USAGE_ERROR, exc)
         _fail(EXIT_USAGE_ERROR, str(exc))
     except Exception as exc:  # noqa: BLE001 - any other failure is a bug, reported as such
-        _audit_error(log_path, "scan", target, mode, EXIT_INTERNAL_ERROR, exc)
+        _audit_error(log_path, "scan", "npm", target, mode, EXIT_INTERNAL_ERROR, exc)
         _fail(EXIT_INTERNAL_ERROR, f"internal error: {type(exc).__name__}: {exc}")
 
     _record_and_emit(
@@ -292,17 +300,17 @@ def install_npm(
         as_install_report(report, outcome)
     except KeyboardInterrupt as exc:
         # npm may have been stopped half way, so the interruption is recorded like any failure.
-        _audit_error(log_path, "install", package, mode, EXIT_INTERNAL_ERROR, exc)
+        _audit_error(log_path, "install", "npm", package, mode, EXIT_INTERNAL_ERROR, exc)
         _fail(EXIT_INTERNAL_ERROR, "interrupted; the install may be incomplete")
     except installer.InstallError as exc:
         code = EXIT_USAGE_ERROR if exc.kind == "usage" else EXIT_INSTALL_FAILED
-        _audit_error(log_path, "install", package, mode, code, exc)
+        _audit_error(log_path, "install", "npm", package, mode, code, exc)
         _fail(code, str(exc))
     except _USAGE_ERRORS as exc:
-        _audit_error(log_path, "install", package, mode, EXIT_USAGE_ERROR, exc)
+        _audit_error(log_path, "install", "npm", package, mode, EXIT_USAGE_ERROR, exc)
         _fail(EXIT_USAGE_ERROR, str(exc))
     except Exception as exc:  # noqa: BLE001 - any other failure is a bug, reported as such
-        _audit_error(log_path, "install", package, mode, EXIT_INTERNAL_ERROR, exc)
+        _audit_error(log_path, "install", "npm", package, mode, EXIT_INTERNAL_ERROR, exc)
         _fail(EXIT_INTERNAL_ERROR, f"internal error: {type(exc).__name__}: {exc}")
 
     _record_and_emit(
