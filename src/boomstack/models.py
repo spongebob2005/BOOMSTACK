@@ -115,6 +115,48 @@ class PackageArtifact:
 
 
 @dataclass(frozen=True, slots=True)
+class Timestamp:
+    at: datetime  # timezone-aware
+    text: str  # as the registry wrote it
+
+
+@dataclass(frozen=True, slots=True)
+class Release:
+    version: str
+    published: Timestamp | None = None
+    publisher: str | None = None  # the account that published it
+
+
+@dataclass(frozen=True, slots=True)
+class HistorySource:
+    """Where in the registry's answer each fact is found, so that evidence can point at it."""
+
+    created: str
+    published: str
+    releases: str
+    publisher: str
+    maintainers: str
+    repository: str
+
+
+@dataclass(frozen=True, slots=True)
+class PackageHistory:
+    """What a registry says about a package's past, in the same terms for every ecosystem.
+
+    None means that the registry does not say, or that what it said could not be read. That is
+    never evidence, of safety or of risk.
+    """
+
+    release: Release  # the version being scanned
+    releases: tuple[Release, ...]  # every published version, the scanned one included
+    created: Timestamp | None
+    maintainers: int | None
+    publisher_is_maintainer: bool | None
+    has_repository: bool | None
+    source: HistorySource
+
+
+@dataclass(frozen=True, slots=True)
 class Evidence:
     kind: EvidenceKind
     location: str  # "package/index.js:42" or "scripts.postinstall"

@@ -21,6 +21,7 @@ from pathlib import Path
 
 from ..advisories import AdvisoryLookup, AdvisoryResult, advisory_findings
 from ..config import Config
+from ..ecosystems.npm.history import package_history
 from ..ecosystems.npm.registry import (
     PackageNotFound,
     RegistryError,
@@ -34,6 +35,7 @@ from ..models import (
     ArchiveContents,
     Evidence,
     PackageArtifact,
+    PackageHistory,
     PackageIdentity,
     PluginFinding,
     Severity,
@@ -74,6 +76,7 @@ class Acquisition:
     stages: tuple[StageResult, ...]
     complete: bool
     advisories: AdvisoryResult | None = None  # None when no lookup ran
+    history: PackageHistory | None = None  # None for a local file, or when nothing was read
 
 
 class _Stages:
@@ -253,6 +256,7 @@ def acquire_registry(
         tuple(stages.done),
         complete and looked_up,
         advisories=advisory,
+        history=package_history(resolution.packument, resolution.version),
     )
 
 
