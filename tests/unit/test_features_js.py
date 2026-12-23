@@ -21,6 +21,7 @@ from boomstack.features.schema import (
     KIND_OS_CALL,
     KIND_SENSITIVE_PATH,
     KIND_URL,
+    Capability,
 )
 
 PAYLOAD = "Y29uc29sZS5sb2coImJvb21zdGFjayBmaXh0dXJlOiBoYXJtbGVzcyIp"  # console.log(...)
@@ -77,6 +78,47 @@ def test_comments_and_strings_are_not_code():
 )
 def test_each_observation_fires(source, kind):
     assert kind in kinds(source)
+
+
+@pytest.mark.parametrize("use_tree", [True, False])
+@pytest.mark.parametrize(
+    ("source", "capability"),
+    [
+        ("require('child_process');", Capability.PROCESS),
+        ("require('node:https');", Capability.NETWORK),
+        ("require('axios/lib/x');", Capability.NETWORK),
+        ("require('fs/promises');", Capability.FILE_SYSTEM),
+        ("require('zlib');", Capability.CRYPTO),
+        ("x = process.env.HOME;", Capability.ENVIRONMENT),
+        ("eval(code);", Capability.DYNAMIC_CODE),
+        ("const f = new Function('a', body);", Capability.DYNAMIC_CODE),
+        ("var _0x4f2a = 1;", Capability.MANGLED_NAMES),
+        ("s = '\\x63\\x6f\\x6e\\x73';", Capability.ESCAPED_TEXT),
+        (f"p = '{PAYLOAD}';", Capability.ENCODED_PAYLOAD),
+        ("h = '192.0.2.1';", Capability.IP_LITERAL),
+        ("p = '/home/u/.ssh/id_rsa';", Capability.SENSITIVE_PATH),
+        # Seen and used as features, but nothing a plugin judges.
+        ("require('left-pad');", None),
+        ("Buffer.from(x, 'hex');", None),
+        ("t = 'base64';", None),
+        ("u = 'https://example.test/';", None),
+    ],
+)
+def test_each_observation_names_its_capability(source, capability, use_tree):
+    observations = analyse_js("package/a.js", source, use_tree=use_tree).observations
+    assert {o.capability for o in observations} == {capability}
+
+
+def test_asking_about_the_system_is_a_capability():
+    result = analyse_js("package/a.js", "const os = require('os');\nos.hostname();")
+    assert [o.capability for o in result.observations] == [None, Capability.SYSTEM_INFO]
+
+
+def test_every_capability_is_recognised_in_javascript():
+    from boomstack.features import js_ast
+
+    known = {*js_ast._MODULE_CAPABILITIES.values(), *js_ast._KIND_CAPABILITIES.values()}
+    assert known == set(Capability)
 
 
 @pytest.mark.parametrize(

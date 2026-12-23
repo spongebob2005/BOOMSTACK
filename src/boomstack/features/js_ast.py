@@ -18,6 +18,7 @@ untrusted text; it is never evaluated.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cache
 
@@ -44,6 +45,7 @@ from .schema import (
     KIND_URL,
     NETWORK_MODULES,
     PROCESS_MODULES,
+    Capability,
     Observation,
 )
 
@@ -56,6 +58,23 @@ _EXCERPT_CHARS = 160
 _FEATURE_MODULES = (
     NETWORK_MODULES | PROCESS_MODULES | FILE_SYSTEM_MODULES | CRYPTO_MODULES | BASE64_MODULES
 ) | {"os"}
+_MODULE_CAPABILITIES: Mapping[str, Capability] = {
+    **dict.fromkeys(PROCESS_MODULES, Capability.PROCESS),
+    **dict.fromkeys(NETWORK_MODULES, Capability.NETWORK),
+    **dict.fromkeys(FILE_SYSTEM_MODULES, Capability.FILE_SYSTEM),
+    **dict.fromkeys(CRYPTO_MODULES, Capability.CRYPTO),
+}
+_KIND_CAPABILITIES: Mapping[str, Capability] = {
+    KIND_ENV: Capability.ENVIRONMENT,
+    KIND_OS_CALL: Capability.SYSTEM_INFO,
+    KIND_EVAL: Capability.DYNAMIC_CODE,
+    KIND_DYNAMIC_FUNCTION: Capability.DYNAMIC_CODE,
+    KIND_IP: Capability.IP_LITERAL,
+    KIND_SENSITIVE_PATH: Capability.SENSITIVE_PATH,
+    KIND_MANGLED: Capability.MANGLED_NAMES,
+    KIND_BYTE_STRING: Capability.ESCAPED_TEXT,
+    KIND_BASE64_STRING: Capability.ENCODED_PAYLOAD,
+}
 # Methods of Node's vm module that compile and run a string. Only counted on the vm module itself:
 # libraries define their own methods with these names (lodash has runInContext).
 _VM_RUNNERS = frozenset({"runInThisContext", "runInNewContext", "runInContext", "compileFunction"})
@@ -152,7 +171,13 @@ class FileAnalysis:
             count > 0 or (kind == KIND_MODULE and detail not in _FEATURE_MODULES)
         ):
             return
-        self.observations.append(Observation(kind, self.path, line, excerpt, detail=detail))
+        if kind == KIND_MODULE:
+            capability = _MODULE_CAPABILITIES.get(detail)
+        else:
+            capability = _KIND_CAPABILITIES.get(kind)
+        self.observations.append(
+            Observation(kind, self.path, line, excerpt, detail=detail, capability=capability)
+        )
 
     def add_specifier(self, specifier: str) -> None:
         """Remember a loaded module for reachability; every distinct one is kept."""

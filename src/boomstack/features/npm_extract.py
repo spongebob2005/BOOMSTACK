@@ -17,12 +17,12 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
 from typing import Any
 
 from ..config import Limits
 from ..models import ArchiveContents, Evidence, FeatureSet, FeatureValue
 from ..untrusted import parse_json
+from .extraction import Extraction
 from .js_ast import FileAnalysis, analyse_js
 from .package_files import PackageFiles, installed_path
 from .schema import (
@@ -66,18 +66,6 @@ from .scripts import analyse_scripts
 JS_SUFFIXES = (".js", ".cjs", ".mjs")
 _BUNDLED_MANIFEST_RE = re.compile(r"^([^/]+)/(?:node_modules/(?:@[^/]+/)?[^/]+/)+package\.json$")
 _MAX_EVIDENCE_PER_FEATURE = 5
-
-
-@dataclass(frozen=True, slots=True)
-class Extraction:
-    features: FeatureSet
-    observations: tuple[Observation, ...]
-    script_files: frozenset[str]  # archive paths of install-time JavaScript
-    manifest: Mapping[str, Any] | None  # the package.json an installer keeps (last copy)
-    parse_errors: tuple[str, ...] = ()  # parsed with a tree that contained syntax errors
-    regex_only: tuple[str, ...] = ()  # too large or not parseable: regex pass only
-    js_files_analysed: int = 0
-    files_without_text: tuple[str, ...] = field(default=())  # JS that was not read (limits)
 
 
 def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
@@ -128,7 +116,9 @@ def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
     for analysis in graph.analyses:
         in_script = analysis.path in script_files
         for o in analysis.observations:
-            observations.append(Observation(o.kind, o.path, o.line, o.excerpt, in_script, o.detail))
+            observations.append(
+                Observation(o.kind, o.path, o.line, o.excerpt, in_script, o.detail, o.capability)
+            )
 
     analyses = graph.analyses
     return Extraction(
