@@ -1,0 +1,613 @@
+{
+  "report": {
+    "schema": "boomstack.report/v1",
+    "generated_at": "2026-12-09T12:00:00.000Z",
+    "tool": {
+      "name": "boomstack",
+      "version": "0.0.0"
+    },
+    "command": "scan",
+    "mode": "developer",
+    "target": {
+      "kind": "registry",
+      "spec": "bs-pinned-library@1.0.0",
+      "path": null
+    },
+    "package": {
+      "ecosystem": "npm",
+      "name": "bs-pinned-library",
+      "version": "1.0.0",
+      "registry": "https://registry.npmjs.org",
+      "tarball_url": "https://registry.npmjs.org/bs-pinned-library/-/bs-pinned-library-1.0.0.tgz",
+      "integrity": "sha512-IoEyA7gLRR5Nht0t3d6qKd38nYZ22eb9cTjV348Jl9QK97Q6UV4f++9LkxXKNL20YrREY5VaXZDytuSIBFjywg==",
+      "integrity_source": "registry",
+      "integrity_verified": true,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 1000,
+      "file_count": 3
+    },
+    "stages": [
+      {
+        "id": "interception",
+        "label": "Interception",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "scan bs-pinned-library@1.0.0"
+      },
+      {
+        "id": "resolution",
+        "label": "Resolution",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "bs-pinned-library@1.0.0 -> 1.0.0"
+      },
+      {
+        "id": "advisories",
+        "label": "Advisory lookup",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "OSV: no advisories for bs-pinned-library@1.0.0"
+      },
+      {
+        "id": "acquisition",
+        "label": "Acquisition",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "1000 bytes downloaded; 3 files read in memory, nothing written to disk"
+      },
+      {
+        "id": "integrity",
+        "label": "Integrity",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "sha512: verified"
+      },
+      {
+        "id": "features",
+        "label": "Features",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "2 JavaScript files analysed, 28 features"
+      },
+      {
+        "id": "plugins",
+        "label": "Plugins",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "4 ran, 0 skipped, 0 failed; 13 findings"
+      },
+      {
+        "id": "rules",
+        "label": "Rule engine",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "1 fired: encoded_eval_same_file"
+      },
+      {
+        "id": "ml",
+        "label": "ML model",
+        "status": "disabled",
+        "duration_ms": 0,
+        "detail": "no trained model in this build"
+      },
+      {
+        "id": "risk",
+        "label": "Risk scoring",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "score 0.64, band high"
+      },
+      {
+        "id": "policy",
+        "label": "Policy",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "warn by rule warn-high"
+      },
+      {
+        "id": "install",
+        "label": "Install gate",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "scan does not install"
+      },
+      {
+        "id": "audit",
+        "label": "Audit log",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "no audit event written"
+      }
+    ],
+    "features": {
+      "schema": "npm-features-v1",
+      "extractor_version": "0.1.0",
+      "values": {
+        "hasInstallScript": false,
+        "useFileSystem": true,
+        "useFileSystemInScript": false,
+        "containSuspicousString": true,
+        "includeIP": true,
+        "includeDomain": 3,
+        "includeDomainInScript": 0,
+        "useNetwork": true,
+        "useNetworkInScript": false,
+        "useProcess": true,
+        "useProcessInScript": false,
+        "useProcessEnv": true,
+        "useProcessEnvInScript": false,
+        "useOperatingSystem": true,
+        "useEval": true,
+        "includeObfuscatedCode": true,
+        "includeBase64String": true,
+        "includeBase64StringInScript": false,
+        "includeByteString": true,
+        "useBase64Conversion": true,
+        "useBase64ConversionInScript": false,
+        "useBuffer": true,
+        "useEncryptAndEncode": true,
+        "hasImplicitInstallScript": false,
+        "scriptRemoteExec": false,
+        "scriptInlineNode": false,
+        "scriptReadsSecrets": false,
+        "useDynamicFunction": true
+      }
+    },
+    "plugins": [
+      {
+        "id": "install-hooks",
+        "version": "0.1.0",
+        "mandatory": true,
+        "status": "no_finding",
+        "duration_ms": 0,
+        "error": null
+      },
+      {
+        "id": "code-behaviour",
+        "version": "0.1.0",
+        "mandatory": true,
+        "status": "finding",
+        "duration_ms": 0,
+        "error": null
+      },
+      {
+        "id": "typosquat",
+        "version": "0.1.0",
+        "mandatory": false,
+        "status": "no_finding",
+        "duration_ms": 0,
+        "error": null
+      },
+      {
+        "id": "metadata-anomaly",
+        "version": "0.1.0",
+        "mandatory": false,
+        "status": "no_finding",
+        "duration_ms": 0,
+        "error": null
+      }
+    ],
+    "findings": [
+      {
+        "id": "f1",
+        "plugin_id": "code-behaviour",
+        "plugin_version": "0.1.0",
+        "signal_id": "obf.identifier_mangling",
+        "family": "obf",
+        "group": "obf",
+        "severity": "high",
+        "confidence": 1.0,
+        "weight": 0.55,
+        "contribution": 0.55,
+        "in_script": false,
+        "counted": true,
+        "suppressed_by": null,
+        "explanation": "The code uses _0x-style names produced by obfuscators.",
+        "evidence": [
+          {
+            "kind": "file",
+            "location": "package/index.js:15",
+            "excerpt": "const _0x3f2a = (code) => eval(code);"
+          }
+        ]
+      },
+      {
+        "id": "f2",
+        "plugin_id": "code-behaviour",
+        "plugin_version": "0.1.0",
+        "signal_id": "code.dynamic_eval",
+        "family": "code",
+        "group": "code",
+        "severity": "low",
+        "confidence": 1.0,
+        "weight": 0.1,
+        "contribution": 0.1,
+        "in_script": false,
+        "counted": true,
+        "suppressed_by": null,
+        "explanation": "The code runs strings as code (eval, new Function or vm).",
+        "evidence": [
+          {
+            "kind": "file",
+            "location": "package/index.js:14",
+            "excerpt": "const make = (body) => new Function('a', body);"
+          },
+          {
+            "kind": "file",
+            "location": "package/index.js:15",
+            "excerpt": "const _0x3f2a = (code) => eval(code);"
+          }
+        ]
+      },
+      {
+        "id": "f3",
+        "plugin_id": "code-behaviour",
+        "plugin_version": "0.1.0",
+        "signal_id": "exec.child_process",
+        "family": "exec",
+        "group": "capability",
+        "severity": "low",
+        "confidence": 1.0,
+        "weight": 0.1,
+        "contribution": 0.1,
+        "in_script": false,
+        "counted": true,
+        "suppressed_by": null,
+        "explanation": "The code can start other programs (child_process).",
+        "evidence": [
+          {
+            "kind": "file",
+            "location": "package/index.js:1",
+            "excerpt": "const cp = require('child_process');"
+          }
+        ]
+      },
+      {
+        "id": "f4",
+        "plugin_id": "code-behaviour",
+        "plugin_version": "0.1.0",
+        "signal_id": "fs.sensitive_path",
+        "family": "fs",
+        "group": "capability",
+        "severity": "low",
+        "confidence": 1.0,
+        "weight": 0.1,
+        "contribution": 0.1,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "The code names a credential or shell start-up file.",
+        "evidence": [
+          {
+            "kind": "file",
+            "location": "package/index.js:10",
+            "excerpt": "const file = '.npmrc';"
+          }
+        ]
+      },
+      {
+        "id": "f5",
+        "plugin_id": "code-behaviour",
+        "plugin_version": "0.1.0",
+        "signal_id": "net.ip_literal",
+        "family": "net",
+        "group": "capability",
+        "severity": "low",
+        "confidence": 1.0,
+        "weight": 0.1,
+        "contribution": 0.1,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "The code contains a public IP address.",
+        "evidence": [
+          {
+            "kind": "file",
+            "location": "package/index.js:8",
+            "excerpt": "const address = '192.0.2.10';"
+          }
+        ]
+      },
+      {
+        "id": "f6",
+        "plugin_id": "code-behaviour",
+        "plugin_version": "0.1.0",
+        "signal_id": "net.outbound",
+        "family": "net",
+        "group": "capability",
+        "severity": "low",
+        "confidence": 1.0,
+        "weight": 0.1,
+        "contribution": 0.1,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "The code loads a network module.",
+        "evidence": [
+          {
+            "kind": "file",
+            "location": "package/index.js:2",
+            "excerpt": "const https = require('https');"
+          }
+        ]
+      },
+      {
+        "id": "f7",
+        "plugin_id": "code-behaviour",
+        "plugin_version": "0.1.0",
+        "signal_id": "obf.base64_payload",
+        "family": "obf",
+        "group": "obf",
+        "severity": "low",
+        "confidence": 1.0,
+        "weight": 0.1,
+        "contribution": 0.1,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "The code carries a base64-encoded block of text or code.",
+        "evidence": [
+          {
+            "kind": "file",
+            "location": "package/index.js:12",
+            "excerpt": "const payload = 'Y29uc29sZS5sb2coImJvb21zdGFjayBmaXh0dXJlOiBoYXJtbGVzcyIp';"
+          }
+        ]
+      },
+      {
+        "id": "f8",
+        "plugin_id": "code-behaviour",
+        "plugin_version": "0.1.0",
+        "signal_id": "obf.byte_string",
+        "family": "obf",
+        "group": "obf",
+        "severity": "low",
+        "confidence": 1.0,
+        "weight": 0.1,
+        "contribution": 0.1,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "The code hides text as \\x byte escapes.",
+        "evidence": [
+          {
+            "kind": "file",
+            "location": "package/index.js:11",
+            "excerpt": "const hidden = '\\x68\\x65\\x6c\\x6c\\x6f\\x21\\x21\\x21';"
+          }
+        ]
+      },
+      {
+        "id": "f9",
+        "plugin_id": "code-behaviour",
+        "plugin_version": "0.1.0",
+        "signal_id": "os.fingerprint",
+        "family": "os",
+        "group": "capability",
+        "severity": "low",
+        "confidence": 1.0,
+        "weight": 0.1,
+        "contribution": 0.1,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "The code queries the operating system (os module).",
+        "evidence": [
+          {
+            "kind": "file",
+            "location": "package/index.js:7",
+            "excerpt": "const host = os.hostname();"
+          }
+        ]
+      },
+      {
+        "id": "f10",
+        "plugin_id": "code-behaviour",
+        "plugin_version": "0.1.0",
+        "signal_id": "code.parse_errors",
+        "family": "code",
+        "group": "code",
+        "severity": "info",
+        "confidence": 1.0,
+        "weight": 0.0,
+        "contribution": 0.0,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "1 file(s) have syntax errors; the rest of each file was still analysed.",
+        "evidence": [
+          {
+            "kind": "file",
+            "location": "package/broken.js",
+            "excerpt": ""
+          }
+        ]
+      },
+      {
+        "id": "f11",
+        "plugin_id": "code-behaviour",
+        "plugin_version": "0.1.0",
+        "signal_id": "env.read",
+        "family": "env",
+        "group": "capability",
+        "severity": "info",
+        "confidence": 1.0,
+        "weight": 0.0,
+        "contribution": 0.0,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "The code reads environment variables.",
+        "evidence": [
+          {
+            "kind": "file",
+            "location": "package/index.js:6",
+            "excerpt": "const user = process.env.USER;"
+          }
+        ]
+      },
+      {
+        "id": "f12",
+        "plugin_id": "code-behaviour",
+        "plugin_version": "0.1.0",
+        "signal_id": "fs.access",
+        "family": "fs",
+        "group": "capability",
+        "severity": "info",
+        "confidence": 1.0,
+        "weight": 0.0,
+        "contribution": 0.0,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "The code loads a file-system module.",
+        "evidence": [
+          {
+            "kind": "file",
+            "location": "package/index.js:3",
+            "excerpt": "const fs = require('fs');"
+          }
+        ]
+      },
+      {
+        "id": "f13",
+        "plugin_id": "code-behaviour",
+        "plugin_version": "0.1.0",
+        "signal_id": "obf.crypto_or_compression",
+        "family": "obf",
+        "group": "obf",
+        "severity": "info",
+        "confidence": 1.0,
+        "weight": 0.0,
+        "contribution": 0.0,
+        "in_script": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "The code loads crypto or compression modules.",
+        "evidence": [
+          {
+            "kind": "file",
+            "location": "package/index.js:5",
+            "excerpt": "const zlib = require('zlib');"
+          }
+        ]
+      }
+    ],
+    "risk": {
+      "score": 0.6355,
+      "band": "high",
+      "complete": true,
+      "incomplete_reasons": [],
+      "components": {
+        "s_rule": 0.6,
+        "s_plugin": 0.6355,
+        "s_ml": null
+      },
+      "aggregation": "max(s_rule, s_plugin)",
+      "ml": {
+        "enabled": false,
+        "reason": "no trained model in this build"
+      },
+      "family_scores": {
+        "capability": 0.1,
+        "code": 0.1,
+        "obf": 0.55
+      },
+      "rules_fired": [
+        {
+          "id": "encoded_eval_same_file",
+          "score": 0.6,
+          "description": "a file carries a base64 payload and runs strings as code: package/index.js"
+        }
+      ],
+      "thresholds": {
+        "medium": 0.2,
+        "t1": 0.4,
+        "t2": 0.75,
+        "calibrated": false
+      },
+      "reasons": [
+        "rule encoded_eval_same_file: a file carries a base64 payload and runs strings as code: package/index.js",
+        "obf.identifier_mangling (high) at package/index.js:15",
+        "code.dynamic_eval (low) at package/index.js:14",
+        "exec.child_process (low) at package/index.js:1"
+      ]
+    },
+    "decision": {
+      "action": "warn",
+      "rule_id": "warn-high",
+      "policy_version": "default-0.2",
+      "policy_source": "builtin",
+      "policy_sha256": "4232e91cdd46690cf7449f461c138565131e79593aafee8defb5b012f45ef151",
+      "exception_id": null,
+      "confirmed_by_user": null,
+      "effective_action": "block"
+    },
+    "install": null,
+    "limitations": [
+      "The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
+      "No machine-learning model is used in this version: the score comes from rules and plugins only.",
+      "Only this package was checked; its dependencies were not scanned.",
+      "Nothing was installed: scan only downloads and reads the package."
+    ],
+    "exit_code": 3,
+    "duration_ms": 0
+  },
+  "text": [
+    "BOOM STACK scan: bs-pinned-library@1.0.0 (npm, registry, developer mode)",
+    "Integrity: sha512 verified against registry.npmjs.org",
+    "Advisory:  OSV: no advisories for bs-pinned-library@1.0.0",
+    "Verdict:   WARN -> BLOCK (not confirmed: scan does not install)   rule warn-high, policy default-0.2 (builtin)",
+    "Risk:      0.64 of 1, band high   (warn at 0.40, block at 0.75; placeholder thresholds)",
+    "           s_rule 0.60   s_plugin 0.64   s_ml disabled   (s = max(s_rule, s_plugin))",
+    "Pipeline:  interception ok > resolution ok > advisories ok > acquisition ok > integrity ok >",
+    "           features ok > plugins ok > rules ok > ml disabled > risk ok > policy ok >",
+    "           install skipped > audit skipped",
+    "",
+    "Findings: 13 (3 counted in the score)",
+    "  HIGH     obf.identifier_mangling  package/index.js:15",
+    "           The code uses _0x-style names produced by obfuscators.",
+    "           > const _0x3f2a = (code) => eval(code);",
+    "  LOW      code.dynamic_eval  package/index.js:14",
+    "           The code runs strings as code (eval, new Function or vm).",
+    "           > const make = (body) => new Function('a', body);",
+    "  LOW      exec.child_process  package/index.js:1",
+    "           The code can start other programs (child_process).",
+    "           > const cp = require('child_process');",
+    "  LOW      fs.sensitive_path  package/index.js:10  [not counted]",
+    "           The code names a credential or shell start-up file.",
+    "           > const file = '.npmrc';",
+    "  LOW      net.ip_literal  package/index.js:8  [not counted]",
+    "           The code contains a public IP address.",
+    "           > const address = '192.0.2.10';",
+    "  LOW      net.outbound  package/index.js:2  [not counted]",
+    "           The code loads a network module.",
+    "           > const https = require('https');",
+    "  LOW      obf.base64_payload  package/index.js:12  [not counted]",
+    "           The code carries a base64-encoded block of text or code.",
+    "           > const payload = 'Y29uc29sZS5sb2coImJvb21zdGFjayBmaXh0dXJlOiBoYXJtbGVzcyIp';",
+    "  LOW      obf.byte_string  package/index.js:11  [not counted]",
+    "           The code hides text as \\x byte escapes.",
+    "           > const hidden = '\\x68\\x65\\x6c\\x6c\\x6f\\x21\\x21\\x21';",
+    "  LOW      os.fingerprint  package/index.js:7  [not counted]",
+    "           The code queries the operating system (os module).",
+    "           > const host = os.hostname();",
+    "  INFO     code.parse_errors  package/broken.js  [not counted]",
+    "           1 file(s) have syntax errors; the rest of each file was still analysed.",
+    "  ... and 3 more (use --json for all of them)",
+    "",
+    "Top reasons:",
+    "  - rule encoded_eval_same_file: a file carries a base64 payload and runs strings as code: package/index.js",
+    "  - obf.identifier_mangling (high) at package/index.js:15",
+    "  - code.dynamic_eval (low) at package/index.js:14",
+    "  - exec.child_process (low) at package/index.js:1",
+    "",
+    "Limitations:",
+    "  - The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
+    "  - No machine-learning model is used in this version: the score comes from rules and plugins only.",
+    "  - Only this package was checked; its dependencies were not scanned.",
+    "  - Nothing was installed: scan only downloads and reads the package.",
+    "",
+    "Exit code 3: warn not confirmed"
+  ]
+}

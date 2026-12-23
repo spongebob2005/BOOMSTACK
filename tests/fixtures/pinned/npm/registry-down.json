@@ -1,0 +1,220 @@
+{
+  "report": {
+    "schema": "boomstack.report/v1",
+    "generated_at": "2026-12-09T12:00:00.000Z",
+    "tool": {
+      "name": "boomstack",
+      "version": "0.0.0"
+    },
+    "command": "scan",
+    "mode": "developer",
+    "target": {
+      "kind": "registry",
+      "spec": "bs-fixture-benign@1.0.0",
+      "path": null
+    },
+    "package": null,
+    "stages": [
+      {
+        "id": "interception",
+        "label": "Interception",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "scan bs-fixture-benign@1.0.0"
+      },
+      {
+        "id": "resolution",
+        "label": "Resolution",
+        "status": "failed",
+        "duration_ms": 0,
+        "detail": "network error: ConnectionError"
+      },
+      {
+        "id": "advisories",
+        "label": "Advisory lookup",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "not run: an earlier stage stopped the scan"
+      },
+      {
+        "id": "acquisition",
+        "label": "Acquisition",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "not run: an earlier stage stopped the scan"
+      },
+      {
+        "id": "integrity",
+        "label": "Integrity",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "not run: an earlier stage stopped the scan"
+      },
+      {
+        "id": "features",
+        "label": "Features",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "not run: an earlier stage stopped the scan"
+      },
+      {
+        "id": "plugins",
+        "label": "Plugins",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "not run: an earlier stage stopped the scan"
+      },
+      {
+        "id": "rules",
+        "label": "Rule engine",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "none fired"
+      },
+      {
+        "id": "ml",
+        "label": "ML model",
+        "status": "disabled",
+        "duration_ms": 0,
+        "detail": "no trained model in this build"
+      },
+      {
+        "id": "risk",
+        "label": "Risk scoring",
+        "status": "warn",
+        "duration_ms": 0,
+        "detail": "score 0.55, band unknown, scan incomplete"
+      },
+      {
+        "id": "policy",
+        "label": "Policy",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "warn by rule incomplete-scan"
+      },
+      {
+        "id": "install",
+        "label": "Install gate",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "scan does not install"
+      },
+      {
+        "id": "audit",
+        "label": "Audit log",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "no audit event written"
+      }
+    ],
+    "features": null,
+    "plugins": [],
+    "findings": [
+      {
+        "id": "f1",
+        "plugin_id": "acquisition",
+        "plugin_version": "0.1.0",
+        "signal_id": "acquisition.registry_unreachable",
+        "family": "acquisition",
+        "group": "acquisition",
+        "severity": "high",
+        "confidence": 1.0,
+        "weight": 0.55,
+        "contribution": 0.55,
+        "in_script": false,
+        "counted": true,
+        "suppressed_by": null,
+        "explanation": "The registry did not return a usable answer, so the package was not checked.",
+        "evidence": [
+          {
+            "kind": "url",
+            "location": "https://registry.npmjs.org",
+            "excerpt": "network error: ConnectionError"
+          }
+        ]
+      }
+    ],
+    "risk": {
+      "score": 0.55,
+      "band": "unknown",
+      "complete": false,
+      "incomplete_reasons": [
+        "resolution failed: network error: ConnectionError"
+      ],
+      "components": {
+        "s_rule": 0.0,
+        "s_plugin": 0.55,
+        "s_ml": null
+      },
+      "aggregation": "max(s_rule, s_plugin)",
+      "ml": {
+        "enabled": false,
+        "reason": "no trained model in this build"
+      },
+      "family_scores": {
+        "acquisition": 0.55
+      },
+      "rules_fired": [],
+      "thresholds": {
+        "medium": 0.2,
+        "t1": 0.4,
+        "t2": 0.75,
+        "calibrated": false
+      },
+      "reasons": [
+        "acquisition.registry_unreachable (high) at https://registry.npmjs.org",
+        "the scan is incomplete: some checks did not finish"
+      ]
+    },
+    "decision": {
+      "action": "warn",
+      "rule_id": "incomplete-scan",
+      "policy_version": "default-0.2",
+      "policy_source": "builtin",
+      "policy_sha256": "4232e91cdd46690cf7449f461c138565131e79593aafee8defb5b012f45ef151",
+      "exception_id": null,
+      "confirmed_by_user": null,
+      "effective_action": "block"
+    },
+    "install": null,
+    "limitations": [
+      "The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
+      "No machine-learning model is used in this version: the score comes from rules and plugins only.",
+      "Only this package was checked; its dependencies were not scanned.",
+      "Nothing was installed: scan only downloads and reads the package.",
+      "The package contents were not analysed because acquisition did not finish."
+    ],
+    "exit_code": 3,
+    "duration_ms": 0
+  },
+  "text": [
+    "BOOM STACK scan: bs-fixture-benign@1.0.0 (npm, registry, developer mode)",
+    "Integrity: not resolved",
+    "Advisory:  not run: an earlier stage stopped the scan",
+    "Verdict:   WARN -> BLOCK (not confirmed: scan does not install)   rule incomplete-scan, policy default-0.2 (builtin)",
+    "Risk:      0.55 of 1, band unknown   (warn at 0.40, block at 0.75; placeholder thresholds)",
+    "           s_rule 0.00   s_plugin 0.55   s_ml disabled   (s = max(s_rule, s_plugin))",
+    "           incomplete: resolution failed: network error: ConnectionError",
+    "Pipeline:  interception ok > resolution failed > advisories skipped > acquisition skipped >",
+    "           integrity skipped > features skipped > plugins skipped > rules ok > ml disabled >",
+    "           risk warn > policy ok > install skipped > audit skipped",
+    "",
+    "Findings: 1 (1 counted in the score)",
+    "  HIGH     acquisition.registry_unreachable  https://registry.npmjs.org",
+    "           The registry did not return a usable answer, so the package was not checked.",
+    "           > network error: ConnectionError",
+    "",
+    "Top reasons:",
+    "  - acquisition.registry_unreachable (high) at https://registry.npmjs.org",
+    "  - the scan is incomplete: some checks did not finish",
+    "",
+    "Limitations:",
+    "  - The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
+    "  - No machine-learning model is used in this version: the score comes from rules and plugins only.",
+    "  - Only this package was checked; its dependencies were not scanned.",
+    "  - Nothing was installed: scan only downloads and reads the package.",
+    "  - The package contents were not analysed because acquisition did not finish.",
+    "",
+    "Exit code 3: warn not confirmed"
+  ]
+}

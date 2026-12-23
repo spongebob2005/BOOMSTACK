@@ -1,0 +1,297 @@
+{
+  "report": {
+    "schema": "boomstack.report/v1",
+    "generated_at": "2026-12-09T12:00:00.000Z",
+    "tool": {
+      "name": "boomstack",
+      "version": "0.0.0"
+    },
+    "command": "scan",
+    "mode": "developer",
+    "target": {
+      "kind": "local",
+      "spec": null,
+      "path": "./expresz.tgz"
+    },
+    "package": {
+      "ecosystem": "npm",
+      "name": "expresz",
+      "version": "1.0.0",
+      "registry": null,
+      "tarball_url": null,
+      "integrity": "sha512-IoEyA7gLRR5Nht0t3d6qKd38nYZ22eb9cTjV348Jl9QK97Q6UV4f++9LkxXKNL20YrREY5VaXZDytuSIBFjywg==",
+      "integrity_source": "computed",
+      "integrity_verified": false,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 1000,
+      "file_count": 2
+    },
+    "stages": [
+      {
+        "id": "interception",
+        "label": "Interception",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "scan ./expresz.tgz"
+      },
+      {
+        "id": "resolution",
+        "label": "Resolution",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "local file: nothing to resolve"
+      },
+      {
+        "id": "advisories",
+        "label": "Advisory lookup",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "local file: not looked up, because its name is only its own claim"
+      },
+      {
+        "id": "acquisition",
+        "label": "Acquisition",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "local file, 1000 bytes; 2 files read in memory, nothing written to disk"
+      },
+      {
+        "id": "integrity",
+        "label": "Integrity",
+        "status": "warn",
+        "duration_ms": 0,
+        "detail": "computed sha512; not checked against a registry"
+      },
+      {
+        "id": "features",
+        "label": "Features",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "1 JavaScript file analysed, 28 features"
+      },
+      {
+        "id": "plugins",
+        "label": "Plugins",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "3 ran, 1 skipped, 0 failed; 1 findings"
+      },
+      {
+        "id": "rules",
+        "label": "Rule engine",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "none fired"
+      },
+      {
+        "id": "ml",
+        "label": "ML model",
+        "status": "disabled",
+        "duration_ms": 0,
+        "detail": "no trained model in this build"
+      },
+      {
+        "id": "risk",
+        "label": "Risk scoring",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "score 0.50, band high"
+      },
+      {
+        "id": "policy",
+        "label": "Policy",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "warn by rule warn-high"
+      },
+      {
+        "id": "install",
+        "label": "Install gate",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "scan does not install"
+      },
+      {
+        "id": "audit",
+        "label": "Audit log",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "no audit event written"
+      }
+    ],
+    "features": {
+      "schema": "npm-features-v1",
+      "extractor_version": "0.1.0",
+      "values": {
+        "hasInstallScript": false,
+        "useFileSystem": false,
+        "useFileSystemInScript": false,
+        "containSuspicousString": false,
+        "includeIP": false,
+        "includeDomain": 0,
+        "includeDomainInScript": 0,
+        "useNetwork": false,
+        "useNetworkInScript": false,
+        "useProcess": false,
+        "useProcessInScript": false,
+        "useProcessEnv": false,
+        "useProcessEnvInScript": false,
+        "useOperatingSystem": false,
+        "useEval": false,
+        "includeObfuscatedCode": false,
+        "includeBase64String": false,
+        "includeBase64StringInScript": false,
+        "includeByteString": false,
+        "useBase64Conversion": false,
+        "useBase64ConversionInScript": false,
+        "useBuffer": false,
+        "useEncryptAndEncode": false,
+        "hasImplicitInstallScript": false,
+        "scriptRemoteExec": false,
+        "scriptInlineNode": false,
+        "scriptReadsSecrets": false,
+        "useDynamicFunction": false
+      }
+    },
+    "plugins": [
+      {
+        "id": "install-hooks",
+        "version": "0.1.0",
+        "mandatory": true,
+        "status": "no_finding",
+        "duration_ms": 0,
+        "error": null
+      },
+      {
+        "id": "code-behaviour",
+        "version": "0.1.0",
+        "mandatory": true,
+        "status": "no_finding",
+        "duration_ms": 0,
+        "error": null
+      },
+      {
+        "id": "typosquat",
+        "version": "0.1.0",
+        "mandatory": false,
+        "status": "finding",
+        "duration_ms": 0,
+        "error": null
+      },
+      {
+        "id": "metadata-anomaly",
+        "version": "0.1.0",
+        "mandatory": false,
+        "status": "skipped",
+        "duration_ms": 0,
+        "error": null
+      }
+    ],
+    "findings": [
+      {
+        "id": "f1",
+        "plugin_id": "typosquat",
+        "plugin_version": "0.1.0",
+        "signal_id": "name.edit_distance",
+        "family": "name",
+        "group": "name",
+        "severity": "high",
+        "confidence": 0.9,
+        "weight": 0.55,
+        "contribution": 0.495,
+        "in_script": false,
+        "counted": true,
+        "suppressed_by": null,
+        "explanation": "The name is one edit away from the popular package 'express'.",
+        "evidence": [
+          {
+            "kind": "metadata",
+            "location": "name",
+            "excerpt": "expresz vs express (distance 1)"
+          }
+        ]
+      }
+    ],
+    "risk": {
+      "score": 0.495,
+      "band": "high",
+      "complete": true,
+      "incomplete_reasons": [],
+      "components": {
+        "s_rule": 0.0,
+        "s_plugin": 0.495,
+        "s_ml": null
+      },
+      "aggregation": "max(s_rule, s_plugin)",
+      "ml": {
+        "enabled": false,
+        "reason": "no trained model in this build"
+      },
+      "family_scores": {
+        "name": 0.495
+      },
+      "rules_fired": [],
+      "thresholds": {
+        "medium": 0.2,
+        "t1": 0.4,
+        "t2": 0.75,
+        "calibrated": false
+      },
+      "reasons": [
+        "name.edit_distance (high) at name"
+      ]
+    },
+    "decision": {
+      "action": "warn",
+      "rule_id": "warn-high",
+      "policy_version": "default-0.2",
+      "policy_source": "builtin",
+      "policy_sha256": "4232e91cdd46690cf7449f461c138565131e79593aafee8defb5b012f45ef151",
+      "exception_id": null,
+      "confirmed_by_user": null,
+      "effective_action": "block"
+    },
+    "install": null,
+    "limitations": [
+      "The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
+      "No machine-learning model is used in this version: the score comes from rules and plugins only.",
+      "Only this package was checked; its dependencies were not scanned.",
+      "Nothing was installed: scan only downloads and reads the package.",
+      "The package was read from a local file, so its name and version are what its own package.json claims; nothing checked them against a registry.",
+      "Known-malicious advisories were not looked up for the local file: an answer for a name the file gives itself would prove nothing.",
+      "The metadata-anomaly plugin was skipped: no registry history for a local tarball."
+    ],
+    "exit_code": 3,
+    "duration_ms": 0
+  },
+  "text": [
+    "BOOM STACK scan: expresz@1.0.0 (npm, local file, developer mode)",
+    "Integrity: computed (sha512) from the local file, not checked against a registry",
+    "Advisory:  local file: not looked up, because its name is only its own claim",
+    "Verdict:   WARN -> BLOCK (not confirmed: scan does not install)   rule warn-high, policy default-0.2 (builtin)",
+    "Risk:      0.49 of 1, band high   (warn at 0.40, block at 0.75; placeholder thresholds)",
+    "           s_rule 0.00   s_plugin 0.49   s_ml disabled   (s = max(s_rule, s_plugin))",
+    "Pipeline:  interception ok > resolution skipped > advisories skipped > acquisition ok >",
+    "           integrity warn > features ok > plugins ok > rules ok > ml disabled > risk ok >",
+    "           policy ok > install skipped > audit skipped",
+    "",
+    "Findings: 1 (1 counted in the score)",
+    "  HIGH     name.edit_distance  name",
+    "           The name is one edit away from the popular package 'express'.",
+    "           > expresz vs express (distance 1)",
+    "",
+    "Top reasons:",
+    "  - name.edit_distance (high) at name",
+    "",
+    "Limitations:",
+    "  - The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
+    "  - No machine-learning model is used in this version: the score comes from rules and plugins only.",
+    "  - Only this package was checked; its dependencies were not scanned.",
+    "  - Nothing was installed: scan only downloads and reads the package.",
+    "  - The package was read from a local file, so its name and version are what its own package.json claims; nothing checked them against a registry.",
+    "  - Known-malicious advisories were not looked up for the local file: an answer for a name the file gives itself would prove nothing.",
+    "  - The metadata-anomaly plugin was skipped: no registry history for a local tarball.",
+    "",
+    "Exit code 3: warn not confirmed"
+  ]
+}
