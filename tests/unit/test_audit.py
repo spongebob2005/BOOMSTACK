@@ -7,7 +7,7 @@ import stat
 import pytest
 from click.testing import CliRunner
 
-from boomstack import audit, cli
+from boomstack import audit, cli, commands
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest, text
 
 
@@ -168,7 +168,7 @@ def test_an_internal_error_is_logged(runner, audit_log, monkeypatch):
     def broken(*args, **kwargs):
         raise KeyError("secret detail")
 
-    monkeypatch.setattr(cli, "run_scan", broken)
+    monkeypatch.setattr(commands, "run_scan", broken)
     result = runner.invoke(cli.main, ["scan", "express"])
     assert result.exit_code == 1
     [event] = events(audit_log)

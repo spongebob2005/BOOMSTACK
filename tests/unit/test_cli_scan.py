@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from boomstack import cli, scan
+from boomstack import cli, commands, scan
 from tests.conftest import serve
 from tests.fixtures.build_fixtures import build
 
@@ -157,7 +157,7 @@ def test_an_interrupted_scan_is_audited(runner, tmp_path, monkeypatch, audit_log
     def interrupted(*args, **kwargs):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(cli, "run_scan", interrupted)
+    monkeypatch.setattr(commands, "run_scan", interrupted)
     result = runner.invoke(cli.main, ["scan", tarball(tmp_path, "bs-fixture-benign")])
     assert result.exit_code == 1
     assert "interrupted" in result.stderr
@@ -174,7 +174,7 @@ def test_a_bug_is_an_internal_error(runner, tmp_path, monkeypatch):
     def broken(*args, **kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(cli, "run_scan", broken)
+    monkeypatch.setattr(commands, "run_scan", broken)
     result = runner.invoke(cli.main, ["scan", tarball(tmp_path, "bs-fixture-benign")])
     assert result.exit_code == 1
     assert "internal error: RuntimeError: boom" in result.stderr

@@ -243,7 +243,8 @@ scan times it measured (`--offline` leaves out express and needs no network).
 ├── web/                    # Project website and report viewer
 └── src/
     └── boomstack/
-        ├── cli.py          # Click command definitions
+        ├── cli.py          # The root command
+        ├── commands.py     # The scan, install and plugin commands
         ├── scan.py         # One scan, from the typed target to a decision
         ├── advisories.py   # Known-malicious lookup in OSV, with an answer cache
         ├── report.py       # report/v1 JSON and the terminal view
