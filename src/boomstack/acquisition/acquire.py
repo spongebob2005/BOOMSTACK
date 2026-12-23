@@ -64,6 +64,9 @@ class LocalFileError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Acquisition:
+    # What the scan is about, known even when nothing was downloaded. The version is "unknown"
+    # until the registry has resolved it.
+    identity: PackageIdentity
     artifact: PackageArtifact | None
     contents: ArchiveContents | None
     resolution: Resolution | None  # None for local files
@@ -111,6 +114,7 @@ def acquire_registry(
     """
     stages = _Stages()
     limits = config.limits
+    identity = PackageIdentity("npm", spec.name, UNKNOWN, config.registry)
 
     try:
         packument = fetch_packument(
@@ -133,7 +137,9 @@ def acquire_registry(
             "The registry did not return a usable answer, so the package was not checked.",
             str(exc),
         )
-        return Acquisition(None, None, None, (finding,), tuple(stages.done), complete=False)
+        return Acquisition(
+            identity, None, None, None, (finding,), tuple(stages.done), complete=False
+        )
     except RegistryError as exc:
         stages.record("resolution", "failed", str(exc))
         finding = _failure(
@@ -143,7 +149,9 @@ def acquire_registry(
             "not checked.",
             str(exc),
         )
-        return Acquisition(None, None, None, (finding,), tuple(stages.done), complete=False)
+        return Acquisition(
+            identity, None, None, None, (finding,), tuple(stages.done), complete=False
+        )
     stages.record("resolution", "ok", f"{spec} -> {resolution.version}")
 
     identity = PackageIdentity("npm", resolution.name, resolution.version, config.registry)
@@ -161,6 +169,7 @@ def acquire_registry(
             stages.record("acquisition", "skipped", "not downloaded: OSV lists it as malicious")
             # Complete stays False: nothing was analysed. The advisory alone decides the block.
             return Acquisition(
+                identity,
                 None,
                 None,
                 resolution,
@@ -186,6 +195,7 @@ def acquire_registry(
             str(exc),
         )
         return Acquisition(
+            identity,
             None,
             None,
             resolution,
@@ -214,6 +224,7 @@ def acquire_registry(
         stages.record("integrity", "failed", "bytes do not match the registry's record")
         # The bytes are not what the registry published: they are neither read nor installed.
         return Acquisition(
+            identity,
             artifact,
             None,
             resolution,
@@ -234,6 +245,7 @@ def acquire_registry(
         complete = False
     stages.record("unpack", "ok" if complete else "warn", f"{len(contents.files)} entries")
     return Acquisition(
+        identity,
         artifact,
         contents,
         resolution,
@@ -266,8 +278,9 @@ def acquire_local(path: Path, config: Config) -> Acquisition:
     stages.record("unpack", "ok" if contents.complete else "warn", f"{len(contents.files)} entries")
 
     name, version = _manifest_identity(contents)
+    identity = PackageIdentity("npm", name, version, "")
     artifact = PackageArtifact(
-        identity=PackageIdentity("npm", name, version, ""),
+        identity=identity,
         resolved_url="",
         integrity=sri,
         sha256=check.sha256,
@@ -276,7 +289,13 @@ def acquire_local(path: Path, config: Config) -> Acquisition:
         integrity_source="computed",
     )
     return Acquisition(
-        artifact, contents, None, contents.findings, tuple(stages.done), contents.complete
+        identity,
+        artifact,
+        contents,
+        None,
+        contents.findings,
+        tuple(stages.done),
+        contents.complete,
     )
 
 

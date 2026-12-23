@@ -106,9 +106,37 @@ def test_tampered_download_is_blocked_without_being_read(config):
 def test_unreachable_registry_is_never_allowed(config, mode, action):
     fetcher = FakeFetcher({f"{REGISTRY}/express": FetchError("network error")})
     acquisition = acquire_registry(parse_spec("express"), config, fetcher)
-    result = evaluate(acquisition, config, POLICY, mode, requested_name="express", now=NOW)
-    assert result.identity.name == "express"
+    result = evaluate(acquisition, config, POLICY, mode, now=NOW)
+    assert (result.identity.name, result.identity.version) == ("express", "unknown")
     assert (result.assessment.band, result.decision.action) == ("unknown", action)
+
+
+@pytest.mark.parametrize(
+    ("package", "rule_id"),
+    [("bs-fixture-benign@1.0.0", "blocked-version"), ("bs-fixture-benign@2.0.0", None)],
+)
+def test_a_block_on_one_version_holds_when_its_download_fails(config, tmp_path, package, rule_id):
+    path = tmp_path / "policy.toml"
+    path.write_text(
+        f"""
+version = "test"
+[[rule]]
+id = "blocked-version"
+when = {{ package = "{package}" }}
+action = "block"
+[[rule]]
+id = "otherwise"
+action = "warn"
+""",
+        encoding="utf-8",
+    )
+    fetcher = serve("bs-fixture-benign", {"1.0.0": build("bs-fixture-benign")})
+    tarball = next(u for u in fetcher.responses if u.endswith(".tgz"))
+    fetcher.responses[tarball] = FetchError("network error")
+    acquisition = acquire_registry(parse_spec("bs-fixture-benign"), config, fetcher)
+    result = evaluate(acquisition, config, load_policy(path), "developer", now=NOW)
+    assert result.identity.spec == "bs-fixture-benign@1.0.0"
+    assert result.decision.rule_id == (rule_id or "otherwise")
 
 
 def test_failing_mandatory_plugin_leaves_the_scan_incomplete(config, tmp_path):

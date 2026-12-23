@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from .acquisition.acquire import UNKNOWN, Acquisition
+from .acquisition.acquire import Acquisition
 from .config import Config
 from .features.npm_extract import Extraction, extract
 from .models import Mode, PackageIdentity, PolicyDecision, RiskAssessment
@@ -48,16 +48,11 @@ def evaluate(
     policy: Policy,
     mode: Mode,
     *,
-    requested_name: str = UNKNOWN,
     plugins: Sequence[Plugin] | None = None,
     now: datetime | None = None,
 ) -> Evaluation:
     now = now or datetime.now(UTC)
-    identity = (
-        acquisition.artifact.identity
-        if acquisition.artifact
-        else PackageIdentity("npm", requested_name, UNKNOWN, config.registry)
-    )
+    identity = acquisition.identity
     findings = list(acquisition.findings)
     complete = acquisition.complete
     extraction = None
