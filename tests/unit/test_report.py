@@ -205,6 +205,21 @@ def test_incomplete_scan_says_why(config, tmp_path):
     assert {s["id"]: s["status"] for s in report["stages"]}["risk"] == "warn"
 
 
+@pytest.mark.parametrize(
+    ("archive", "reason"),
+    [
+        (build("bs-fixture-benign")[:-20], "the archive is damaged or not well formed"),
+        (make_tgz([Member("package/index.js")]), "the archive has no package.json at its root"),
+        (make_tgz([Member("package/package.json", b"[]")]), "package.json could not be read"),
+    ],
+    ids=["cut short", "no manifest", "bad manifest"],
+)
+def test_an_archive_that_was_not_read_completely_says_why(config, tmp_path, archive, reason):
+    report = local_report(config, tmp_path, "package", data=archive)
+    assert report["risk"]["band"] == "unknown"
+    assert reason in report["risk"]["incomplete_reasons"]
+
+
 def test_registry_scan_is_verified(config):
     fetcher = serve("bs-fixture-benign", {"1.0.0": build("bs-fixture-benign")})
     report = registry_report(config, "bs-fixture-benign", fetcher)

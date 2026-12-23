@@ -475,6 +475,16 @@ def _failed_stage_reason(result: StageResult) -> str:
     return f"{result.name} failed: {result.detail}"
 
 
+# What a finding about the archive says of how much of it was read.
+_UNREAD_CONTENTS = {
+    "archive.limit_exceeded": "reading the archive stopped at a safety limit",
+    "analysis.truncated": "the package has more files or text than the analysis limits allow",
+    "archive.invalid": "the archive is damaged or not well formed",
+    "manifest.missing": "the archive has no package.json at its root",
+    "manifest.invalid": "package.json could not be read",
+}
+
+
 def _incomplete_reasons(run: ScanRun) -> list[str]:
     evaluation = run.evaluation
     if evaluation.assessment.complete:
@@ -484,7 +494,8 @@ def _incomplete_reasons(run: ScanRun) -> list[str]:
     if acquisition.advisories is not None and acquisition.advisories.malicious:
         reasons.append("the package was not downloaded: OSV lists it as malicious")
     if acquisition.contents is not None and not acquisition.contents.complete:
-        reasons.append("reading the archive stopped at a safety limit")
+        signals = {f.signal_id for f in acquisition.contents.findings}
+        reasons.extend(text for signal, text in _UNREAD_CONTENTS.items() if signal in signals)
     if any(f.signal_id == "manifest.identity_mismatch" for f in acquisition.findings):
         reasons.append("the tarball's package.json names a different package or version")
     if evaluation.plugin_run is not None:
