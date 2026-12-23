@@ -204,6 +204,10 @@ class ArchiveFile:
     # Decoded text, only for files the analysers read and only under the per-file cap. A file with
     # a text extension keeps its text even when its first bytes look like an executable.
     text: str | None = None
+    # The bytes of any other file, within the same limits: Node runs a file as JavaScript whatever
+    # its name says, and only the package's code tells which files those are.
+    data: bytes | None = field(default=None, repr=False)
+    may_be_code: bool = True  # False if its first bytes or its extension rule that out
 
 
 @dataclass(frozen=True, slots=True)

@@ -41,6 +41,9 @@ _BINARY_MAGIC = (
     b"\xca\xfe\xba\xbe",  # Mach-O variants and fat binaries
 )
 
+# No JavaScript source can start like this. "MZ" is not here, because it is a valid name.
+_NEVER_CODE_MAGIC = (*(m for m in _BINARY_MAGIC if m != b"MZ"), b"\0asm")
+
 # Highly compressible text packages are common, so the ratio cap only applies once the declared
 # size is large enough to matter for memory.
 _RATIO_CHECK_FLOOR_BYTES = 10 * MB
@@ -107,6 +110,7 @@ class _Budget:
     max_text_bytes: int
     js_files: int = 0
     text_bytes: int = 0
+    kept_bytes: int = 0  # of files kept undecoded
     exhausted: bool = False
 
 
@@ -371,12 +375,29 @@ def _read_file(
             # bytes. An extensionless executable is a real binary and has no text.
             is_binary = _looks_binary(raw[:4], suffix)
             keep_text = not is_binary or suffix in TEXT_EXTENSIONS
+            may_be_code = not raw.startswith(_NEVER_CODE_MAGIC)
             return ArchiveFile(
                 name,
                 entry.size,
                 "file",
                 is_binary=is_binary,
                 text=raw.decode("utf-8", "replace") if keep_text else None,
+                data=raw if may_be_code and not keep_text else None,
+                may_be_code=may_be_code,
             )
 
-    return ArchiveFile(name, entry.size, "file", is_binary=_looks_binary(entry.read(4), suffix))
+    keep = not wanted and entry.size <= max_file
+    keep = keep and budget.kept_bytes + entry.size <= budget.max_text_bytes
+    raw = entry.read(entry.size if keep else 4)
+    # Node loads ".node" files, in this spelling only, as native libraries.
+    may_be_code = not (raw.startswith(_NEVER_CODE_MAGIC) or name.endswith(".node"))
+    keep = keep and may_be_code
+    budget.kept_bytes += len(raw) if keep else 0
+    return ArchiveFile(
+        name,
+        entry.size,
+        "file",
+        is_binary=_looks_binary(raw[:4], suffix),
+        data=raw if keep else None,
+        may_be_code=may_be_code,
+    )

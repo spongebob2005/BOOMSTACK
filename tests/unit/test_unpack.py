@@ -259,3 +259,23 @@ def test_deeply_nested_manifest_is_invalid_not_a_crash(config):
     contents = read_archive(archive, config.limits)
     assert "manifest.invalid" in signals(contents)
     assert not contents.complete
+
+
+def test_other_files_are_kept_undecoded_within_the_limits(config):
+    limits = dataclasses.replace(config.limits, max_file_mb=1, max_js_total_mb=1)
+    files = {
+        "a.dat": b"a" * 700_000,
+        "large.dat": b"b" * (1024 * 1024 + 1),
+        "one-too-many.dat": b"c" * 700_000,
+        "tool": b"MZ=1",
+        "native": b"\x7fELF",
+        "addon.node": b"MZ=1",
+        "b/ADDON.NODE": b"MZ=1",
+    }
+    members = [MANIFEST, *(Member(f"package/x/{n}", data) for n, data in files.items())]
+    contents = read_archive(make_tgz(members), limits)
+    kept = {n for n in files if contents.get(f"package/x/{n}").data == files[n]}
+    assert kept == {"a.dat", "tool", "b/ADDON.NODE"}
+    assert not contents.get("package/x/native").may_be_code
+    assert not contents.get("package/x/addon.node").may_be_code
+    assert contents.complete
