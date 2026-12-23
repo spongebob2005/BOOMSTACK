@@ -48,8 +48,50 @@ def test_facts_point_at_the_fields_they_came_from():
 
 def test_a_version_without_these_facts():
     history = package_history(PACKUMENT, "1.0.0")
-    assert history.publisher_is_maintainer is False  # nobody is listed for this version
+    assert history.publisher_is_maintainer is None  # no list of maintainers for this version
     assert history.has_repository is False
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("github:x/p", True),
+        ({"type": "git", "url": "https://example.test/p"}, True),
+        ({"url": "https://example.test/p"}, True),
+        # The version was read and names no repository.
+        (None, False),
+        ("", False),
+        ("  ", False),
+        ({}, False),
+        ({"type": "git", "url": ""}, False),
+        # Not a form npm uses, so it says nothing either way.
+        (3, None),
+        (0, None),
+        (True, None),
+        (False, None),
+        ([], None),
+        (["https://example.test/p"], None),
+        ({"url": 3}, None),
+    ],
+)
+def test_a_repository_is_named_missing_or_unreadable(value, expected):
+    document = {"versions": {"2.0.0": {"repository": value}}}
+    assert package_history(document, "2.0.0").has_repository is expected
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ({"_npmUser": {"name": "bob"}, "maintainers": [{"name": "alice"}]}, False),
+        ({"_npmUser": {"name": "bob"}, "maintainers": []}, False),
+        ({"_npmUser": {"name": "bob"}, "maintainers": "bob"}, None),
+        ({"_npmUser": {"name": "bob"}}, None),
+        ({"_npmUser": 3, "maintainers": [{"name": "alice"}]}, None),
+    ],
+)
+def test_whether_the_publisher_is_a_maintainer_can_be_unknown(entry, expected):
+    history = package_history({"versions": {"2.0.0": entry}}, "2.0.0")
+    assert history.publisher_is_maintainer is expected
 
 
 @pytest.mark.parametrize(
@@ -67,6 +109,12 @@ def test_what_cannot_be_read_is_unknown(broken):
     history = package_history(broken, "2.0.0")
     assert history.release == Release("2.0.0")
     assert (history.created, history.maintainers) == (None, None)
+    assert history.publisher_is_maintainer is None
+
+
+@pytest.mark.parametrize("versions", [None, [], {}, {"2.0.0": None}, {"2.0.0": "x"}])
+def test_an_unreadable_version_does_not_count_as_naming_no_repository(versions):
+    assert package_history({"versions": versions}, "2.0.0").has_repository is None
 
 
 _JSON = st.recursive(

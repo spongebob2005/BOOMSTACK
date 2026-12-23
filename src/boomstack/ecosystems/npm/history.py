@@ -28,10 +28,10 @@ def package_history(packument: Mapping[str, Any], version: str) -> PackageHistor
         ),
         created=_timestamp(times.get("created")),
         maintainers=len(maintainers) if isinstance(maintainers, list) else None,
-        publisher_is_maintainer=publisher is not None
-        and isinstance(listed, list)
-        and any(_account(m) == publisher for m in listed),
-        has_repository=bool(entry.get("repository")),
+        publisher_is_maintainer=any(_account(m) == publisher for m in listed)
+        if publisher is not None and isinstance(listed, list)
+        else None,
+        has_repository=_names_repository(versions.get(version)),
         source=HistorySource(
             created="time.created",
             published=f"time.{version}",
@@ -50,6 +50,18 @@ def _table(value: Any) -> Mapping[str, Any]:
 def _account(value: Any) -> str | None:
     name = _table(value).get("name")
     return name if isinstance(name, str) and name else None
+
+
+def _names_repository(entry: Any) -> bool | None:
+    """Whether a version names its repository, as a string or as an object with a ``url``."""
+    if not isinstance(entry, dict):
+        return None
+    value = entry.get("repository")
+    if isinstance(value, dict):
+        value = value.get("url")
+    if value is None:
+        return False
+    return bool(value.strip()) if isinstance(value, str) else None
 
 
 def _timestamp(value: Any) -> Timestamp | None:

@@ -394,6 +394,19 @@ def test_publisher_change(config, listed, severity):
     assert found["meta.publisher_change"].severity == severity
 
 
+def test_an_unreadable_maintainer_list_does_not_soften_a_publisher_change(config):
+    doc = packument()
+    doc["versions"]["2.0.0"].update({"_npmUser": {"name": "bob"}, "maintainers": "bob"})
+    assert meta(config, doc)["meta.publisher_change"].severity == Severity.MEDIUM
+
+
+@pytest.mark.parametrize(("value", "reported"), [("", True), ({}, True), (0, False), ([], False)])
+def test_only_a_missing_repository_is_reported(config, value, reported):
+    doc = packument()
+    doc["versions"]["2.0.0"]["repository"] = value
+    assert ("meta.no_repository" in meta(config, doc)) is reported
+
+
 def test_version_jump(config):
     doc = packument()
     doc["versions"]["99.0.0"] = dict(doc["versions"]["2.0.0"])
