@@ -160,7 +160,7 @@ def take_inventory(
     """List what the archive holds and decode the text the analysers need."""
     inventory = Inventory()
     problem: PluginFinding | None = None
-    budget = _Budget(limits.max_js_files, limits.max_js_total_mb * MB)
+    budget = _Budget(limits.max_code_files, limits.max_code_total_mb * MB)
     doubts: dict[str, None] = {}
     try:
         _read_entries(reader, layout, compressed_size, limits, inventory, budget, doubts)

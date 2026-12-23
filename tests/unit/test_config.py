@@ -23,7 +23,7 @@ def test_defaults_load_with_placeholder_values():
     assert config.risk.weight(Severity.INFO) == 0.0
     assert config.risk.weight(Severity.CRITICAL) == 0.85
     assert set(config.risk.rule_scores) == set(RULE_IDS)
-    assert config.limits.max_tarball_mb == 50
+    assert config.limits.max_tarball_mb == 200
     assert config.sources == ("<package>/defaults.toml",)
 
 

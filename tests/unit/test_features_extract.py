@@ -78,7 +78,7 @@ def test_hooks_in_every_copy_of_the_manifest_are_analysed(config):
 
 
 def test_large_files_get_the_regex_pass_and_unread_files_are_listed(config):
-    limits = dataclasses.replace(config.limits, max_file_mb=1, max_js_files=2)
+    limits = dataclasses.replace(config.limits, max_file_mb=1, max_code_files=2)
     big = b"// " + b"x" * (1024 * 1024) + b"\neval(y);\n"
     members = [
         Member("package/package.json", manifest("p")),

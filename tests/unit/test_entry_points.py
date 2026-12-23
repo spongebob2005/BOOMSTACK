@@ -196,7 +196,7 @@ def test_code_too_large_to_keep_makes_the_scan_incomplete(config, tmp_path):
 
 
 def test_files_kept_undecoded_have_a_limit(config):
-    limits = dataclasses.replace(config.limits, max_js_total_mb=1)
+    limits = dataclasses.replace(config.limits, max_code_total_mb=1)
     files = {"a.dat": b"a" * 700_000, "b.dat": b"b" * 700_000}
     contents = read_archive(package(files), limits)
     assert contents.complete  # nothing runs them

@@ -92,7 +92,7 @@ def test_compression_ratio_cap(config):
 
 
 def test_analysis_budget_marks_the_scan_incomplete(config):
-    limits = dataclasses.replace(config.limits, max_js_files=1)
+    limits = dataclasses.replace(config.limits, max_code_files=1)
     members = [MANIFEST, Member("package/a.js", b"1"), Member("package/b.js", b"2")]
     contents = read_archive(make_tgz(members), limits)
     assert "analysis.truncated" in signals(contents)
@@ -103,7 +103,7 @@ def test_analysis_budget_marks_the_scan_incomplete(config):
 def test_root_manifest_is_read_even_after_the_budget_runs_out(config):
     # Large packages (next) exhaust the analysis budget before package.json comes along; the
     # manifest decides what runs at install time, so it must still be read.
-    limits = dataclasses.replace(config.limits, max_js_files=1)
+    limits = dataclasses.replace(config.limits, max_code_files=1)
     members = [Member("package/a.js", b"1"), Member("package/b.js", b"2"), MANIFEST]
     contents = read_archive(make_tgz(members), limits)
     assert contents.get("package/package.json").text is not None
@@ -113,7 +113,7 @@ def test_root_manifest_is_read_even_after_the_budget_runs_out(config):
 
 
 def test_other_manifests_count_against_the_budget(config):
-    limits = dataclasses.replace(config.limits, max_js_total_mb=1)
+    limits = dataclasses.replace(config.limits, max_code_total_mb=1)
     nested = Member("package/examples/a/package.json", b" " * (1024 * 1024 + 1))
     contents = read_archive(make_tgz([MANIFEST, nested]), limits)
     assert contents.get(nested.name).text is None
@@ -262,7 +262,7 @@ def test_deeply_nested_manifest_is_invalid_not_a_crash(config):
 
 
 def test_other_files_are_kept_undecoded_within_the_limits(config):
-    limits = dataclasses.replace(config.limits, max_file_mb=1, max_js_total_mb=1)
+    limits = dataclasses.replace(config.limits, max_file_mb=1, max_code_total_mb=1)
     files = {
         "a.dat": b"a" * 700_000,
         "large.dat": b"b" * (1024 * 1024 + 1),
