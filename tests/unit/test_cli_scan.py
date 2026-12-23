@@ -90,6 +90,8 @@ def test_registry_scan(runner, monkeypatch):
         (["scan", "express@^4"], "version ranges are not resolved"),
         (["scan", "./missing.tgz"], "cannot read"),
         (["scan", "Not A Name"], "not a valid npm package name"),
+        (["scan", "express@5.2.1\n"], "line break or control character"),
+        (["install", "npm", "@types/node\r\n"], "line break or control character"),
     ],
 )
 def test_usage_errors_exit_2(runner, args, message):

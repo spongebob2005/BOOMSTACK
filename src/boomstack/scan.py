@@ -51,7 +51,8 @@ class ScanRun:
 
 
 def classify_target(text: str) -> Target:
-    stripped = text.strip()
+    # Only spaces, so that parse_spec still sees a line break and refuses it.
+    stripped = text.strip(" ")
     if (
         stripped.startswith(_PATH_PREFIXES)
         or stripped.lower().endswith(_TARBALL_SUFFIXES)

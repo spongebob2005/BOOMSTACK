@@ -84,9 +84,12 @@ def validate_version(version: str) -> str:
 
 def parse_spec(text: str) -> PackageSpec:
     """Parse ``[@scope/]name[@version-or-tag]``; a missing selector means the ``latest`` tag."""
-    spec = text.strip()
+    # Only spaces are trimmed, so a line break is refused wherever it stands.
+    spec = text.strip(" ")
     if not spec:
         raise SpecError("empty package spec", "invalid")
+    if not spec.isprintable():
+        raise SpecError(f"line break or control character in package spec: {spec!r}", "invalid")
     lowered = spec.lower()
     if lowered.startswith(_NON_REGISTRY_PREFIXES) or lowered.endswith((".tgz", ".tar.gz")):
         raise SpecError(

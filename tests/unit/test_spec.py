@@ -108,6 +108,15 @@ def test_a_trailing_newline_is_not_part_of_a_name_or_version():
     assert not is_exact_version("5.2.1\n")
 
 
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\r", "\x0b", "\x1c", "\x85", "\u2028"])
+@pytest.mark.parametrize("spec", ["express", "express@5.2.1", "express@next", "@types/node"])
+def test_line_breaks_around_a_spec_are_refused_not_trimmed(spec, end):
+    for text in (spec + end, end + spec, f" {spec}{end} "):
+        with pytest.raises(SpecError, match="line break") as caught:
+            parse_spec(text)
+        assert caught.value.kind == "invalid"
+
+
 def test_scoped_names_are_encoded_for_urls():
     assert encode_name("@types/node") == "@types%2Fnode"
     assert encode_name("express") == "express"
