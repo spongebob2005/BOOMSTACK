@@ -28,9 +28,11 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from ..deadline import NO_DEADLINE, Deadline, OutOfTime
 from .js_ast import analyse_js, is_relative_specifier
 from .package_files import PackageFiles
 from .patterns import base64_tokens, public_ipv4_literals, sensitive_paths, url_hosts
@@ -379,8 +381,10 @@ class _Follower:
         scripts: Mapping[str, Any],
         manifest_text: str,
         manifest_path: str,
+        deadline: Deadline,
     ) -> None:
         self.files = files
+        self.deadline = deadline
         self.root = root
         self.scripts = scripts
         self.manifest_text = manifest_text
@@ -465,6 +469,7 @@ class _Follower:
 
     def command(self, command: str, where: _Where, flavour: str) -> list[tuple[str, str]]:
         """Classify and follow one logical command line; return the here-documents it reads."""
+        self.deadline.check()
         for kind, detail in _classify(command):
             self.add(kind, where.path, where.line, where.excerpt, detail or where.hook)
         segments = _segments(command)
@@ -759,7 +764,7 @@ class _Follower:
         if not code.strip() or not self.claim(f"inline:{digest}", where):
             return
         start = where.line if first_line is None else first_line
-        analysis = analyse_js(where.path, code)
+        analysis = analyse_js(where.path, code, deadline=self.deadline)
         for o in analysis.observations:
             line = start + o.line - 1 if start else 0
             self.observations.append(replace(o, line=line, in_script=True))
@@ -790,12 +795,14 @@ def analyse_scripts(
     root: str,
     files: Mapping[str, str | None] | PackageFiles,
     has_binding_gyp: bool,
+    deadline: Deadline = NO_DEADLINE,
 ) -> list[Observation]:
     """Observations for every install hook in one package.json, and for what the hooks run.
 
     ``root`` is the folder of this package.json (a bundled dependency has its own). ``files``
     holds the package's files; a plain mapping of path to text (None when not read) also works.
-    Observations inside a followed script file carry that file's path and line numbers.
+    Observations inside a followed script file carry that file's path and line numbers. At the
+    deadline the result is what was found so far.
     """
     hooks = install_hooks(manifest)
     scripts = manifest.get("scripts")
@@ -805,12 +812,14 @@ def analyse_scripts(
         scripts if isinstance(scripts, dict) else {},
         manifest_text,
         manifest_path,
+        deadline,
     )
     for hook, command in hooks.items():
         line = hook_line(manifest_text, hook)
         # Everything an install hook does is install-time behaviour, hence in_script=True.
         follower.add(KIND_HOOK, manifest_path, line, command, hook)
-        follower.text(command, manifest_path, line, hook, "posix", 0, single_line=True)
+        with suppress(OutOfTime):  # the other hooks are still listed
+            follower.text(command, manifest_path, line, hook, "posix", 0, single_line=True)
 
     observations = follower.observations
     _mark_download_then_run(observations)
