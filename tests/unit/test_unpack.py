@@ -34,6 +34,9 @@ def test_benign_package_is_read_completely(config):
         "C:/Windows/evil.js",
         "c:evil.js",
         "package\\..\\..\\evil.js",
+        # npm drops the drive after the first folder: this would replace package/evil.js.
+        "package/C:/evil.js",
+        "package/c:evil.js",
     ],
 )
 def test_path_traversal_is_critical_and_never_read(config, name):
@@ -115,6 +118,46 @@ def test_duplicate_entries_resolve_to_the_last_copy(config):
     assert contents.get("package/index.js").text == "evil"
 
 
+@pytest.mark.parametrize("name", ["package/Index.js", "PACKAGE/index.js", "package/index.j\u017f"])
+def test_paths_that_differ_only_in_case_are_reported(config, name):
+    members = [MANIFEST, Member("package/index.js", b"good"), Member(name, b"evil")]
+    contents = read_archive(make_tgz(members), config.limits)
+    finding = next(f for f in contents.findings if f.signal_id == "archive.duplicate_entry")
+    assert finding.evidence[0].location == name
+    assert finding.evidence[0].excerpt == "also package/index.js"
+    assert contents.complete  # both copies were read
+
+
+@pytest.mark.parametrize(
+    ("name", "path"),
+    [
+        ("package//index.js", "package/index.js"),
+        ("package/./index.js", "package/index.js"),
+        ("package/lib/.//./index.js", "package/lib/index.js"),
+        ("package\\\\index.js", "package/index.js"),
+        ("package/.\\index.js", "package/index.js"),
+        ("././index.js", "./index.js"),
+        ("package/INDEX~1.JS", "package/INDEX~1.JS"),
+        ("package/node_modules/LONGNA~2/index.js", "package/node_modules/LONGNA~2/index.js"),
+    ],
+)
+def test_odd_paths_are_read_and_leave_the_scan_incomplete(config, name, path):
+    contents = read_archive(make_tgz([MANIFEST, Member(name, b"x")]), config.limits)
+    assert contents.get(path).text == "x"
+    assert "archive.invalid" in signals(contents)
+    assert not contents.complete
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["package/index.js~", "package/a~1b.js", "package/longer-than-a-short~1.js", "package/~1.js"],
+)
+def test_ordinary_names_with_a_tilde_are_plain(config, name):
+    contents = read_archive(make_tgz([MANIFEST, Member(name, b"x")]), config.limits)
+    assert contents.complete
+    assert signals(contents) == []
+
+
 def test_multiple_roots(config):
     members = [MANIFEST, Member("other/index.js", b"x")]
     assert "archive.multiple_roots" in signals(read_archive(make_tgz(members), config.limits))
@@ -192,11 +235,14 @@ def test_invalid_utf8_is_decoded_with_replacement(config):
 
 
 def test_name_helpers():
-    assert normalise_name(".\\pkg\\a.js") == "pkg/a.js"
-    assert normalise_name("././package/x") == "package/x"
+    assert normalise_name("package\\lib\\a.js") == "package/lib/a.js"
+    # npm drops the first part whatever it is, so it must not be tidied away.
+    assert normalise_name("./package/x") == "./package/x"
+    assert normalise_name("//etc//passwd") == "/etc/passwd"
     assert is_unsafe_path("")
     assert is_unsafe_path("a/\x00b")
     assert not is_unsafe_path("package/..data/x.js")
+    assert not is_unsafe_path("package/docs/c:/x.js")
 
 
 def test_deeply_nested_manifest_is_invalid_not_a_crash(config):

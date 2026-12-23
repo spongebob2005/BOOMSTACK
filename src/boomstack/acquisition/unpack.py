@@ -44,6 +44,8 @@ _BINARY_MAGIC = (
 # size is large enough to matter for memory.
 _RATIO_CHECK_FLOOR_BYTES = 10 * MB
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
+# The alias Windows gives a long name: PACKAG~1.JSO can open package.json.
+_SHORT_NAME_RE = re.compile(r"[^.]{1,6}~[0-9]{1,6}(?:\.[^.]{0,3})?")
 
 
 @dataclass(slots=True)
@@ -73,21 +75,36 @@ def _finding(
 
 
 def normalise_name(name: str) -> str:
-    """Use forward slashes and drop leading "./", as npm does when it extracts on Windows."""
-    normalised = name.replace("\\", "/")
-    while normalised.startswith("./"):
-        normalised = normalised[2:]
-    return normalised
+    """The path of an entry, with the parts dropped that change nothing about where it lands.
+
+    "package//a.js" and "package/./a.js" are installed as "package/a.js". The first part always
+    stays: npm drops it whatever it is, so "./package.json" is installed as "package.json" and
+    "./package/a.js" as "package/a.js" inside the package folder. A backslash separates folders on
+    Windows.
+    """
+    first, *rest = name.replace("\\", "/").split("/")
+    return "/".join([first, *(part for part in rest if part not in ("", "."))])
 
 
 def is_unsafe_path(name: str) -> bool:
+    # npm drops a drive that follows the first folder, so "package/C:/a.js" would replace "a.js".
+    inside = name.partition("/")[2]
     return (
         not name
         or "\x00" in name
         or name.startswith("/")
-        or bool(_DRIVE_RE.match(name))
+        or bool(_DRIVE_RE.match(name) or _DRIVE_RE.match(inside))
         or ".." in name.split("/")
     )
+
+
+def _path_doubt(raw: str, name: str) -> str:
+    """Why the entry could end up as another file than ``name`` says, or ""."""
+    if name != raw.replace("\\", "/"):
+        return "an entry has a path with empty or '.' parts"
+    if any(_SHORT_NAME_RE.fullmatch(part) for part in name.split("/")):
+        return "an entry has a name that Windows can take for another file"
+    return ""
 
 
 def _looks_binary(head: bytes, suffix: str) -> bool:
@@ -104,7 +121,8 @@ def read_archive(data: bytes, limits: Limits, deadline: Deadline = NO_DEADLINE) 
     declared_total = 0
     members = 0
     roots: Counter[str] = Counter()
-    seen: set[str] = set()
+    seen: dict[str, str] = {}
+    doubts: dict[str, None] = {}
 
     max_file = limits.max_file_mb * MB
 
@@ -141,19 +159,13 @@ def read_archive(data: bytes, limits: Limits, deadline: Deadline = NO_DEADLINE) 
 
             root = name.split("/", 1)[0] if "/" in name else name
             roots[root] += 1
-            if name in seen and not member.isdir():
-                # Tar extraction normally lets a later copy overwrite an earlier one, so a
-                # reviewer and the installer could see different files. Both are kept.
-                findings.append(
-                    _finding(
-                        "archive.duplicate_entry",
-                        Severity.MEDIUM,
-                        name,
-                        "The same path appears twice; the copy installed may differ from "
-                        "the one a reviewer reads first.",
-                    )
-                )
-            seen.add(name)
+            repeated = name.casefold() in seen
+            earlier = seen.setdefault(name.casefold(), name)
+            if not member.isdir():
+                if doubt := _path_doubt(member.name, name):
+                    doubts[doubt] = None
+                if repeated:
+                    findings.append(_duplicate(name, earlier))
 
             if member.isdir():
                 files.append(ArchiveFile(name, 0, "dir"))
@@ -228,7 +240,7 @@ def read_archive(data: bytes, limits: Limits, deadline: Deadline = NO_DEADLINE) 
             )
         )
         complete = False
-    if entries.doubts:
+    if entries.doubts or doubts:
         findings.append(
             _finding(
                 "archive.invalid",
@@ -236,7 +248,7 @@ def read_archive(data: bytes, limits: Limits, deadline: Deadline = NO_DEADLINE) 
                 "archive",
                 "The archive is not well formed, so what npm would install may differ from what "
                 "was read.",
-                "; ".join(entries.doubts),
+                "; ".join([*entries.doubts, *doubts]),
             )
         )
         complete = False
@@ -274,6 +286,27 @@ def read_archive(data: bytes, limits: Limits, deadline: Deadline = NO_DEADLINE) 
     if manifest_findings:
         complete = False
     return ArchiveContents(root, tuple(files), tuple(findings), complete)
+
+
+def _duplicate(name: str, earlier: str) -> PluginFinding:
+    # Tar extraction normally lets a later copy overwrite an earlier one, so a reviewer and the
+    # installer could see different files. Both are kept.
+    explanation = (
+        "The same path appears twice; the copy installed may differ from the one a reviewer "
+        "reads first."
+    )
+    if name != earlier:
+        explanation = (
+            "Two paths differ only in upper and lower case, so Windows and macOS keep only one "
+            "of the files."
+        )
+    return _finding(
+        "archive.duplicate_entry",
+        Severity.MEDIUM,
+        name,
+        explanation,
+        "" if name == earlier else f"also {earlier}",
+    )
 
 
 def _cap_exceeded(members: int, declared: int, compressed: int, limits: Limits) -> str:
