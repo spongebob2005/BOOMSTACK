@@ -55,9 +55,7 @@ from .unpack import MB, read_archive
 
 UNKNOWN = "unknown"
 
-# npm cleans a version on publish ("v1.0.0" -> "1.0.0", build metadata dropped), so the registry's
-# record and the tarball's own package.json may legitimately differ in these parts only.
-_VERSION_NOISE_RE = re.compile(r"^[v=\s]+|\+.*$")
+_VERSION_PREFIX_RE = re.compile(r"^[v=\s]+")
 
 
 class LocalFileError(Exception):
@@ -315,6 +313,15 @@ def _read_manifest(contents: ArchiveContents) -> dict | None:
     return manifest if isinstance(manifest, dict) else None
 
 
+def _published_form(version: str) -> str:
+    """The parts of a version that the registry's record and the tarball must agree on.
+
+    npm cleans a version on publish ("v1.0.0" -> "1.0.0", build metadata dropped), so the two may
+    legitimately differ in the rest.
+    """
+    return _VERSION_PREFIX_RE.sub("", version).partition("+")[0]
+
+
 def _identity_mismatch(contents: ArchiveContents, resolution: Resolution) -> PluginFinding | None:
     """A finding when the tarball's package.json names another package or version.
 
@@ -331,7 +338,7 @@ def _identity_mismatch(contents: ArchiveContents, resolution: Resolution) -> Plu
     if (
         name == resolution.name
         and isinstance(version, str)
-        and _VERSION_NOISE_RE.sub("", version) == _VERSION_NOISE_RE.sub("", resolution.version)
+        and _published_form(version) == _published_form(resolution.version)
     ):
         return None
     return PluginFinding(

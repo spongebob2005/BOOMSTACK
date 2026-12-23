@@ -18,7 +18,7 @@ untrusted text; it is never evaluated.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cache
 
@@ -89,6 +89,8 @@ _BINDING_MODULES = {
 # Objects through which code reaches the process object or the module loader.
 _GLOBAL_OBJECTS = frozenset({"globalThis", "global", "window", "self"})
 _PROCESS_OBJECTS = frozenset({"process", "global.process", "globalThis.process", "window.process"})
+# Longer than any object name compared with, spaces and line breaks between its parts included.
+_MAX_OBJECT_BYTES = 200
 _LOADERS = frozenset({"require", "_load"})
 _BYTE_ESCAPE_RE = re.compile(r"\\x([0-9A-Fa-f]{2})")
 # Obfuscators hide words as byte escapes ("\x63\x6f\x6e..."). Lookup tables and regex ranges use
@@ -217,14 +219,39 @@ def analyse_js(path: str, source: str, *, use_tree: bool = True) -> FileAnalysis
     return _analyse_regex(path, source)
 
 
-def _line_text(lines: list[str], row: int) -> str:
-    return lines[row].strip()[:_EXCERPT_CHARS] if 0 <= row < len(lines) else ""
+class _Excerpts:
+    """The shortened source lines shown as evidence.
+
+    Each is made once: a minified file can hold hundreds of thousands of strings on one line, and
+    copying that line for every one of them would take hours.
+    """
+
+    def __init__(self, source: str) -> None:
+        self._lines = source.splitlines()
+        self._made: dict[int, str] = {}
+
+    def __getitem__(self, row: int) -> str:
+        if row not in self._made:
+            line = self._lines[row] if 0 <= row < len(self._lines) else ""
+            self._made[row] = line.strip()[:_EXCERPT_CHARS]
+        return self._made[row]
 
 
 def _text(node: Node | None) -> str:
     if node is None or node.text is None:
         return ""
     return node.text.decode("utf-8", "replace")
+
+
+def _object_text(node: Node | None) -> str:
+    """The text of the object a member is read from, or "" if it is too long to be a known one.
+
+    Every link of a chain such as ``a.b.c`` has the whole chain before it as its object, so
+    copying each one would take quadratic time.
+    """
+    if node is None or node.end_byte - node.start_byte > _MAX_OBJECT_BYTES:
+        return ""
+    return _text(node)
 
 
 def _string_content(node: Node) -> str:
@@ -300,7 +327,7 @@ def _object_of(node: Node | None) -> Node | None:
 def _is_vm_module(node: Node | None) -> bool:
     if node is None:
         return False
-    if _text(node) == "vm":
+    if _object_text(node) == "vm":
         return True
     return node.type == "call_expression" and _first_string_argument(node) in ("vm", "node:vm")
 
@@ -309,11 +336,11 @@ def _analyse_tree(path: str, source: str, depth: int = 0) -> FileAnalysis:
     tree = _parser().parse(source.encode("utf-8", "replace"))
     root = tree.root_node
     result = FileAnalysis(path, "ast", had_errors=root.has_error)
-    lines = source.splitlines()
+    excerpts = _Excerpts(source)
 
     def add(kind: str, node: Node, detail: str = "") -> None:
         row = node.start_point.row
-        result.add(kind, row + 1, _line_text(lines, row), detail)
+        result.add(kind, row + 1, excerpts[row], detail)
 
     def add_module(name: str, node: Node) -> None:
         result.add_specifier(name)
@@ -334,7 +361,7 @@ def _analyse_tree(path: str, source: str, depth: int = 0) -> FileAnalysis:
         inner = _analyse_tree(path, f"(function () {{\n{code}\n}})", depth + 1)
         row = node.start_point.row
         for o in inner.observations:
-            result.add(o.kind, row + 1, _line_text(lines, row), o.detail)
+            result.add(o.kind, row + 1, excerpts[row], o.detail)
         for specifier in [*inner.relative_requires, *inner.package_requires]:
             result.add_specifier(specifier)
 
@@ -359,7 +386,7 @@ def _analyse_tree(path: str, source: str, depth: int = 0) -> FileAnalysis:
                 add(KIND_BUFFER, node)
         elif kind in ("member_expression", "subscript_expression"):
             name = _member_name(node)
-            target = _text(node.child_by_field_name("object"))
+            target = _object_text(node.child_by_field_name("object"))
             if name == "env" and target in _PROCESS_OBJECTS:
                 add(KIND_ENV, node)
             elif name == "eval" and (kind == "subscript_expression" or target in _GLOBAL_OBJECTS):
@@ -373,7 +400,7 @@ def _analyse_tree(path: str, source: str, depth: int = 0) -> FileAnalysis:
             elif name.startswith("_0x"):
                 add(KIND_MANGLED, node, name[:40])
         elif kind in ("string", "template_string"):
-            _check_string(result, node, lines)
+            _check_string(result, node, excerpts)
         stack.extend(reversed(node.children))
     return result.finish()
 
@@ -384,7 +411,7 @@ def _check_call(node: Node, add, add_module, compiled) -> None:
         return
     name = _member_name(function)
     target = _object_of(function)
-    target_text = _text(target)
+    target_text = _object_text(target)
     if function.type == "import" or name in _LOADERS:
         # require(), module.require(), process.mainModule.require(), Module._load(), import().
         if name != "_load" or target is not None:
@@ -406,10 +433,10 @@ def _check_call(node: Node, add, add_module, compiled) -> None:
         add(KIND_BUFFER, node)
 
 
-def _check_string(result: FileAnalysis, node: Node, lines: list[str]) -> None:
+def _check_string(result: FileAnalysis, node: Node, excerpts: _Excerpts) -> None:
     content = _string_content(node)
     row = node.start_point.row
-    _check_text(result, content, row + 1, _line_text(lines, row))
+    _check_text(result, content, row + 1, excerpts[row])
 
 
 def _check_text(result: FileAnalysis, written: str, line: int, excerpt: str) -> None:
@@ -434,9 +461,14 @@ _REQUIRE_RE = re.compile(
     r"""\b(?:require|import|_load)\s*\(\s*['"`]([^'"`\n]{1,214})['"`]"""
     r"""|\b(?:from|import)\s+['"]([^'"\n]{1,214})['"]"""
 )
-# No length limit: a long string is exactly where an encoded payload sits. The alternatives inside
-# each pattern cannot both match a character, so matching stays linear.
-_STRING_RE = re.compile(r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\$]|\\.)*`""")
+# What can follow an opening quote, up to the closing one. There is no length limit: a long string
+# is exactly where an encoded payload sits. Possessive (*+), so a string is read only once.
+_STRING_BODIES = {
+    "'": re.compile(r"(?:[^'\\]|\\.)*+"),
+    '"': re.compile(r'(?:[^"\\]|\\.)*+'),
+    "`": re.compile(r"(?:[^`\\$]|\\.)*+"),
+}
+_QUOTE_RE = re.compile("['\"`]")
 _REGEX_CHECKS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (KIND_ENV, re.compile(r"\bprocess\s*(?:\.\s*env\b|\[\s*['\"`]env['\"`]\s*\])")),
     (KIND_EVAL, re.compile(r"\beval\s*\(|\[\s*['\"`]eval['\"`]\s*\]")),
@@ -451,6 +483,27 @@ _REGEX_CHECKS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (KIND_MANGLED, re.compile(r"\b_0x[0-9a-fA-F]+")),
     (KIND_OS_CALL, re.compile(r"\bos\s*\.\s*[A-Za-z_]\w*\s*\(")),
 )
+
+
+def _string_literals(line: str) -> Iterator[str]:
+    """The contents of the string literals on one line, found from left to right.
+
+    A quote that is never closed is skipped. So is every quote of its kind up to where the search
+    for the closing one ended: those are escaped, so a search from them would end in the same
+    place, and repeating it for each would take quadratic time.
+    """
+    at = 0
+    unclosed_until = dict.fromkeys(_STRING_BODIES, 0)
+    while opening := _QUOTE_RE.search(line, at):
+        quote, at = opening.group(), opening.end()
+        if at <= unclosed_until[quote]:
+            continue
+        end = _STRING_BODIES[quote].match(line, at).end()
+        if line[end : end + 1] == quote:
+            yield line[at:end]
+            at = end + 1
+        else:
+            unclosed_until[quote] = end
 
 
 def _analyse_regex(path: str, source: str) -> FileAnalysis:
@@ -468,8 +521,8 @@ def _analyse_regex(path: str, source: str) -> FileAnalysis:
         for kind, pattern in _REGEX_CHECKS:
             if pattern.search(line):
                 result.add(kind, row + 1, excerpt)
-        for match in _STRING_RE.finditer(line):
-            _check_text(result, match.group(0)[1:-1], row + 1, excerpt)
+        for written in _string_literals(line):
+            _check_text(result, written, row + 1, excerpt)
         # Strings can span lines or be cut by a stray quote in a comment; the whole line is also
         # searched for addresses and paths, as a pattern pass cannot be sure where strings are.
         for address in public_ipv4_literals(line):

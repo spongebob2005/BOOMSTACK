@@ -1,5 +1,11 @@
-import pytest
+import re
+import time
 
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from boomstack.features import js_ast
 from boomstack.features.js_ast import (
     MAX_OBSERVATIONS_PER_KIND,
     analyse_js,
@@ -271,3 +277,53 @@ def test_constant_code_nested_without_end_is_reported_as_dynamic():
     for _ in range(6):
         source = "Function(" + repr(source) + ")()"
     assert KIND_DYNAMIC_FUNCTION in kinds(source)
+
+
+# Hostile source must not be able to hold up a scan
+
+
+# The plain form of the search for string literals. It takes quadratic time on hostile lines.
+_LITERAL_RE = re.compile(r"""'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|`((?:[^`\\$]|\\.)*)`""")
+
+
+@given(line=st.text(alphabet="'\"`\\$ab", max_size=40))
+def test_string_literals_are_the_ones_a_plain_search_finds(line):
+    plain = [next(g for g in m.groups() if g is not None) for m in _LITERAL_RE.finditer(line)]
+    assert list(js_ast._string_literals(line)) == plain
+
+
+@pytest.mark.parametrize("quote", ["'", '"', "`"])
+def test_a_line_of_escaped_quotes_is_read_in_linear_time(quote):
+    source = quote + ("\\" + quote) * 50_000
+    started = time.perf_counter()
+    analyse_js("package/a.js", source, use_tree=False)
+    assert time.perf_counter() - started < 10  # well under a second; minutes if quadratic
+
+
+def test_a_long_member_chain_is_not_copied_for_every_link(monkeypatch):
+    copied = []
+    original = js_ast._text
+
+    def counting(node):
+        text = original(node)
+        copied.append(len(text))
+        return text
+
+    monkeypatch.setattr(js_ast, "_text", counting)
+    source = "a" + ".b()" * 5_000 + ".env"
+    analyse_js("package/a.js", source)
+    # At most the bounded object text for each link, never the whole chain before it.
+    assert sum(copied) < 20 * len(source)
+
+
+def test_the_excerpt_of_a_line_is_made_once():
+    excerpts = js_ast._Excerpts("  " + "x" * 1000)
+    assert excerpts[0] is excerpts[0]
+    assert excerpts[0] == "x" * 160
+    assert excerpts[5] == ""
+
+
+@pytest.mark.parametrize("spacing", ["", " ", "\n    "])
+def test_known_objects_are_recognised_however_the_member_is_spaced(spacing):
+    source = f"process{spacing}.env; vm{spacing}.runInThisContext(x); globalThis{spacing}.eval(y)"
+    assert {KIND_ENV, KIND_DYNAMIC_FUNCTION, KIND_EVAL} <= kinds(source)
