@@ -3,6 +3,9 @@
 When acquisition stopped early (download refused, integrity mismatch, unreadable registry
 answer), nothing is analysed: the acquisition findings alone are scored, the scan is incomplete,
 and the policy still decides, so a tampered package is blocked rather than left undecided.
+
+The deadline of the scan only ever cuts the analysis short. Plugins, risk and policy take little
+time and always run, on whatever was found until then, and the scan is then incomplete.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ from datetime import UTC, datetime
 
 from .acquisition.acquire import Acquisition
 from .config import Config
+from .deadline import NO_DEADLINE, Deadline, OutOfTime
 from .features.extraction import Extraction, run_extractor
 from .features.npm_extract import extract
 from .models import Mode, PackageIdentity, PolicyDecision, RiskAssessment
@@ -30,7 +34,8 @@ _IDENTITY_DOUBTS = frozenset(
 @dataclass(frozen=True, slots=True)
 class Evaluation:
     identity: PackageIdentity
-    extraction: Extraction | None  # None when acquisition stopped before reading
+    # None when acquisition stopped before reading, or when the extractor did not stop in time.
+    extraction: Extraction | None
     plugin_run: PluginRun | None
     exceptions: ExceptionResult
     assessment: RiskAssessment
@@ -51,6 +56,7 @@ def evaluate(
     *,
     plugins: Sequence[Plugin] | None = None,
     now: datetime | None = None,
+    deadline: Deadline = NO_DEADLINE,
 ) -> Evaluation:
     now = now or datetime.now(UTC)
     identity = acquisition.identity
@@ -62,8 +68,15 @@ def evaluate(
 
     if acquisition.contents is not None:
         started = time.perf_counter()
-        extraction = run_extractor(extract, acquisition.contents, config.limits)
+        try:
+            extraction = run_extractor(extract, acquisition.contents, config.limits, deadline)
+        except OutOfTime:
+            complete = False
+        else:
+            complete = complete and not extraction.unfinished
         durations["features"] = _elapsed_ms(started)
+
+    if acquisition.contents is not None and extraction is not None:
         context = AnalysisContext(
             identity, acquisition.contents, extraction, acquisition.history, now
         )

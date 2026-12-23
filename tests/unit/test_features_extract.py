@@ -14,6 +14,7 @@ from boomstack.features.schema import (
     MALPACDETECTOR_KEYS,
     Capability,
 )
+from tests.conftest import ExpiresAfter
 from tests.fixtures.build_fixtures import FIXTURES, Member, build, make_tgz, manifest
 
 
@@ -232,3 +233,28 @@ def test_install_time_code_is_analysed_first_and_reported_in_archive_order(confi
         "package/z/helper.js",
         "package/z/setup.js",
     ]
+
+
+def test_what_the_time_limit_cut_off_is_listed_and_install_time_code_comes_first(config):
+    code = b"eval(x);\n" + b"f(1);\n" * 5_000
+    others = [f"package/lib/{n}.js" for n in range(5)]
+    members = [
+        *(Member(path, code) for path in others),
+        Member("package/package.json", manifest("p", scripts={"install": "node z.js"})),
+        Member("package/z.js", code),
+    ]
+    contents = read_archive(make_tgz(members), config.limits)
+    late = ExpiresAfter(10**9)
+    whole = extract(contents, config.limits, late)
+    assert (whole.unfinished, whole.files_analysed) == ((), 6)
+
+    cut = extract(contents, config.limits, ExpiresAfter(late.checked // 2))
+    assert "package/z.js" not in cut.unfinished
+    assert cut.unfinished
+    assert set(cut.unfinished) <= set(others)
+    assert cut.files_analysed == 6 - len(cut.unfinished)
+    assert (KIND_EVAL, "package/z.js") in {(o.kind, o.path) for o in cut.observations}
+
+    nothing = extract(contents, config.limits, ExpiresAfter(0))
+    assert set(nothing.unfinished) == {"package/package.json", "package/z.js", *others}
+    assert nothing.features.values["hasInstallScript"].value is True

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..config import Limits
-from ..deadline import NO_DEADLINE, run_until
+from ..deadline import Deadline, run_until
 from ..models import ArchiveContents, FeatureSet
 from .schema import Observation
 
@@ -17,6 +17,10 @@ from .schema import Observation
 _STACK_MB_PER_FILE_MB = 64
 _MAX_STACK_MB = 255  # Python accepts less than 256 MB on Windows; enough for a 15 MB file
 _MB = 1024 * 1024
+# Extractors stop at the deadline by themselves and return what they have. This is how long they
+# get to do so before the scan goes on without any result from them. The parser can work through
+# 2 MB of hostile source for some 20 s without a point at which it could be stopped.
+_GRACE_S = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,21 +34,24 @@ class Extraction:
     regex_only: tuple[str, ...] = ()  # too large or not parseable: regex pass only
     files_analysed: int = 0
     files_without_text: tuple[str, ...] = ()  # code that was not read (limits)
+    unfinished: tuple[str, ...] = ()  # not analysed, or only partly: the scan ran out of time
 
 
 def run_extractor(
-    extractor: Callable[[ArchiveContents, Limits], Extraction],
+    extractor: Callable[[ArchiveContents, Limits, Deadline], Extraction],
     contents: ArchiveContents,
     limits: Limits,
+    deadline: Deadline,
 ) -> Extraction:
     """Run ``extractor`` with enough stack for the deepest source the size limits let through.
 
-    Whatever the extractor raises is raised here.
+    Whatever the extractor raises is raised here, and ``OutOfTime`` if it does not stop in time.
     """
     stack_mb = min(limits.max_file_mb * _STACK_MB_PER_FILE_MB, _MAX_STACK_MB)
     return run_until(
-        NO_DEADLINE,
-        lambda: extractor(contents, limits),
+        deadline,
+        lambda: extractor(contents, limits, deadline),
         name="extractor",
+        grace_s=_GRACE_S,
         stack_bytes=stack_mb * _MB,
     )

@@ -12,8 +12,8 @@ extended through local requires because a hook that runs a small loader which re
 is the common shape.
 
 Install-time code is analysed first: it runs on every machine that installs the package, so it is
-the part that must not be missed if the analysis cannot finish. The results are in archive order
-all the same.
+the part that must not be missed if the time for the scan runs out. The results are in archive
+order all the same, and what was not finished is listed.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..config import Limits
+from ..deadline import NO_DEADLINE, Deadline, OutOfTime
 from ..models import ArchiveContents, Evidence, FeatureSet, FeatureValue
 from ..untrusted import parse_json
 from .extraction import Extraction
@@ -84,7 +85,9 @@ class _Manifest:
     observations: list[Observation] = field(default_factory=list)
 
 
-def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
+def extract(
+    contents: ArchiveContents, limits: Limits, deadline: Deadline = NO_DEADLINE
+) -> Extraction:
     root = contents.root
     files = PackageFiles.from_entries(root, contents.files)
 
@@ -104,14 +107,17 @@ def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
             continue
         manifests.append(_Manifest(parsed, entry.text, entry.path, package_root))
 
+    unfinished: set[str] = set()
     for item in sorted(manifests, key=lambda m: m.package_root != root):
         has_gyp = files.lookup(f"{item.package_root}/binding.gyp") is not None
         item.observations = analyse_scripts(
-            item.content, item.text, item.path, item.package_root, files, has_gyp
+            item.content, item.text, item.path, item.package_root, files, has_gyp, deadline
         )
+        if deadline.expired:
+            unfinished.add(item.path)
     script_observations = [o for item in manifests for o in item.observations]
 
-    graph = _CodeGraph(files, limits.max_file_mb * 1024 * 1024)
+    graph = _CodeGraph(files, limits.max_file_mb * 1024 * 1024, deadline)
     # Every JavaScript file is analysed, and so is any other file a hook runs with node: node runs
     # it as JavaScript whatever its extension. A .js file with executable magic bytes is still
     # analysed as text; the archive reader reports the disguise separately.
@@ -135,6 +141,7 @@ def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
         in_script = analysis.path in script_files
         observations.extend(replace(o, in_script=in_script) for o in analysis.observations)
 
+    unfinished |= graph.unfinished
     # The last readable copy, as an installer would keep it.
     own = [item.content for item in manifests if item.package_root == root]
     return Extraction(
@@ -145,8 +152,9 @@ def extract(contents: ArchiveContents, limits: Limits) -> Extraction:
         manifest=own[-1] if own else None,
         parse_errors=tuple(a.path for a in analyses if a.had_errors),
         regex_only=tuple(a.path for a in analyses if a.method == "regex"),
-        files_analysed=len(analyses),
+        files_analysed=sum(a.path not in unfinished for a in analyses),
         files_without_text=tuple(graph.unread),
+        unfinished=tuple(sorted(unfinished)),
     )
 
 
@@ -172,10 +180,12 @@ class _CodeGraph:
     to Node and are not followed.
     """
 
-    def __init__(self, files: PackageFiles, max_tree_bytes: int) -> None:
+    def __init__(self, files: PackageFiles, max_tree_bytes: int, deadline: Deadline) -> None:
         self.files = files
         self.max_tree_bytes = max_tree_bytes
+        self.deadline = deadline
         self.unread: list[str] = []
+        self.unfinished: set[str] = set()  # archive paths
         self._by_path: dict[str, list[FileAnalysis]] = {}
         self._edges: dict[str, set[str]] = {}
 
@@ -201,26 +211,41 @@ class _CodeGraph:
             if copy.text is None:
                 self.unread.append(copy.path)
                 continue
+            if self.deadline.expired:
+                self.unfinished.add(copy.path)
+                continue
             use_tree = len(copy.text.encode("utf-8", "replace")) <= self.max_tree_bytes
-            found.append(analyse_js(copy.path, copy.text, use_tree=use_tree))
+            found.append(
+                analyse_js(copy.path, copy.text, use_tree=use_tree, deadline=self.deadline)
+            )
+            if self.deadline.expired:
+                self.unfinished.add(copy.path)
 
     def _loaded_by(self, path: str) -> set[str]:
-        folder = posixpath.dirname(path)
         targets: set[str] = set()
         for analysis in self._by_path[path]:
-            for specifier in analysis.relative_requires:
-                normal = specifier.replace("\\", "/")
-                folder_only = normal in (".", "..") or normal.endswith("/")
-                target = self.files.resolve(
-                    self.files.inside(folder, specifier), folder_only=folder_only
-                )
-                if target:
-                    targets.add(target)
-            for specifier in analysis.package_requires:
-                target = self.files.resolve_package(folder, specifier)
-                if target:
-                    targets.add(target)
+            try:
+                self._resolve_loaded(path, analysis, targets)
+            except OutOfTime:
+                self.unfinished.add(analysis.path)
         return targets
+
+    def _resolve_loaded(self, path: str, analysis: FileAnalysis, targets: set[str]) -> None:
+        folder = posixpath.dirname(path)
+        for specifier in analysis.relative_requires:
+            self.deadline.check()
+            normal = specifier.replace("\\", "/")
+            folder_only = normal in (".", "..") or normal.endswith("/")
+            target = self.files.resolve(
+                self.files.inside(folder, specifier), folder_only=folder_only
+            )
+            if target:
+                targets.add(target)
+        for specifier in analysis.package_requires:
+            self.deadline.check()
+            target = self.files.resolve_package(folder, specifier)
+            if target:
+                targets.add(target)
 
     def reachable(self, entry_points: Iterable[str]) -> tuple[set[str], list[Observation]]:
         """Installed paths install-time code reaches, and what it loads but could not be read."""

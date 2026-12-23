@@ -111,7 +111,7 @@ def run_scan(
         lookup = advisories if advisories is not None else default_advisories(config, deadline)
         acquisition = acquire_registry(spec, config, fetcher, lookup, deadline)
 
-    evaluation = evaluate(acquisition, config, policy, mode, now=started_at)
+    evaluation = evaluate(acquisition, config, policy, mode, now=started_at, deadline=deadline)
     duration_ms = int((time.perf_counter() - started) * 1000)
     finished_at = now or datetime.now(UTC)
     return ScanRun(
