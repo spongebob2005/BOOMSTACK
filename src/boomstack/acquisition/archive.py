@@ -50,6 +50,10 @@ _RATIO_CHECK_FLOOR_BYTES = 10 * MB
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 # The alias Windows gives a long name: PACKAG~1.JSO can open package.json.
 _SHORT_NAME_RE = re.compile(r"[^.]{1,6}~[0-9]{1,6}(?:\.[^.]{0,3})?")
+# Windows drops dots and spaces at the end of a name, and takes "a.py::$DATA" for "a.py".
+_DROPPED_END_RE = re.compile(r"[. ](?:/|\Z)")
+# The longest path Linux takes; Windows and macOS allow less.
+_MAX_PATH = 4096
 
 
 class UnreadableArchive(Exception):
@@ -90,6 +94,15 @@ class Layout:
     format: str  # "gzipped tar archive"
     normalise: Callable[[str], str]  # the path of an entry, from its name
     is_manifest: Callable[[str], bool]  # whether a path decides what the installer does
+    code: frozenset[str] = JS_EXTENSIONS  # read at any size, and counted
+    text: frozenset[str] = TEXT_EXTENSIONS  # read up to the size limit for a file; includes code
+    binary: frozenset[str] = BINARY_EXTENSIONS
+    # Where a path ends up once installed, if not under its own name.
+    destination: Callable[[str], str] = str
+    # npm creates no links, and it writes the names in an archive the same way on every system.
+    # pip creates links, and leaves it to the system what a name means.
+    creates_links: bool = False
+    literal_names: bool = True
 
 
 @dataclass(slots=True)
@@ -106,10 +119,11 @@ class Inventory:
 class _Budget:
     """How much text may still be read; analysis caps apply across the whole archive."""
 
-    max_js_files: int
+    max_code_files: int
     max_text_bytes: int
-    js_files: int = 0
+    code_files: int = 0
     text_bytes: int = 0
+    manifest_bytes: int = 0
     kept_bytes: int = 0  # of files kept undecoded
     exhausted: bool = False
 
@@ -141,17 +155,46 @@ def is_unsafe_path(name: str) -> bool:
     )
 
 
-def _path_doubt(raw: str, name: str) -> str:
+def _path_doubt(raw: str, name: str, layout: Layout) -> str:
     """Why the entry could end up as another file than ``name`` says, or ""."""
     if name != raw.replace("\\", "/"):
         return "an entry has a path with empty or '.' parts"
-    if any(_SHORT_NAME_RE.fullmatch(part) for part in name.split("/")):
-        return "an entry has a name that Windows can take for another file"
-    return ""
+    aliased = "~" in name and any(_SHORT_NAME_RE.fullmatch(part) for part in name.split("/"))
+    if not layout.literal_names:
+        if len(name) > _MAX_PATH:
+            return "an entry has a path that is too long to install"
+        if "\\" in raw:
+            return "an entry has a backslash in its path, which only Windows takes for '/'"
+        aliased = aliased or bool(_DROPPED_END_RE.search(name)) or (":" in name and "$" in name)
+    return "an entry has a name that Windows can take for another file" if aliased else ""
 
 
-def _looks_binary(head: bytes, suffix: str) -> bool:
-    return suffix in BINARY_EXTENSIONS or head.startswith(_BINARY_MAGIC)
+class _Links:
+    """The links an installer has created so far, as later entries can change files through them."""
+
+    def __init__(self, layout: Layout) -> None:
+        self._layout = layout
+        self._paths: set[str] = set()
+
+    def doubt(self, entry: ArchiveEntry, name: str) -> str:
+        """Why the entry could change or stand for another file than ``name`` says, or ""."""
+        if not self._layout.creates_links or len(name) > _MAX_PATH:
+            return ""
+        path = name.casefold()
+        above = path if self._paths else ""
+        while above and above not in self._paths:
+            above = above.rpartition("/")[0]
+        if above:
+            return "an entry is written through a link"
+        if entry.kind in ("symlink", "hardlink"):
+            self._paths.add(path)
+            if self._layout.is_manifest(name):
+                return "a link stands in for a file that controls the installation"
+        return ""
+
+
+def _looks_binary(head: bytes, suffix: str, layout: Layout) -> bool:
+    return suffix in layout.binary or head.startswith(_BINARY_MAGIC)
 
 
 def take_inventory(
@@ -229,6 +272,7 @@ def _read_entries(
     max_file = limits.max_file_mb * MB
     declared_total = 0
     seen: dict[str, str] = {}
+    links = _Links(layout)
 
     for count, entry in enumerate(reader, start=1):
         name = layout.normalise(entry.name)
@@ -254,18 +298,20 @@ def _read_entries(
             continue  # never read its content
 
         inventory.roots[name.partition("/")[0]] += 1
-        repeated = name.casefold() in seen
-        earlier = seen.setdefault(name.casefold(), name)
+        destination = layout.destination(name).casefold()
+        repeated = destination in seen
+        earlier = seen.setdefault(destination, name)
         if entry.kind == "dir":
             inventory.files.append(ArchiveFile(name, 0, "dir"))
             continue
-        if doubt := _path_doubt(entry.name, name):
-            doubts[doubt] = None
+        for doubt in (_path_doubt(entry.name, name, layout), links.doubt(entry, name)):
+            if doubt:
+                doubts[doubt] = None
         if repeated:
             findings.append(_duplicate(name, earlier))
 
         if entry.kind == "file":
-            file = _read_file(entry, name, max_file, budget, layout.is_manifest(name))
+            file = _read_file(entry, name, max_file, budget, layout)
         else:
             file = ArchiveFile(name, 0, entry.kind)
         inventory.files.append(file)
@@ -276,14 +322,15 @@ def _read_entries(
 def _remark(entry: ArchiveEntry, file: ArchiveFile, layout: Layout) -> PluginFinding | None:
     """The finding for an entry that is unusual for what it is."""
     if entry.kind in ("symlink", "hardlink"):
-        return finding(
-            "archive.link",
-            Severity.MEDIUM,
-            file.path,
+        severity = Severity.MEDIUM
+        explanation = (
             f"The package contains a {entry.kind}; {layout.installer} does not need links in a "
-            f"{layout.archive}.",
-            f"-> {entry.link_target}",
+            f"{layout.archive}."
         )
+        if layout.creates_links:
+            severity = Severity.INFO  # common where the archive is made from a source folder
+            explanation = f"The package contains a {entry.kind}, which {layout.installer} creates."
+        return finding("archive.link", severity, file.path, explanation, f"-> {entry.link_target}")
     if entry.kind == "special":
         return finding(
             "archive.special_file",
@@ -293,7 +340,7 @@ def _remark(entry: ArchiveEntry, file: ArchiveFile, layout: Layout) -> PluginFin
         )
     if not file.is_binary:
         return None
-    if PurePosixPath(file.path).suffix.lower() in TEXT_EXTENSIONS:
+    if PurePosixPath(file.path).suffix.lower() in layout.text:
         return finding(
             "archive.disguised_binary",
             Severity.MEDIUM,
@@ -316,7 +363,9 @@ def _duplicate(name: str, earlier: str) -> PluginFinding:
         "The same path appears twice; the copy installed may differ from the one a reviewer "
         "reads first."
     )
-    if name != earlier:
+    if name.casefold() != earlier.casefold():
+        explanation = "Two entries are installed as the same file, so only one of them is kept."
+    elif name != earlier:
         explanation = (
             "Two paths differ only in upper and lower case, so Windows and macOS keep only one "
             "of the files."
@@ -343,38 +392,46 @@ def _cap_exceeded(members: int, declared: int, compressed: int, limits: Limits) 
 
 
 def _read_file(
-    entry: ArchiveEntry, name: str, max_file: int, budget: _Budget, is_manifest: bool
+    entry: ArchiveEntry, name: str, max_file: int, budget: _Budget, layout: Layout
 ) -> ArchiveFile:
     suffix = PurePosixPath(name).suffix.lower()
-    is_js = suffix in JS_EXTENSIONS
+    is_code = suffix in layout.code
     # Files without an extension are read too when small: package bins ("bin/setup") and
     # require('./payload') run them, so they are code as much as any .js file.
-    wanted = (suffix in TEXT_EXTENSIONS or suffix == "") and (is_js or entry.size <= max_file)
+    wanted = (suffix in layout.text or suffix == "") and (is_code or entry.size <= max_file)
     # A manifest decides what runs at install time, so it is always read (up to the per-file
-    # cap), however much of the analysis budget large packages have used up.
-    if is_manifest and entry.size <= max_file:
+    # cap), however much of the analysis budget large packages have used up. An archive can still
+    # repeat it, so all copies together have a budget of their own.
+    if layout.is_manifest(name) and entry.size <= max_file:
+        budget.manifest_bytes += entry.size
+        if budget.manifest_bytes > budget.max_text_bytes:
+            budget.exhausted = True
+            return ArchiveFile(name, entry.size, "file")
         raw = entry.read(entry.size)
         return ArchiveFile(
             name,
             entry.size,
             "file",
-            is_binary=_looks_binary(raw[:4], suffix),
+            is_binary=_looks_binary(raw[:4], suffix, layout),
             text=raw.decode("utf-8", "replace"),
         )
     if wanted and not budget.exhausted:
-        js_count = budget.js_files + (1 if is_js else 0)
-        if js_count > budget.max_js_files or budget.text_bytes + entry.size > budget.max_text_bytes:
+        code_files = budget.code_files + (1 if is_code else 0)
+        if (
+            code_files > budget.max_code_files
+            or budget.text_bytes + entry.size > budget.max_text_bytes
+        ):
             budget.exhausted = True
         else:
             raw = entry.read(entry.size)
-            budget.js_files = js_count
+            budget.code_files = code_files
             budget.text_bytes += len(raw)
-            # Oversized JS keeps its text: the analysers fall back to a regex pass for it. A file
+            # Oversized code keeps its text: the analysers fall back to a regex pass for it. A file
             # with a text extension and executable magic bytes keeps its text too, because node or
             # a shell would still run it as text; dropping it would let a payload hide behind two
             # bytes. An extensionless executable is a real binary and has no text.
-            is_binary = _looks_binary(raw[:4], suffix)
-            keep_text = not is_binary or suffix in TEXT_EXTENSIONS
+            is_binary = _looks_binary(raw[:4], suffix, layout)
+            keep_text = not is_binary or suffix in layout.text
             may_be_code = not raw.startswith(_NEVER_CODE_MAGIC)
             return ArchiveFile(
                 name,
@@ -397,7 +454,7 @@ def _read_file(
         name,
         entry.size,
         "file",
-        is_binary=_looks_binary(raw[:4], suffix),
+        is_binary=_looks_binary(raw[:4], suffix, layout),
         data=raw if keep else None,
         may_be_code=may_be_code,
     )
