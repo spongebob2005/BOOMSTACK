@@ -212,7 +212,7 @@ class ArchiveFile:
 
 @dataclass(frozen=True, slots=True)
 class ArchiveContents:
-    root: str  # first path component, usually "package"
+    root: str  # the folder that all files lie in, usually "package"; "" if there is none
     files: tuple[ArchiveFile, ...]
     findings: tuple[PluginFinding, ...] = ()  # problems met while reading the archive
     complete: bool = True  # False if a cap stopped reading before the end
