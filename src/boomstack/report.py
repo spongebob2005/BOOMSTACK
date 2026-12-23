@@ -304,7 +304,11 @@ def _stages(run: ScanRun, config: Config) -> list[dict[str, Any]]:
 
     extraction = evaluation.extraction
     if extraction is None:
-        stages.append(_stage("features", "skipped", 0, _NOT_RUN))
+        if contents is None:
+            stages.append(_stage("features", "skipped", 0, _NOT_RUN))
+        else:
+            detail = "the analysis was abandoned at the time limit"
+            stages.append(_stage("features", "failed", durations.get("features", 0), detail))
     else:
         unread = len(extraction.regex_only) + len(extraction.files_without_text)
         detail = (
@@ -317,9 +321,11 @@ def _stages(run: ScanRun, config: Config) -> list[dict[str, Any]]:
         )
         if unread:
             detail += f"; {unread} files only partly checked"
-        stages.append(
-            _stage("features", "warn" if unread else "ok", durations.get("features", 0), detail)
-        )
+        cut_off = len(extraction.unfinished)
+        if cut_off:
+            detail += f"; {_plural(cut_off, 'file', 'files')} not finished in time"
+        status: StageStatus = "warn" if unread or cut_off else "ok"
+        stages.append(_stage("features", status, durations.get("features", 0), detail))
 
     plugin_run = evaluation.plugin_run
     if plugin_run is None:
@@ -327,7 +333,7 @@ def _stages(run: ScanRun, config: Config) -> list[dict[str, Any]]:
     else:
         outcomes = plugin_run.outcomes
         errors = [o for o in outcomes if o.status == "error"]
-        status: StageStatus = "ok"
+        status = "ok"
         if any(o.mandatory for o in errors):
             status = "failed"
         elif errors or not plugin_run.complete:
@@ -486,6 +492,13 @@ _UNREAD_CONTENTS = {
 }
 
 
+def _analysis_ran_out_of_time(run: ScanRun) -> bool:
+    if run.acquisition.contents is None:
+        return False  # there was nothing to analyse
+    extraction = run.evaluation.extraction
+    return extraction is None or bool(extraction.unfinished)
+
+
 def _incomplete_reasons(run: ScanRun) -> list[str]:
     evaluation = run.evaluation
     if evaluation.assessment.complete:
@@ -499,6 +512,8 @@ def _incomplete_reasons(run: ScanRun) -> list[str]:
         reasons.extend(text for signal, text in _UNREAD_CONTENTS.items() if signal in signals)
     if any(f.signal_id == "manifest.identity_mismatch" for f in acquisition.findings):
         reasons.append("the tarball's package.json names a different package or version")
+    if _analysis_ran_out_of_time(run):
+        reasons.append("the time limit was reached before all code was analysed")
     if evaluation.plugin_run is not None:
         reasons.extend(
             f"mandatory plugin {o.id} {'failed' if o.status == 'error' else 'did not run'}: "
@@ -587,8 +602,17 @@ def _limitations(run: ScanRun, config: Config) -> list[str]:
     elif advisory is None and run.target.kind == "registry" and not config.advisories.enabled:
         notes.append("The known-malicious lookup in OSV is turned off in configuration.")
     extraction = evaluation.extraction
+    if _analysis_ran_out_of_time(run):
+        notes.append(
+            f"The scan stopped at its time limit of {config.limits.scan_timeout_s} seconds "
+            "(limits.scan_timeout_s), so what is reported is only what was found until then. Code "
+            "that runs at install time is analysed first."
+        )
     if extraction is None:
-        notes.append("The package contents were not analysed because acquisition did not finish.")
+        if run.acquisition.contents is None:
+            notes.append(
+                "The package contents were not analysed because acquisition did not finish."
+            )
     else:
         language = extraction.language
         if extraction.regex_only:

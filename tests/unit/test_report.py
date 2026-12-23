@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from boomstack.acquisition.fetch import FetchError
+from boomstack.deadline import OutOfTime
 from boomstack.policy.engine import load_policy
 from boomstack.report import (
     SCHEMA,
@@ -21,7 +22,7 @@ from boomstack.report import (
     terminal_safe,
 )
 from boomstack.scan import classify_target, run_scan
-from tests.conftest import REGISTRY, FakeFetcher, packument, serve
+from tests.conftest import REGISTRY, ExpiresAfter, FakeFetcher, packument, serve
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest
 from tests.fixtures.report_sample import SAMPLE_PATH, sample_report
 
@@ -218,6 +219,49 @@ def test_an_archive_that_was_not_read_completely_says_why(config, tmp_path, arch
     report = local_report(config, tmp_path, "package", data=archive)
     assert report["risk"]["band"] == "unknown"
     assert reason in report["risk"]["incomplete_reasons"]
+
+
+def test_a_scan_that_ran_out_of_time_says_so(config, tmp_path, monkeypatch):
+    def report_after(checks):
+        deadline = ExpiresAfter(checks)
+        monkeypatch.setattr("boomstack.scan.Deadline", lambda seconds: deadline)
+        report = local_report(config, tmp_path, "bs-fixture-install-remote")
+        assert_contract(report)
+        return report, deadline.checked
+
+    whole, checks = report_after(10**9)
+    limit = "The scan stopped at its time limit of 300 seconds"
+    assert not any(note.startswith(limit) for note in whole["limitations"])
+
+    unread, _ = report_after(0)
+    assert unread["risk"]["incomplete_reasons"] == [
+        "the time limit was reached while reading the archive"
+    ]
+    unanalysed, _ = report_after(checks - 1)
+    assert unanalysed["risk"]["incomplete_reasons"] == [
+        "the time limit was reached before all code was analysed"
+    ]
+    assert any(note.startswith(limit) for note in unanalysed["limitations"])
+    features = next(s for s in unanalysed["stages"] if s["id"] == "features")
+    assert features["status"] == "warn"
+    assert features["detail"].endswith("; 1 file not finished in time")
+    assert "incomplete: the time limit was reached" in render_text(unanalysed)
+
+
+def test_an_abandoned_analysis_is_a_failed_stage(config, tmp_path, monkeypatch):
+    def out_of_time(*_):
+        raise OutOfTime
+
+    monkeypatch.setattr("boomstack.evaluate.run_extractor", out_of_time)
+    report = local_report(config, tmp_path, "bs-fixture-benign")
+    assert_contract(report)
+    assert (report["risk"]["band"], report["decision"]["action"]) == ("unknown", "warn")
+    assert report["risk"]["incomplete_reasons"] == [
+        "the time limit was reached before all code was analysed"
+    ]
+    features = next(s for s in report["stages"] if s["id"] == "features")
+    assert features["status"] == "failed"
+    assert not any("acquisition did not finish" in note for note in report["limitations"])
 
 
 def test_registry_scan_is_verified(config):
