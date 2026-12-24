@@ -495,6 +495,7 @@ def test_render_text_explains_an_unconfirmed_warn(config, tmp_path):
         ("~/pkg.tgz", "local"),
         ("pkg-1.0.0.tgz", "local"),
         ("pkg.tar.gz", "local"),
+        ("https://registry.npmjs.org/express/-/express-5.2.1.tgz", "registry"),
     ],
 )
 def test_classify_target(text, kind):
@@ -512,6 +513,8 @@ def test_classify_target(text, kind):
         ("demo-1.0.TAR.GZ", "local"),
         ("demo-1.0.tar.xz", "local"),
         ("./demo", "local"),
+        ("https://files.pythonhosted.org/packages/demo-1.0.tar.gz", "registry"),
+        ("demo @ file:///srv/demo-1.0-py3-none-any.whl", "registry"),
     ],
 )
 def test_classify_target_for_pip(text, kind):

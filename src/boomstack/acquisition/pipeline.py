@@ -17,6 +17,7 @@ bytes and how to read them.
 
 from __future__ import annotations
 
+import stat
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -252,6 +253,24 @@ def acquire_release(
     )
 
 
+def _read_local(path: Path, cap_mb: int) -> bytes:
+    try:
+        # Reading a pipe can wait forever and a device such as /dev/zero never ends.
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise LocalFileError(f"{path} is not a file")
+        data = bytearray()
+        with path.open("rb") as file:
+            # What counts is what is read, not the size on record: the file can still grow, and
+            # some file systems record 0 for a file with contents.
+            while part := file.read(MB):
+                data += part
+                if len(data) > cap_mb * MB:
+                    raise LocalFileError(f"{path} is larger than the {cap_mb} MB limit")
+    except OSError as exc:
+        raise LocalFileError(f"cannot read {path}: {exc.strerror}") from exc
+    return bytes(data)
+
+
 def acquire_file(
     path: Path,
     package_manager: PackageManager,
@@ -263,13 +282,7 @@ def acquire_file(
     ``read`` also returns the name and version the file claims, each ``UNKNOWN`` if not valid.
     """
     stages = _Stages()
-    cap_mb = config.limits.max_tarball_mb
-    try:
-        if path.stat().st_size > cap_mb * MB:
-            raise LocalFileError(f"{path} is larger than the {cap_mb} MB limit")
-        data = path.read_bytes()
-    except OSError as exc:
-        raise LocalFileError(f"cannot read {path}: {exc.strerror}") from exc
+    data = _read_local(path, config.limits.max_tarball_mb)
     stages.record("acquisition", "ok", f"local file, {len(data)} bytes")
 
     sri = compute_sri(data)

@@ -2,8 +2,8 @@
 
 A target is a local file when it looks like a path, as npm and pip decide: it starts with ``./``,
 ``../``, ``/`` or ``~``, is absolute, or ends like an archive that the package manager installs.
-Anything else is a registry spec. A bare word is never taken as a file, so a file named ``express``
-in the current folder cannot stand in for the registry's ``express``.
+Anything else, a URL included, is a registry spec. A bare word is never taken as a file, so a file
+named ``express`` in the current folder cannot stand in for the registry's ``express``.
 
 Errors the user must fix (a malformed spec, a version range, an unknown package or version, an
 unreadable file) are raised for the CLI to report as usage errors. Everything else that goes wrong
@@ -58,6 +58,8 @@ class ScanRun:
 
 
 def _named_like_an_archive(text: str, package_manager: PackageManager) -> bool:
+    if "://" in text:
+        return False  # a URL: the parser of specs refuses it and says why
     # Whatever the case of the ending: neither npm nor pip then looks for a project of that name.
     if package_manager == "pip":
         return archive_type(text.lower()) is not None
@@ -119,7 +121,11 @@ def run_scan(
     interception_ms = int((time.perf_counter() - started) * 1000)
 
     if spec is None:
-        path = Path(target.path or "").expanduser()
+        path = Path(target.path or "")
+        try:
+            path = path.expanduser()
+        except RuntimeError as exc:  # "~name" of a user this system does not have
+            raise LocalFileError(f"cannot read {path}: no such home directory") from exc
         if not pip and path.suffix.lower() == ".whl":
             raise LocalFileError(f"{path} is a Python package; scan it with --pm pip")
         acquisition = (acquire_local_pypi if pip else acquire_local)(path, config, deadline)

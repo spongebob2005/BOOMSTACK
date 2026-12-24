@@ -1,5 +1,7 @@
 import json
+import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -114,6 +116,17 @@ def test_local_tarball_with_invalid_identity_is_named_unknown(config, tmp_path):
 def test_unreadable_local_file(config, tmp_path):
     with pytest.raises(LocalFileError):
         acquire_local(tmp_path / "missing.tgz", config)
+
+
+def test_only_a_file_is_read(config, tmp_path):
+    # A device can have no end, and reading a pipe waits for someone to write to it.
+    paths = [tmp_path, Path(os.devnull)]
+    if hasattr(os, "mkfifo"):
+        paths.append(tmp_path / "pipe.tgz")
+        os.mkfifo(paths[-1])
+    for path in paths:
+        with pytest.raises(LocalFileError, match="is not a file"):
+            acquire_local(path, config)
 
 
 @pytest.mark.parametrize("port", ["99999", "abc"])

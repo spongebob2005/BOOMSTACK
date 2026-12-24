@@ -89,6 +89,10 @@ def test_registry_scan(runner, monkeypatch):
     [
         (["scan", "express@^4"], "version ranges are not resolved"),
         (["scan", "./missing.tgz"], "cannot read"),
+        (["scan", "~no-such-user/x.tgz"], "cannot read"),
+        (["scan", "https://example.test/x-1.0.0.tgz"], "only registry packages"),
+        (["scan", "https://example.test/x-1.0.tar.gz", "--pm", "pip"], "not a PyPI project name"),
+        (["scan", "x @ https://example.test/x-1.0.zip", "--pm", "pip"], "only projects on PyPI"),
         (["scan", "Not A Name"], "not a valid npm package name"),
         (["scan", "express@5.2.1\n"], "line break or control character"),
         (["install", "npm", "@types/node\r\n"], "line break or control character"),
