@@ -33,6 +33,7 @@ class ZipMember:
     packed_size: int | None = None
     extra: bytes = b""
     mode: int = 0
+    version: int = 20  # of the format, that the directory says is needed
     comment: bytes = b""
     gap: bytes = b""  # bytes before the entry that nothing accounts for
     offset: int | None = None  # where the directory looks for it; nothing is written there
@@ -78,7 +79,8 @@ def make_zip(
             local_name, local_extra = _raw(local.pop("name")), local.pop("extra")
             out += b"PK\3\4" + struct.pack("<H", 20) + _fields(local, local_name, local_extra)
             out += local_name + local_extra + packed
-        directory += b"PK\1\2" + struct.pack("<2H", 0x0314, 20) + _fields(said, name, member.extra)
+        directory += b"PK\1\2" + struct.pack("<2H", 0x0314, member.version)
+        directory += _fields(said, name, member.extra)
         directory += struct.pack("<3H2L", len(member.comment), 0, 0, member.mode << 16, offset)
         directory += name + member.extra + member.comment
     out += before_directory

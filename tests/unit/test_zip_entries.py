@@ -42,6 +42,12 @@ def test_ordinary_archives_are_read_as_python_reads_them(method):
     assert read(raw.getvalue()) == ({"pkg/": b"", **contents}, [])
 
 
+def test_a_name_without_a_stated_encoding_is_read_as_python_reads_it():
+    data = make_zip([ZipMember("mX.py", b"A = 1\n")]).replace(b"mX.py", b"m\x81.py")
+    assert zipfile.ZipFile(io.BytesIO(data)).namelist() == ["m\u00fc.py"]
+    assert read(data) == ({"m\u00fc.py": b"A = 1\n"}, [])
+
+
 def test_the_start_of_an_entry_is_read_without_the_rest():
     data = make_zip([ZipMember("a.dll", b"MZ" + bytes(10_000_000), method=DEFLATED), GOOD])
     first, second = ZipEntries(data, NO_DEADLINE)
@@ -69,6 +75,7 @@ NAMED_TWICE = struct.pack("<HHBL", 0x7075, 9, 1, zlib.crc32(b"pkg/a.py")) + b"b.
         (ZipMember("a.py", b"x", flags=1), "encrypted or has unusual flags"),
         (ZipMember("a.py", b"x", flags=8), "encrypted or has unusual flags"),
         (ZipMember("a.py", b"x", method=12), "compressed in an unusual way"),
+        (ZipMember("a.py", b"x", version=64), "later version of the format"),
         (ZipMember("a.py", b"b.py", mode=0o120777), "attributes of a link"),
         (ZipMember(b"\xff.py", b"x", flags=0x800), "name that cannot be read"),
         (ZipMember("a.py", b"x", gap=b"hidden"), "belongs to no entry"),
@@ -141,6 +148,14 @@ def test_entries_that_overlap_or_lie_elsewhere_stop_the_reading(offset):
 def test_an_entry_cannot_reach_into_the_directory():
     with pytest.raises(UnreadableArchive):
         read(make_zip([ZipMember("a.py", b"x", packed_size=2)]))
+
+
+def test_the_newest_version_that_python_opens_is_read():
+    data = make_zip([ZipMember("a.py", b"x", version=63)])
+    assert zipfile.ZipFile(io.BytesIO(data)).read("a.py") == b"x"
+    assert read(data) == ({"a.py": b"x"}, [])
+    with pytest.raises(NotImplementedError):
+        zipfile.ZipFile(io.BytesIO(make_zip([ZipMember("a.py", b"x", version=64)])))
 
 
 def test_a_nested_archive_is_ordinary_data():

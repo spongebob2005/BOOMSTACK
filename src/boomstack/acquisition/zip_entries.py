@@ -35,11 +35,14 @@ _LARGE_END_MAGIC = b"PK\x06\x07"
 # and of the extra fields. Both headers have these in the same order.
 _COMMON = "4H3L2H"
 _ENTRY = struct.Struct("<4s2x" + _COMMON)
-_DIRECTORY = struct.Struct("<4s4x" + _COMMON + "H4x2L")  # comment length, attributes, offset
+# After the magic the version needed, after the common fields: comment length, attributes, offset.
+_DIRECTORY = struct.Struct("<4s2xBx" + _COMMON + "H4x2L")
 _END = struct.Struct("<4s2H2H2LH")
 _LARGE_END_BYTES = 20
 _MAX_COMMENT = 0xFFFF
 
+# Version 6.3 of the format. Python, and so pip, opens no archive that asks for a later one.
+_NEWEST_VERSION = 63
 _STORED, _DEFLATED = 0, 8
 _UTF8_NAME = 0x0800
 # The name is UTF-8, and two bits that say how hard the packer tried.
@@ -60,6 +63,7 @@ class _Header:
 
     raw_name: bytes
     extra: bytes
+    version: int  # of the format, needed to read the entry
     common: tuple[int, ...]  # the fields both headers have
     flags: int
     method: int
@@ -119,7 +123,8 @@ class ZipEntries:
     def _directory_header(self, at: int, end: int) -> _Header:
         if at + _DIRECTORY.size > end:
             raise UnreadableArchive("the directory is cut short")
-        magic, *common, comment_length, attributes, offset = _DIRECTORY.unpack_from(self._data, at)
+        fields = _DIRECTORY.unpack_from(self._data, at)
+        magic, version, *common, comment_length, attributes, offset = fields
         flags, method, _, _, crc, stored_size, size, name_length, extra_length = common
         name_at = at + _DIRECTORY.size
         extra_at = name_at + name_length
@@ -129,6 +134,7 @@ class ZipEntries:
         return _Header(
             raw_name=self._data[name_at:extra_at],
             extra=self._data[extra_at:comment_at],
+            version=version,
             common=tuple(common[:-1]),  # each header has extra fields of its own
             flags=flags,
             method=method,
@@ -229,6 +235,8 @@ def _find_directory(data: bytes) -> tuple[int, int, int]:
 
 def _header_problem(header: _Header) -> str:
     """Why tools could read an entry differently, or "" if its header has the plain form."""
+    if header.version > _NEWEST_VERSION:
+        return "an entry needs a later version of the format"
     if header.flags & ~_PLAIN_FLAGS:
         return "an entry is encrypted or has unusual flags"
     if header.method not in (_STORED, _DEFLATED):
