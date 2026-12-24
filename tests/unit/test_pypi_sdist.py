@@ -119,6 +119,8 @@ def test_an_ordinary_link_is_only_mentioned(config, kind):
         ([link("here", "."), Member("demo-1.0/here/setup.py", b"X = 1")], "written through a link"),
         ([link("a", "."), Member("demo-1.0/a/b/c.py", b"X = 1")], "written through a link"),
         ([MODULE, link("pyproject.toml", "demo.py")], "a link stands in for a file"),
+        ([MODULE, link("demo.py", "other.py")], "a link takes the place of another entry"),
+        ([MODULE, link("DEMO.py", "other.py")], "a link takes the place of another entry"),
         ([Member("demo-1.0/./setup.py", b"X = 1")], "empty or '.' parts"),
         ([Member("demo-1.0\\setup.py", b"X = 1")], "backslash"),
         ([Member("demo-1.0/setup.py.", b"X = 1")], "take for another file"),

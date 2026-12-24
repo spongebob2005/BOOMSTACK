@@ -176,7 +176,7 @@ class _Links:
         self._layout = layout
         self._paths: set[str] = set()
 
-    def doubt(self, entry: ArchiveEntry, name: str) -> str:
+    def doubt(self, entry: ArchiveEntry, name: str, repeated: bool) -> str:
         """Why the entry could change or stand for another file than ``name`` says, or ""."""
         if not self._layout.creates_links or len(name) > _MAX_PATH:
             return ""
@@ -188,6 +188,8 @@ class _Links:
             return "an entry is written through a link"
         if entry.kind in ("symlink", "hardlink"):
             self._paths.add(path)
+            if repeated:
+                return "a link takes the place of another entry"
             if self._layout.is_manifest(name):
                 return "a link stands in for a file that controls the installation"
         return ""
@@ -304,7 +306,7 @@ def _read_entries(
         if entry.kind == "dir":
             inventory.files.append(ArchiveFile(name, 0, "dir"))
             continue
-        for doubt in (_path_doubt(entry.name, name, layout), links.doubt(entry, name)):
+        for doubt in (_path_doubt(entry.name, name, layout), links.doubt(entry, name, repeated)):
             if doubt:
                 doubts[doubt] = None
         if repeated:
