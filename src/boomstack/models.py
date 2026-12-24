@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Literal
+from typing import Any, Literal
 
 Ecosystem = Literal["npm", "pypi"]
 PackageManager = Literal["npm", "bun", "pip"]
@@ -118,6 +118,18 @@ class PackageArtifact:
 class Timestamp:
     at: datetime  # timezone-aware
     text: str  # as the registry wrote it
+
+    @classmethod
+    def read(cls, value: Any) -> Timestamp | None:
+        """A time from a registry's answer, or None if it is not a usable one."""
+        if not isinstance(value, str):
+            return None
+        try:
+            moment = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        # Without a timezone it cannot be compared with the scan's clock.
+        return cls(moment, value) if moment.tzinfo is not None else None
 
 
 @dataclass(frozen=True, slots=True)
