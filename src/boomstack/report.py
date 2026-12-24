@@ -27,7 +27,8 @@ import click
 from . import __version__
 from .acquisition.integrity import parse_sri
 from .config import Config
-from .models import Action, InstallExecution, PluginFinding, StageResult, StageStatus
+from .evaluate import analyses_code
+from .models import Action, Ecosystem, InstallExecution, PluginFinding, StageResult, StageStatus
 from .plugins.base import PluginOutcome
 from .policy.engine import Policy
 from .risk.engine import contribution, risk_group
@@ -76,6 +77,7 @@ ML_REASON = "no trained model in this build"
 _STATUS_ORDER: tuple[StageStatus, ...] = ("disabled", "skipped", "ok", "warn", "failed")
 _SHA1_HEX_RE = re.compile(r"^[0-9a-f]{40}\Z", re.IGNORECASE)
 _HOOKS_FAMILY = "hooks"
+NO_EXTRACTOR = "Python code is not analysed in this version"
 SCAN_ONLY_NOTE = "Nothing was installed: scan only downloads and reads the package."
 
 
@@ -306,6 +308,8 @@ def _stages(run: ScanRun, config: Config) -> list[dict[str, Any]]:
     if extraction is None:
         if contents is None:
             stages.append(_stage("features", "skipped", 0, _NOT_RUN))
+        elif not analyses_code(evaluation.identity.ecosystem):
+            stages.append(_stage("features", "skipped", 0, NO_EXTRACTOR))
         else:
             detail = "the analysis was abandoned at the time limit"
             stages.append(_stage("features", "failed", durations.get("features", 0), detail))
@@ -481,19 +485,33 @@ def _failed_stage_reason(result: StageResult) -> str:
     return f"{result.name} failed: {result.detail}"
 
 
-# What a finding about the archive says of how much of it was read.
+# What a finding about the package file says of how much of it was checked.
 _UNREAD_CONTENTS = {
     "archive.limit_exceeded": "reading the archive stopped at a safety limit",
     "analysis.out_of_time": "the time limit was reached while reading the archive",
     "analysis.truncated": "the package has more files or text than the analysis limits allow",
     "archive.invalid": "the archive is damaged or not well formed",
+    "archive.unsupported": "the package has a format that is not read",
     "manifest.missing": "the archive has no package.json at its root",
     "manifest.invalid": "package.json could not be read",
+    "manifest.identity_mismatch": (
+        "the tarball's package.json names a different package or version"
+    ),
+    "manifest.python_unsupported": "the file asks for another Python than it was chosen for",
+}
+# Where a Python package differs from the above, which speaks of npm.
+_UNREAD_PYTHON_CONTENTS = {
+    "manifest.missing": "the file lacks metadata that a Python package should have",
+    "manifest.identity_mismatch": "the metadata in the file names a different project or version",
 }
 
 
+def _unread_contents(ecosystem: Ecosystem) -> dict[str, str]:
+    return _UNREAD_CONTENTS | (_UNREAD_PYTHON_CONTENTS if ecosystem == "pypi" else {})
+
+
 def _analysis_ran_out_of_time(run: ScanRun) -> bool:
-    if run.acquisition.contents is None:
+    if run.acquisition.contents is None or not analyses_code(run.evaluation.identity.ecosystem):
         return False  # there was nothing to analyse
     extraction = run.evaluation.extraction
     return extraction is None or bool(extraction.unfinished)
@@ -507,11 +525,12 @@ def _incomplete_reasons(run: ScanRun) -> list[str]:
     reasons = [_failed_stage_reason(r) for r in acquisition.stages if r.status == "failed"]
     if acquisition.advisories is not None and acquisition.advisories.malicious:
         reasons.append("the package was not downloaded: OSV lists it as malicious")
-    if acquisition.contents is not None and not acquisition.contents.complete:
-        signals = {f.signal_id for f in acquisition.contents.findings}
-        reasons.extend(text for signal, text in _UNREAD_CONTENTS.items() if signal in signals)
-    if any(f.signal_id == "manifest.identity_mismatch" for f in acquisition.findings):
-        reasons.append("the tarball's package.json names a different package or version")
+    if acquisition.contents is not None:
+        signals = {f.signal_id for f in acquisition.findings}
+        texts = _unread_contents(evaluation.identity.ecosystem)
+        reasons.extend(text for signal, text in texts.items() if signal in signals)
+        if not analyses_code(evaluation.identity.ecosystem):
+            reasons.append(NO_EXTRACTOR)
     if _analysis_ran_out_of_time(run):
         reasons.append("the time limit was reached before all code was analysed")
     elif not reasons and evaluation.extraction and evaluation.extraction.files_without_text:
@@ -589,10 +608,17 @@ def _limitations(run: ScanRun, config: Config) -> list[str]:
         "Only this package was checked; its dependencies were not scanned.",
         SCAN_ONLY_NOTE,
     ]
+    if run.acquisition.contents is not None and not analyses_code(evaluation.identity.ecosystem):
+        notes.append(
+            f"{NO_EXTRACTOR}: nothing here says what the package does when it is installed or "
+            "imported."
+        )
+    notes.extend(run.acquisition.notes)
     if run.target.kind == "local":
+        manifest = "metadata" if evaluation.identity.ecosystem == "pypi" else "package.json"
         notes.append(
             "The package was read from a local file, so its name and version are what its own "
-            "package.json claims; nothing checked them against a registry."
+            f"{manifest} claims; nothing checked them against a registry."
         )
         notes.append(
             "Known-malicious advisories were not looked up for the local file: an answer for a "

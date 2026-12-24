@@ -501,6 +501,23 @@ def test_classify_target(text, kind):
     assert classify_target(text).kind == kind
 
 
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("requests", "registry"),
+        ("requests==2.34.2", "registry"),
+        ("zope.interface", "registry"),
+        ("demo-1.0-py3-none-any.whl", "local"),
+        ("demo-1.0.zip", "local"),
+        ("demo-1.0.TAR.GZ", "local"),
+        ("demo-1.0.tar.xz", "local"),
+        ("./demo", "local"),
+    ],
+)
+def test_classify_target_for_pip(text, kind):
+    assert classify_target(text, "pip").kind == kind
+
+
 def test_a_bare_word_is_never_a_file(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "express").write_bytes(b"not a package")
