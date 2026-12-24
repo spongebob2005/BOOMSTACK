@@ -20,7 +20,7 @@ section populated).
 | `tool` | object | `{ name: "boomstack", version }` |
 | `command` | `"scan" \| "install"` | |
 | `mode` | `"developer" \| "ci"` | |
-| `package_manager` | `"npm"` | The one that would install the package; present even when `package` is null. `"bun"` and `"pip"` are reserved. Reports written before this field was added do not have it |
+| `package_manager` | `"npm" \| "pip"` | The one that would install the package; present even when `package` is null. `"bun"` is reserved. Reports written before this field was added do not have it |
 | `target` | object | `{ kind: "registry" \| "local", spec: string \| null, path: string \| null }` |
 | `package` | object \| null | null only if resolution failed (6.2) |
 | `stages` | array | Ordered pipeline stages (6.3); always all ids, in order |
@@ -36,7 +36,7 @@ section populated).
 
 ### 6.2 `package`
 
-`ecosystem` (`"npm"`; `"pypi"` is reserved), `name`, `version` (exact), `registry` (URL or null for local), `tarball_url` (or null),
+`ecosystem` (`"npm"` or `"pypi"`), `name`, `version` (exact), `registry` (URL or null for local), `tarball_url` (or null),
 `integrity` (SSRI string), `integrity_source` (`"registry" | "computed"`), `integrity_verified` (bool; false
 for local files and for mismatches), `sha256`, `size_bytes`, `file_count`.
 
@@ -190,11 +190,20 @@ text above leaves a choice:
   `features` stage is `warn` and its `detail` counts the files, or `failed` if it gave no result at all.
   In every case `risk.complete` is false and `incomplete_reasons` names the time limit.
 - **Archives that tools read differently.** An `archive.invalid` finding (high) covers an archive that
-  cannot be read, and one with entries that npm could read differently from the scan, such as files
+  cannot be read, and one with entries that npm or pip could read differently from the scan, such as files
   after an empty or damaged block, or a path such as `package//package.json`. Its excerpt says what was
   found, and the scan is incomplete. Paths that differ only in upper and lower case are an
   `archive.duplicate_entry` finding (medium), and every copy is analysed.
-- **Which files are analysed.** Every `.js`, `.cjs` and `.mjs` file, and under any name the files that
+- **Python packages.** With `scan --pm pip`, `package.tarball_url` is the wheel or source distribution that
+  was scanned, `integrity` is the sha256 digest from PyPI as an SRI string, and `target.spec` is written as
+  for pip (`name==version`). The `resolution` stage's `detail` and `limitations` name the file and the
+  Python it was chosen for. Python code is not analysed yet: `features` is null, its stage is `skipped`,
+  `risk.complete` is false and `incomplete_reasons` says so. Additional findings, all info and not scored
+  unless noted: `release.yanked` (withdrawn from PyPI), `manifest.identity_mismatch` (high: the file names
+  another project or version), `manifest.python_unsupported` (the file asks for another Python than the
+  index says), `manifest.missing` (no metadata; high if pip could not install the file at all) and
+  `archive.unsupported` (a format that is not read). All but the first leave the scan incomplete.
+- **Which files are analysed.** For npm, every `.js`, `.cjs` and `.mjs` file, and under any name the files that
   `main`, `bin`, `exports` and `imports` point to and those that analysed code loads by a constant name.
   If such a file is too large to read, the scan is incomplete. A name that code puts together while it
   runs is not followed, and commands written in another language are read as JavaScript only.
