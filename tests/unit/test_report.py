@@ -221,6 +221,20 @@ def test_an_archive_that_was_not_read_completely_says_why(config, tmp_path, arch
     assert reason in report["risk"]["incomplete_reasons"]
 
 
+@pytest.mark.parametrize(("mode", "action"), [("developer", "warn"), ("ci", "block")])
+def test_an_unread_manifest_inside_the_package_is_never_allowed(config, tmp_path, mode, action):
+    bundled = Member("package/node_modules/dep/package.json", b"[" * 1_000 + b"]" * 1_000)
+    data = make_tgz([Member("package/package.json", manifest("p")), bundled])
+    report = local_report(config, tmp_path, "package", mode, data=data)
+    assert_contract(report)
+    assert (report["risk"]["band"], report["decision"]["action"]) == ("unknown", action)
+    reason = "a package.json inside the package could not be read"
+    assert report["risk"]["incomplete_reasons"] == [reason]
+    (stage,) = [s for s in report["stages"] if s["id"] == "features"]
+    assert (stage["status"], "1 package.json not read" in stage["detail"]) == ("warn", True)
+    assert any("install scripts and files that only they name" in n for n in report["limitations"])
+
+
 def test_a_scan_that_ran_out_of_time_says_so(config, tmp_path, monkeypatch):
     def report_after(checks):
         deadline = ExpiresAfter(checks)

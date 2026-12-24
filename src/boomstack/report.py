@@ -325,10 +325,14 @@ def _stages(run: ScanRun, config: Config) -> list[dict[str, Any]]:
         )
         if unread:
             detail += f"; {unread} files only partly checked"
+        if extraction.unread_manifests:
+            count = _plural(len(extraction.unread_manifests), "package.json", "package.json files")
+            detail += f"; {count} not read"
         cut_off = len(extraction.unfinished)
         if cut_off:
             detail += f"; {_plural(cut_off, 'file', 'files')} not finished in time"
-        status: StageStatus = "warn" if unread or cut_off else "ok"
+        partial = unread or extraction.unread_manifests or cut_off
+        status: StageStatus = "warn" if partial else "ok"
         stages.append(_stage("features", status, durations.get("features", 0), detail))
 
     plugin_run = evaluation.plugin_run
@@ -535,6 +539,8 @@ def _incomplete_reasons(run: ScanRun) -> list[str]:
         reasons.append("the time limit was reached before all code was analysed")
     elif not reasons and evaluation.extraction and evaluation.extraction.files_without_text:
         reasons.append("a file that the package runs as code was too large to read")
+    if evaluation.extraction and evaluation.extraction.unread_manifests:
+        reasons.append("a package.json inside the package could not be read")
     if evaluation.plugin_run is not None:
         reasons.extend(
             f"mandatory plugin {o.id} {'failed' if o.status == 'error' else 'did not run'}: "
@@ -653,6 +659,12 @@ def _limitations(run: ScanRun, config: Config) -> list[str]:
                 len(extraction.files_without_text), f"{language} file was", f"{language} files were"
             )
             notes.append(f"{count} not read because of size limits.")
+        if extraction.unread_manifests:
+            count = _plural(len(extraction.unread_manifests), "package.json", "package.json files")
+            notes.append(
+                f"{count} inside the package could not be read, so install scripts and files "
+                "that only they name were not checked."
+            )
     if evaluation.plugin_run is not None:
         notes.extend(
             f"The {o.id} plugin was skipped: {o.detail}."
