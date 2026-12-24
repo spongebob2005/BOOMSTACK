@@ -10,7 +10,7 @@ import json
 from datetime import UTC, datetime
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 
 from boomstack.acquisition.acquire import acquire_registry
@@ -35,19 +35,11 @@ from boomstack.policy.engine import PolicyError, load_policy
 from boomstack.untrusted import MAX_JSON_DEPTH, parse_json
 from tests.conftest import REGISTRY, FakeFetcher
 from tests.fixtures.build_fixtures import Member, build, make_tgz
+from tests.strategies import FUZZ, json_values
 
 CONFIG = load_config()
 NOW = datetime(2026, 12, 9, tzinfo=UTC)
 BENIGN_TAR = gzip.decompress(build("bs-fixture-benign"))
-FUZZ = settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-
-json_values = st.recursive(
-    st.none() | st.booleans() | st.integers() | st.text(max_size=20),
-    lambda children: (
-        st.lists(children, max_size=4) | st.dictionaries(st.text(max_size=10), children, max_size=4)
-    ),
-    max_leaves=30,
-)
 
 
 def packument_like():
