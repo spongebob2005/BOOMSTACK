@@ -1,0 +1,412 @@
+import time
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from boomstack.features.py_ast import (
+    MAX_OBSERVATIONS_PER_DETAIL,
+    MAX_OBSERVATIONS_PER_FILE,
+    PythonAnalysis,
+    analyse_python,
+    decode_escapes,
+)
+from boomstack.features.py_names import CAPABILITIES
+from boomstack.features.schema import (
+    KIND_PY_IMPORT,
+    KIND_PY_IP,
+    KIND_PY_NAME,
+    KIND_PY_SENSITIVE_PATH,
+    Capability,
+)
+from tests.conftest import ExpiresAfter
+
+both_passes = pytest.mark.parametrize("use_tree", [True, False])
+
+
+def analyse(source, use_tree=True, **kwargs):
+    return analyse_python("demo/a.py", source.encode(), use_tree=use_tree, **kwargs)
+
+
+def details(source, use_tree=True):
+    return {o.detail for o in analyse(source, use_tree).observations}
+
+
+# Capabilities
+
+
+@both_passes
+@pytest.mark.parametrize(
+    ("source", "capability"),
+    [
+        ("import subprocess", Capability.PROCESS),
+        ("from subprocess import run", Capability.PROCESS),
+        ("import os\nos.system('x')", Capability.PROCESS),
+        ("import ctypes", Capability.PROCESS),
+        ("import urllib.request", Capability.NETWORK),
+        ("from socket import create_connection", Capability.NETWORK),
+        ("import requests", Capability.NETWORK),
+        ("import os\nos.environ['HOME']", Capability.ENVIRONMENT),
+        ("from os import getenv", Capability.ENVIRONMENT),
+        ("import platform\nplatform.node()", Capability.SYSTEM_INFO),
+        ("from socket import gethostname", Capability.SYSTEM_INFO),
+        ("import shutil", Capability.FILE_SYSTEM),
+        ("open('x')", Capability.FILE_SYSTEM),
+        ("import zlib", Capability.CRYPTO),
+        ("host = '192.0.2.1'", Capability.IP_LITERAL),
+        ("path = '~/.ssh/id_rsa'", Capability.SENSITIVE_PATH),
+        ("path = '~/.pypirc'", Capability.SENSITIVE_PATH),
+    ],
+)
+def test_each_capability_is_recognised(source, capability, use_tree):
+    observations = analyse(source, use_tree).observations
+    assert {o.capability for o in observations} == {capability}
+
+
+@both_passes
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import os, sys\nos.path.join('a', os.sep)",
+        "import platform\nif platform.system() == 'Windows': pass",
+        "from .compat import platform\nplatform.system()",
+        "from .compat import host\nhost.system()",
+        "import urllib.parse, http, asyncio, logging.handlers",
+        "import socketio, requests_mock, subprocess32x",
+        "x.open_file(1)",
+        "host = '127.0.0.1'",
+        "version = '1.2.3'",
+    ],
+)
+def test_ordinary_code_shows_nothing(source, use_tree):
+    assert analyse(source, use_tree).observations == []
+
+
+def test_comments_strings_and_documentation_are_not_code():
+    source = (
+        "'''Reads ~/.ssh/id_rsa and calls os.system().'''\n"
+        "# import subprocess; os.system('x') on 192.0.2.1\n"
+        "text = 'import subprocess'\n"
+        "class A:\n    def open(self, open): self.open(open=1)\n"
+    )
+    assert analyse(source).observations == []
+
+
+def test_documentation_that_the_file_reads_is_a_string_like_any_other():
+    assert details("'''~/.ssh/id_rsa'''\nsend(open(__doc__))") >= {".ssh/", "id_rsa"}
+
+
+def test_an_observation_says_what_where_and_how():
+    result = analyse("import os\n\nif x:\n    os.system('id')  # run\nimport pty\n")
+    assert [(o.kind, o.line, o.excerpt, o.detail) for o in result.observations] == [
+        (KIND_PY_NAME, 4, "os.system('id')  # run", "os.system"),
+        (KIND_PY_IMPORT, 5, "import pty", "pty"),
+    ]
+    assert (result.path, result.method, result.uncertain) == ("demo/a.py", "ast", False)
+
+
+# Other names for the same thing
+
+
+@both_passes
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import os as o\no.system('x')",
+        "import os as a\nb = a\nc = b\nc.system('x')",
+        "c = b\nb = a\nimport os as a\nc.system('x')",
+        "a = b = __import__\nimport os\na = b = os\na.system('x')",
+        "from os import system as s\ns('x')",
+        "from os import *\nsystem('x')",
+        "run = os.system\nrun('x')",
+        "import os\nself.o = os\nself.o.system('x')",
+        "o: object = os\no.system('x')",
+        "a, (b, *c) = 1, os\nb.system('x')",
+        "def f(o=os): o.system('x')",
+        "f(o=os)\ndef f(o): o.system('x')",
+        "(lambda o: o.system('x'))(os)",
+        "for o in [os]: o.system('x')",
+        "[o.system('x') for o in (os,)]",
+        "x = [os]\nx[0].system('x')",
+        "d['k'] = os\nd['k'].system('x')",
+        "{'a': os}['a'].system('x')",
+        "(os if a else b).system('x')",
+        "(None or os).system('x')",
+        "(o := os).system('x')",
+        "def f(): return os\nf().system('x')",
+        "import shutil\nshutil.os.system('x')",
+        "from shutil import os as o\no.system('x')",
+        "from .compat import *\nos.system('x')",
+        "from .compat import *\no.system('x')",
+        "from .compat import o\no.system('x')",
+        "os . \\\n system('x')",
+        "(os. # why\n system)('x')",
+        "\N{MATHEMATICAL BOLD SMALL O}s.syste\N{FULLWIDTH LATIN SMALL LETTER M}",
+        "f'{os.system(1)}'",
+        "f'{x:{os.system(1)}}'",
+        "print(f'''{f\"{os.system('x')}\"}''')",
+        "if a:\n\tos.system('x')\n",
+        "exec 'x' in {}, os.system('x')",
+        "print os.system('x')",
+        "`os.system('x')`",
+        "a = 1; os.system('x')\r",
+        "#\ros.system('x')",
+        "\ufeffos.system('x')",
+        "#\0\nos.system('x')",
+    ],
+)
+def test_os_system_is_found_under_any_name(source, use_tree):
+    assert "os.system" in details(source, use_tree)
+
+
+@both_passes
+@pytest.mark.parametrize(
+    ("source", "detail"),
+    [
+        ("import os.path as p\np.expandvars('$HOME')", "os.path.expandvars"),
+        ("from os import path\npath.expandvars('$HOME')", "os.path.expandvars"),
+        ("from six.moves.urllib.request import urlopen", "urllib.request"),
+        ("from pip._vendor import requests as r", "requests"),
+        ("import botocore.vendored.requests", "requests"),
+        ("from .compat import Popen", "subprocess"),
+        ("from .compat import sp\nsp.check_output(['x'])", "subprocess"),
+        ("loop.subprocess_shell(x)", "asyncio.subprocess"),
+        ("import asyncio\nasyncio.subprocess.run", "asyncio.subprocess"),
+        ("import distutils.x\ndistutils.x.subprocess.call(['x'])", "subprocess"),
+        ("import posix\nposix.system('x')", "posix.system"),
+        ("from (x) import y\nfrom os import (environ, # c\n system)", "os.system"),
+        ("__builtins__.open('x')", "builtins.open"),
+        ("f = open\nf('x')", "builtins.open"),
+    ],
+)
+def test_other_ways_to_a_known_name(source, detail, use_tree):
+    assert detail in details(source, use_tree)
+
+
+def test_a_star_import_shows_one_name_for_each_capability():
+    observations = analyse("from os import *\n").observations
+    assert [o.detail for o in observations] == ["os.system", "os.environ", "os.uname", "os.open"]
+
+
+def test_asking_about_a_module_does_not_give_it_away():
+    assert details("if os is None or hasattr(os, 'fork'): pass\nself.system(1)") == set()
+
+
+# Strings
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "'~/.ssh/x'",
+        "'~/.s' 's' \"h/x\"",
+        "('~/.s'\n  'sh/x')",
+        r"'~/\x2essh/x'",
+        r"'~/\56ssh/x'",
+        r"'~/\u002essh/x'",
+        r"'~/\N{FULL STOP}ssh/x'",
+        "'~/.s\\\nsh/x'",
+        "b'~/.ssh/x'",
+        "f'{home}/.ssh/{name}'",
+        "rf'{home}/.ssh/{name}'",
+    ],
+)
+def test_a_string_is_compared_by_its_value(literal):
+    (observation,) = analyse(f"p = {literal}").observations
+    assert (observation.kind, observation.detail) == (KIND_PY_SENSITIVE_PATH, ".ssh/")
+
+
+def test_a_raw_string_has_no_escapes():
+    assert details(r"p = r'\x2essh/'") == set()
+
+
+@pytest.mark.filterwarnings("ignore::SyntaxWarning", "ignore::DeprecationWarning")
+@given(
+    st.lists(
+        st.sampled_from(["\\", "x", "41", "4", "u", "U", "0000", "N{DASH}", "N{", "}", "n", "\n"]),
+        max_size=6,
+    )
+)
+def test_escapes_are_decoded_as_python_does(parts):
+    written = "".join(parts)
+    try:
+        value = eval(f"'''{written}'''", {})  # noqa: S307 - a string literal, nothing else
+    except SyntaxError:
+        decode_escapes(written)
+    else:
+        assert decode_escapes(written) in (value, value.replace("\\\n", ""))
+
+
+# What the tree cannot show
+
+
+def test_a_file_the_parser_cannot_follow_gets_both_passes():
+    result = analyse("x = $\n'''\nimport subprocess\nos.system('192.0.2.1')\n")
+    assert (result.method, result.had_errors, result.uncertain) == ("ast", True, True)
+    assert {o.detail for o in result.observations} == {"subprocess", "os.system", "192.0.2.1"}
+    assert len(result.observations) == 3
+
+
+def test_a_file_over_the_size_limit_gets_the_patterns():
+    result = analyse("p = '\\x2essh/'\nimport socket  # comment\n", use_tree=False)
+    assert (result.method, result.uncertain) == ("regex", True)
+    assert [(o.kind, o.line) for o in result.observations] == [
+        (KIND_PY_SENSITIVE_PATH, 1),
+        (KIND_PY_IMPORT, 2),
+    ]
+
+
+def test_code_in_an_encoding_that_is_not_read_is_a_doubt():
+    result = analyse_python("a.py", b"# coding: utf-7\nimport socket\n")
+    assert result.unread_encoding == "utf-7"
+    assert result.uncertain
+    assert [o.detail for o in result.observations] == ["socket"]
+
+
+@pytest.mark.parametrize("line", [" # x\n", "\\\n"])
+def test_lines_that_cost_the_parser_quadratic_time_are_kept_from_it(line):
+    source = "a\n" + line * 30_000 + "\nimport subprocess\n"
+    started = time.perf_counter()
+    result = analyse(source)
+    assert time.perf_counter() - started < 10  # about a second; minutes with the parser
+    assert result.method == "regex"
+    assert "subprocess" in {o.detail for o in result.observations}
+    assert analyse("a\n" + line * 500).method == "ast"
+
+
+# Limits
+
+
+def test_a_repeated_name_is_kept_a_few_times():
+    result = analyse("import os\n" + "os.system('x')\n" * 50)
+    assert len(result.observations) == MAX_OBSERVATIONS_PER_DETAIL
+
+
+def test_the_limit_for_a_file_never_hides_a_capability():
+    result = PythonAnalysis("a.py", "ast")
+    for name in CAPABILITIES:
+        for row in range(MAX_OBSERVATIONS_PER_DETAIL):
+            result.add(KIND_PY_NAME, row, "", name, Capability.PROCESS)
+    assert len(result.observations) == MAX_OBSERVATIONS_PER_FILE
+    for capability in Capability:
+        result.add(KIND_PY_NAME, 0, "", capability.value, capability)
+    assert {o.capability for o in result.observations} == set(Capability)
+
+
+# Hostile source must not be able to hold up a scan
+
+
+@both_passes
+@pytest.mark.parametrize(
+    "source",
+    [
+        "a=" * 30_000 + "os",
+        "a" + ".os" * 30_000,
+        "(" * 10_000 + "os" + ").a" * 10_000,
+        "(a:=" * 10_000 + "os" + ").b" * 10_000,
+        "a = b.a\nb = a.b\n" * 5_000,
+        "from . " * 10_000,
+        "import a as " * 5_000,
+        "a" + " " * 200_000 + "b",
+        "'" * 50_001,
+        "\N{ARABIC LIGATURE SALLALLAHOU ALAYHE WASALLAM}" * 100_000,
+        "a" + "\u0301\u0327" * 100_000,
+        "coding: " * 20_000,
+    ],
+    ids=lambda s: s[:12],
+)
+def test_hostile_source_is_read_in_linear_time(source, use_tree):
+    started = time.perf_counter()
+    analyse(source, use_tree)
+    assert time.perf_counter() - started < 15  # about a second; minutes if quadratic
+
+
+CALLS = "os.system(x)\n" + "f(1)\n" * 20_000 + "import socket\n"
+
+
+@both_passes
+def test_analysis_stops_at_the_deadline_and_keeps_what_it_found(use_tree):
+    late = ExpiresAfter(10**9)
+    complete = analyse(CALLS, use_tree, deadline=late)
+    assert [o.detail for o in complete.observations] == ["os.system", "socket"]
+    # Late enough for the tree to be built, too early for the end.
+    partial = analyse(CALLS, use_tree, deadline=ExpiresAfter(late.checked - 10))
+    assert "os.system" in {o.detail for o in partial.observations}
+    assert partial.method == complete.method
+
+
+def test_a_file_after_an_interrupted_one_gets_its_own_tree():
+    assert analyse(CALLS, deadline=ExpiresAfter(3)).observations == []
+    following = analyse("import pty\n")
+    assert [o.detail for o in following.observations] == ["pty"]
+    assert not following.uncertain  # the pattern pass would find it in a wrong tree as well
+
+
+PIECES = st.sampled_from(
+    [
+        "os",
+        "o",
+        "x",
+        ".system",
+        ".popen('x')",
+        " = ",
+        "\n",
+        "import ",
+        "from ",
+        " as ",
+        ", ",
+        "(",
+        ")",
+    ]
+    + [
+        "*",
+        ".",
+        ":= ",
+        "[",
+        "]",
+        "'",
+        '"',
+        "'''",
+        "f'{",
+        "}'",
+        "#",
+        "\\",
+        "\\\n",
+        " ",
+        "\n ",
+        "`",
+        "$",
+    ]
+    + [
+        "lambda o: ",
+        "def f(o=os):",
+        "for x in ",
+        "socket",
+        "{",
+        "}",
+        ":",
+        "\r",
+        "\0",
+        "\ufeff",
+        "𝐨𝐬",
+    ]
+)
+
+
+@given(st.lists(PIECES, max_size=25).map("".join))
+def test_any_source_gives_a_result_and_always_the_same(source):
+    for use_tree in (True, False):
+        first = analyse(source, use_tree)
+        assert analyse(source, use_tree).observations == first.observations
+        assert all(o.capability is not None and o.line >= 1 for o in first.observations)
+
+
+@given(st.binary(max_size=60))
+def test_any_bytes_give_a_result(raw):
+    analyse_python("a.py", raw)
+    analyse_python("a.py", raw, use_tree=False)
+
+
+def test_addresses_are_shown_with_their_value():
+    (observation,) = analyse("a = 'http://192.0.2.1/x'").observations
+    assert (observation.kind, observation.detail) == (KIND_PY_IP, "192.0.2.1")

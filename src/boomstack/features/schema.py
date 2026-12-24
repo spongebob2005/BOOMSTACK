@@ -117,6 +117,12 @@ KIND_IP = "js.ip_literal"
 KIND_URL = "js.url"
 KIND_SENSITIVE_PATH = "js.sensitive_path"
 
+# Python observations
+KIND_PY_IMPORT = "py.import"  # detail = the known name it covers, e.g. "subprocess"
+KIND_PY_NAME = "py.name"  # a use; detail as above, e.g. "os.system"
+KIND_PY_IP = "py.ip_literal"
+KIND_PY_SENSITIVE_PATH = "py.sensitive_path"
+
 # Install-script observations; detail = hook name
 KIND_HOOK = "script.hook"
 KIND_SCRIPT_NETWORK = "script.network"
