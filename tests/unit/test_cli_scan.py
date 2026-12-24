@@ -7,7 +7,7 @@ import pytest
 from click.testing import CliRunner
 
 from boomstack import cli, commands, scan
-from tests.conftest import serve
+from tests.conftest import serve, serve_pypi
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest
 
 
@@ -99,6 +99,48 @@ def test_usage_errors_exit_2(runner, args, message):
     assert result.exit_code == 2
     assert message in result.stderr
     assert result.stdout == ""
+
+
+def test_pm_pip_scans_the_project_on_pypi(runner, monkeypatch, audit_log):
+    made = []
+
+    def fetcher(*args, **kwargs):
+        made.append((args, kwargs["file_host"]))
+        return serve_pypi("demo", {"demo-1.0.tar.gz": make_tgz([Member("demo-1.0/setup.py")])})
+
+    monkeypatch.setattr(scan, "RequestsFetcher", fetcher)
+    result = runner.invoke(cli.main, ["scan", "demo==1.0", "--pm", "pip", "--json"])
+    report = json.loads(result.stdout)
+    assert (result.exit_code, report["exit_code"], report["package_manager"]) == (3, 3, "pip")
+    assert report["package"]["ecosystem"] == "pypi"
+    assert made == [(("https://pypi.org",), "https://files.pythonhosted.org")]
+    [line] = audit_log.read_text(encoding="ascii").splitlines()
+    assert json.loads(line)["package_manager"] == "pip"
+
+
+@pytest.mark.parametrize("target", ["demo>=1", "demo@1.0", "./missing.whl", "./demo.txt"])
+def test_pip_usage_errors_are_audited_as_pip(runner, audit_log, target):
+    result = runner.invoke(cli.main, ["scan", target, "--pm", "pip"])
+    assert (result.exit_code, result.stdout) == (2, "")
+    [line] = audit_log.read_text(encoding="ascii").splitlines()
+    assert json.loads(line)["package_manager"] == "pip"
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
+def test_a_pip_scan_that_breaks_off_is_audited_as_pip(runner, monkeypatch, audit_log, error):
+    def broken(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(commands, "run_scan", broken)
+    assert runner.invoke(cli.main, ["scan", "demo", "--pm", "pip"]).exit_code == 1
+    [line] = audit_log.read_text(encoding="ascii").splitlines()
+    assert json.loads(line)["package_manager"] == "pip"
+
+
+def test_a_package_manager_that_cannot_be_scanned_for_is_refused(runner):
+    result = runner.invoke(cli.main, ["scan", "express", "--pm", "bun"])
+    assert result.exit_code == 2
+    assert "'npm', 'pip'" in result.stderr
 
 
 def test_unknown_package_is_a_usage_error(runner, monkeypatch):

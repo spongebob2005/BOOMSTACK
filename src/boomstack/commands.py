@@ -163,9 +163,21 @@ def _record_and_emit(
 
 @click.command()
 @click.argument("target")
+@click.option(
+    "--pm",
+    "package_manager",
+    type=click.Choice(["npm", "pip"]),
+    default="npm",
+    show_default=True,
+    help="The package manager that would install the package.",
+)
 @_report_options
-def scan(target, as_json, json_out, ci_flag, no_color, policy_path, config_path):
-    """Scan an npm package (name[@version|@tag]) or a local .tgz without installing it.
+def scan(target, package_manager, as_json, json_out, ci_flag, no_color, policy_path, config_path):
+    """Scan a package without installing it.
+
+    TARGET is a package on npm (name[@version|@tag]) or a local .tgz. With --pm pip it is a
+    project on PyPI (name[==version]) or a local wheel or source distribution. Python code is not
+    analysed yet, so a scan of a Python package is always incomplete.
 
     Exit codes: 0 allow, 1 internal error, 2 usage error, 3 warn (not confirmed),
     4 block.
@@ -176,18 +188,18 @@ def scan(target, as_json, json_out, ci_flag, no_color, policy_path, config_path)
         mode = detect_mode(ci_flag, os.environ)
         config = load_config(config_path)
         policy = load_policy(policy_path)
-        run = run_scan(target, config, policy, mode)
+        run = run_scan(target, config, policy, mode, package_manager=package_manager)
         report = build_report(run, config, policy)
     except KeyboardInterrupt as exc:
         # KeyboardInterrupt is not an Exception, so without this branch a cancelled scan would
         # leave no audit event.
-        _audit_error(log_path, "scan", "npm", target, mode, EXIT_INTERNAL_ERROR, exc)
+        _audit_error(log_path, "scan", package_manager, target, mode, EXIT_INTERNAL_ERROR, exc)
         _fail(EXIT_INTERNAL_ERROR, "interrupted; nothing was installed")
     except _USAGE_ERRORS as exc:
-        _audit_error(log_path, "scan", "npm", target, mode, EXIT_USAGE_ERROR, exc)
+        _audit_error(log_path, "scan", package_manager, target, mode, EXIT_USAGE_ERROR, exc)
         _fail(EXIT_USAGE_ERROR, str(exc))
     except Exception as exc:  # noqa: BLE001 - any other failure is a bug, reported as such
-        _audit_error(log_path, "scan", "npm", target, mode, EXIT_INTERNAL_ERROR, exc)
+        _audit_error(log_path, "scan", package_manager, target, mode, EXIT_INTERNAL_ERROR, exc)
         _fail(EXIT_INTERNAL_ERROR, f"internal error: {type(exc).__name__}: {exc}")
 
     _record_and_emit(
@@ -359,8 +371,9 @@ def install_pip(package):
     for label, value in rows:
         click.echo(f"  {label:<15}: {s(str(value)) if value is not None else '-'}")
     click.echo(
-        "pip installs are not gated in this version: installing a Python package can run its "
-        "build code, and BoomStack has no analyser for Python packages yet. Nothing was installed."
+        "pip installs are not gated in this version. Nothing was installed. To check the file pip "
+        "would install, run: boomstack scan --pm pip "
+        f"{normalise(package)}"
     )
 
 
