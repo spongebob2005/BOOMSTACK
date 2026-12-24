@@ -285,3 +285,94 @@ def test_a_script_of_many_commands_gives_a_limited_number_of_observations():
     assert counts[KIND_SCRIPT_NETWORK] == counts[KIND_SCRIPT_RUNS_EXTERNAL] == 100
     # What comes after them is still followed.
     assert counts[KIND_SCRIPT_SECRETS] == 1
+
+
+# Options of node decide which code runs. Every command here was run with Node.
+
+LOADED = {
+    "package/package.json": '{"name": "x", "imports": {"#p": "./p.txt"}}',
+    "package/install.js": "1;",
+    "package/p.txt": "require('child_process');",
+}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "NODE_OPTIONS=--require=./p.txt node install.js",
+        "NODE_OPTIONS='-r ./p.txt' node install.js",
+        "export NODE_OPTIONS='--no-warnings --import ./p.txt'; node install.js",
+        "cross-env NODE_OPTIONS=--require=./p.txt node install.js",
+        "set NODE_OPTIONS=-r ./p.txt&& node install.js",
+        "npm --node-options='-r ./p.txt' run build",
+        "node -r '#p' install.js",
+        "node --import './p.txt?v=1' install.js",
+        "node --import './%70.txt' install.js",
+        "node --entry-url './p.txt?v=1'",
+        "node --localstorage-file storage p.txt",
+        "node -C custom p.txt",
+        "node --env-file=.env p.txt",
+        "node -e \"import('./p.txt?v=1')\"",
+        "node -e \"require('#p')\"",
+        "node -e \"new (require('worker_threads').Worker)('./p.txt')\"",
+    ],
+)
+def test_code_that_an_option_loads_is_followed(command):
+    found = observe({"postinstall": command}, LOADED)
+    assert "package/p.txt" in {o.path for o in found if o.kind == KIND_SCRIPT_RUNS_JS}
+
+
+def test_node_runs_the_main_file_of_the_folder_it_is_given():
+    files = {**LOADED, "package/package.json": '{"name": "x", "main": "p.txt"}'}
+    found = observe({"postinstall": "node ."}, files)
+    assert "package/p.txt" in {o.path for o in found if o.kind == KIND_SCRIPT_RUNS_JS}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "node --import 'data:text/javascript,import%20\"child_process\"' install.js",
+        "node -e \"require('#c')\"",
+        "node -r '#c' install.js",
+    ],
+)
+def test_a_module_of_node_that_an_option_loads_is_seen(command):
+    files = {**LOADED, "package/package.json": '{"imports": {"#c": "child_process"}}'}
+    found = observe({"postinstall": command}, files)
+    assert "child_process" in {o.detail for o in found if o.in_script}
+
+
+@pytest.mark.parametrize(
+    ("command", "file", "content"),
+    [
+        ("node --env-file=e.txt install.js", "e.txt", "A=1\nNODE_OPTIONS=--require=./p.txt\n"),
+        ("node --env-file-if-exists e.txt install.js", "e.txt", "NODE_OPTIONS = -r ./p.txt"),
+        ("node --experimental-config-file=c.json install.js", "c.json", "{}"),
+        ("node --experimental-default-config-file install.js", "node.config.json", "{}"),
+        ("node --conditions=types install.js", "install.js", "1;"),
+    ],
+)
+def test_options_that_are_not_read_are_reported(command, file, content):
+    found = observe({"postinstall": command}, {**LOADED, f"package/{file}": content})
+    assert KIND_SCRIPT_RUNS_UNREADABLE in {o.kind for o in found}
+
+
+def test_a_missing_file_that_an_option_loads_is_reported():
+    found = {o.kind for o in observe({"postinstall": "node -r ./none.js install.js"}, LOADED)}
+    assert KIND_SCRIPT_RUNS_EXTERNAL in found
+
+
+def test_an_environment_file_without_options_is_ordinary():
+    files = {**LOADED, "package/e.txt": "PORT=8080\n"}
+    found = {o.kind for o in observe({"postinstall": "node --env-file=e.txt install.js"}, files)}
+    assert KIND_SCRIPT_RUNS_UNREADABLE not in found
+
+
+PIECES = ["node", "NODE_OPTIONS=", "-r", "--import", "-C", "--entry-url", "--env-file", "--", "="]
+PIECES += ["'", "data:", "data:,x", "#", "#p", "@", "./", "..", "?", "p.txt"]
+
+
+@given(st.lists(st.sampled_from(PIECES), max_size=12))
+def test_any_mix_of_options_ends_in_a_result(words):
+    observe({"postinstall": "".join(words)}, LOADED)
+    observe({"postinstall": " ".join(words)}, LOADED)

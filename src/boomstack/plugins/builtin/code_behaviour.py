@@ -77,12 +77,13 @@ _SIGNALS: dict[str, tuple[Capability, Severity, Severity, str]] = {
         Severity.HIGH,
         "The code runs strings as code (eval, new Function or vm).",
     ),
-    # Minifiers shorten names but never produce _0x names; obfuscators do, so this is high.
+    # Minifiers shorten names but never produce _0x names, nor letters written as escapes;
+    # obfuscators do, so this is high.
     "obf.identifier_mangling": (
         Capability.MANGLED_NAMES,
         Severity.HIGH,
         Severity.CRITICAL,
-        "The code uses _0x-style names produced by obfuscators.",
+        "The code uses names that obfuscators produce, such as _0x1a2b or \\u0065val.",
     ),
     "obf.byte_string": (
         Capability.ESCAPED_TEXT,
@@ -168,8 +169,8 @@ class CodeBehaviourPlugin:
                 Severity.INFO,
                 1.0,
                 [Evidence("file", p) for p in extraction.parse_errors[:_MAX_EVIDENCE]],
-                f"{len(extraction.parse_errors)} file(s) have syntax errors; the rest of each "
-                "file was still analysed.",
+                f"{len(extraction.parse_errors)} file(s) have syntax that the parser could not "
+                "follow; they got a pattern search as well, which is less precise.",
             )
 
 

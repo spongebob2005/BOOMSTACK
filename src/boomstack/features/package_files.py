@@ -15,6 +15,7 @@ import posixpath
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from ..models import ArchiveFile
 from ..untrusted import parse_json
@@ -99,6 +100,9 @@ class PackageFiles:
     ) -> None:
         self.root = root
         self.name = name  # the package's own, which is also the name of its folder
+        # Copies of a package.json that were looked at and could not be read.
+        self.unread_manifests: set[str] = set()
+        self._manifests: dict[str, tuple[Mapping[str, Any], ...]] = {}
         self._spelling: dict[str, str] = {}
         merged: dict[str, list[Copy]] = {}
         for path, found in copies.items():
@@ -158,19 +162,22 @@ class PackageFiles:
         ]
 
     def inside(self, base: str, argument: str) -> str | None:
-        """``argument`` joined to the folder ``base``, or None if it leaves the package."""
+        """``argument`` joined to the folder ``base``, or None if it leaves the package.
+
+        The folder of the package itself counts as inside it: ``node .`` runs its main file.
+        """
         argument = argument.replace("\\", "/")
         if not argument or argument.startswith("/") or _DRIVE_RE.match(argument):
             return None
         path = posixpath.normpath(posixpath.join(base, argument))
-        if path.startswith(f"{self.root}/"):
+        if path == self.root or path.startswith(f"{self.root}/"):
             return path
         if not self.name:
             return None
         # "../name/a.js" leaves the package folder and comes back.
         home = f"/node_modules/{self.name}"
         path = posixpath.normpath(f"{home}{base.removeprefix(self.root)}/{argument}")
-        if not path.casefold().startswith(f"{home}/".casefold()):
+        if not f"{path}/".casefold().startswith(f"{home}/".casefold()):
             return None
         return self.root + path[len(home) :]
 
@@ -182,38 +189,33 @@ class PackageFiles:
             found = self._with_suffix(path)
             if found:
                 return found
-        manifest = self.lookup(f"{path}/package.json")
-        main = self._main(manifest) if manifest else None
-        if main:
-            target = self.inside(path, main)
-            if target and target != path:
-                found = self._with_suffix(target) or self._index(target)
-                if found:
-                    return found
+        for manifest in self.manifests(path):
+            main = manifest.get("main")
+            if isinstance(main, str) and main:
+                target = self.inside(path, main)
+                if target and target != path:
+                    found = self._with_suffix(target) or self._index(target)
+                    if found:
+                        return found
+                break
         return self._index(path)
 
-    def resolve_package(self, folder: str, specifier: str) -> str | None:
-        """A bare ``require('name/sub')`` from ``folder``, looked up in bundled node_modules."""
-        if specifier.startswith("node:"):
-            return None
-        parts = specifier.split("/")
-        if parts[0] in NODE_BUILTINS or any(p in ("", ".", "..") for p in parts):
-            return None
-        if specifier.startswith("@") and len(parts) < 2:
-            return None
-        own = f"{specifier}/".partition(f"{self.name}/") if self.name else ("", "", "")
-        if own[1] and not own[0]:  # a package can load itself by its name
-            return self.resolve(f"{self.root}/{own[2]}".rstrip("/"))
-        directory = folder
-        while directory.startswith(self.root):
-            if not directory.endswith("/node_modules"):
-                found = self.resolve(f"{directory}/node_modules/{specifier}")
-                if found:
-                    return found
-            if directory == self.root:
-                return None
-            directory = posixpath.dirname(directory)
-        return None
+    def manifests(self, folder: str) -> tuple[Mapping[str, Any], ...]:
+        """What the package.json in ``folder`` says, one for each copy of it, the last one first."""
+        path = self.lookup(f"{folder}/package.json")
+        if path is None:
+            return ()
+        if path not in self._manifests:
+            parsed = []
+            for copy in reversed(self.copies(path)):
+                try:
+                    content = parse_json(copy.text or "")
+                except ValueError:
+                    self.unread_manifests.add(copy.path)
+                else:
+                    parsed += [content] if isinstance(content, dict) else []
+            self._manifests[path] = tuple(parsed)
+        return self._manifests[path]
 
     def _with_suffix(self, path: str) -> str | None:
         for suffix in _FILE_SUFFIXES:
@@ -227,19 +229,6 @@ class PackageFiles:
             found = self.lookup(f"{path}/{name}")
             if found:
                 return found
-        return None
-
-    def _main(self, manifest: str) -> str | None:
-        for copy in reversed(self.copies(manifest)):
-            if copy.text is None:
-                continue
-            try:
-                parsed = parse_json(copy.text)
-            except ValueError:
-                continue
-            main = parsed.get("main") if isinstance(parsed, dict) else None
-            if isinstance(main, str) and main.strip():
-                return main.strip()
         return None
 
 

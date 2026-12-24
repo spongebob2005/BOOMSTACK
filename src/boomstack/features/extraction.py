@@ -30,10 +30,11 @@ class Extraction:
     observations: tuple[Observation, ...]
     script_files: frozenset[str]  # archive paths of the code that runs at install time
     manifest: Mapping[str, Any] | None  # the manifest an installer keeps (last copy)
-    parse_errors: tuple[str, ...] = ()  # parsed with a tree that contained syntax errors
+    parse_errors: tuple[str, ...] = ()  # the parser could not follow them; also searched by regex
     regex_only: tuple[str, ...] = ()  # too large or not parseable: regex pass only
     files_analysed: int = 0
     files_without_text: tuple[str, ...] = ()  # code that was not read (limits)
+    unread_manifests: tuple[str, ...] = ()  # an installer may still read them and act on them
     unfinished: tuple[str, ...] = ()  # not analysed, or only partly: the scan ran out of time
 
 

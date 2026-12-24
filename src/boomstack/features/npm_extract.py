@@ -10,9 +10,9 @@ analysed under any name, because Node runs them under any name.
 
 A file counts as install-time code ("in script") when an install hook runs it with ``node``
 (directly, through ``npm run`` or from a shell script the hook runs), or when such a file reaches
-it through relative ``require``/``import`` calls. This follows the paper's InScript features,
-extended through local requires because a hook that runs a small loader which requires the payload
-is the common shape.
+it through ``require``/``import`` calls. This follows the paper's InScript features, extended
+through what a file loads because a hook that runs a small loader which requires the payload is the
+common shape.
 
 Install-time code is analysed first: it runs on every machine that installs the package, so it is
 the part that must not be missed if the time for the scan runs out. The results are in archive
@@ -35,6 +35,7 @@ from ..untrusted import parse_json
 from .entry_points import entry_points
 from .extraction import Extraction
 from .js_ast import FileAnalysis, analyse_js
+from .module_loading import ModuleLoading
 from .package_files import PackageFiles, installed_path
 from .schema import (
     BASE64_MODULES,
@@ -61,6 +62,7 @@ from .schema import (
     KIND_SCRIPT_IP,
     KIND_SCRIPT_NETWORK,
     KIND_SCRIPT_REMOTE_EXEC,
+    KIND_SCRIPT_RUNS_EXTERNAL,
     KIND_SCRIPT_RUNS_JS,
     KIND_SCRIPT_RUNS_UNREADABLE,
     KIND_SCRIPT_SECRETS,
@@ -97,19 +99,22 @@ def extract(
 ) -> Extraction:
     root = contents.root
     manifests: list[_Manifest] = []
+    unread_manifests: set[str] = set()
     for entry in contents.files:
-        if entry.kind != "file" or entry.text is None or "/" not in entry.path:
+        if entry.kind != "file" or "/" not in entry.path:
             continue
         package_root = _package_root(installed_path(root, entry.path), root)
         if package_root is None:
             continue
         try:
-            parsed = parse_json(entry.text)
+            parsed = parse_json(entry.text or "")
         except ValueError:
+            # npm reads manifests that are longer or nested deeper than what is read here, and
+            # runs the install scripts in them.
+            unread_manifests.add(entry.path)
             continue
-        if not isinstance(parsed, dict):
-            continue
-        manifests.append(_Manifest(parsed, entry.text, entry.path, package_root))
+        if isinstance(parsed, dict):
+            manifests.append(_Manifest(parsed, entry.text or "", entry.path, package_root))
 
     # The last readable copy, as an installer would keep it.
     own = [item.content for item in manifests if item.package_root == root]
@@ -158,6 +163,18 @@ def extract(
     for analysis in analyses:
         in_script = analysis.path in script_files
         observations.extend(replace(o, in_script=in_script) for o in analysis.observations)
+        if in_script and analysis.uncertain:
+            observations.append(
+                Observation(
+                    KIND_SCRIPT_RUNS_UNREADABLE,
+                    analysis.path,
+                    0,
+                    "got only a pattern search, as its syntax could not be followed",
+                    True,
+                    analysis.path,
+                    capability=None,
+                )
+            )
 
     unfinished |= graph.unfinished
     return Extraction(
@@ -175,6 +192,7 @@ def extract(
         regex_only=tuple(a.path for a in analyses if a.method == "regex"),
         files_analysed=sum(a.path not in unfinished for a in analyses),
         files_without_text=tuple(graph.unread),
+        unread_manifests=tuple(sorted(unread_manifests | files.unread_manifests)),
         unfinished=tuple(sorted(unfinished)),
     )
 
@@ -206,8 +224,10 @@ class _CodeGraph:
         self.deadline = deadline
         self.unread: list[str] = []
         self.unfinished: set[str] = set()  # archive paths
+        self.modules = ModuleLoading(files, deadline)
         self._by_path: dict[str, list[FileAnalysis]] = {}
         self._edges: dict[str, set[str]] = {}
+        self._outside: dict[str, dict[str, None]] = {}  # files loaded from outside the package
 
     def follow(self, paths: Iterable[str]) -> None:
         """Analyse the files, and everything they load in turn, except what already is."""
@@ -254,20 +274,17 @@ class _CodeGraph:
 
     def _resolve_loaded(self, path: str, analysis: FileAnalysis, targets: set[str]) -> None:
         folder = posixpath.dirname(path)
-        for specifier in analysis.relative_requires:
-            self.deadline.check()
-            normal = specifier.replace("\\", "/")
-            folder_only = normal in (".", "..") or normal.endswith("/")
-            target = self.files.resolve(
-                self.files.inside(folder, specifier), folder_only=folder_only
-            )
-            if target:
-                targets.add(target)
-        for specifier in analysis.package_requires:
-            self.deadline.check()
-            target = self.files.resolve_package(folder, specifier)
-            if target:
-                targets.add(target)
+        for specifier in [*analysis.relative_requires, *analysis.package_requires]:
+            targets |= self.modules.loaded_by(folder, specifier)
+            for module in sorted(self.modules.builtins_for(folder, specifier)):
+                analysis.add(KIND_MODULE, 0, f"{specifier} is {module} in package.json", module)
+            # A package.json from outside, usually that of the project, is only data.
+            if self.modules.leaves_package(folder, specifier) and not _is_json_name(specifier):
+                self._outside.setdefault(path, {})[specifier] = None
+        for file in analysis.worker_files:
+            # Relative to where the process runs: for an install script, the package folder.
+            targets |= self.modules.loaded_by(folder, file)
+            targets |= self.modules.loaded_by(self.modules.scope(folder) or self.files.root, file)
 
     def reachable(self, entry_points: Iterable[str]) -> tuple[set[str], list[Observation]]:
         """Installed paths install-time code reaches, and what it loads but could not be read."""
@@ -279,22 +296,21 @@ class _CodeGraph:
             if path in reached:
                 continue
             reached.add(path)
+            source = self.files.copies(path)[0].path if self.files.copies(path) else path
+
+            def loads(kind: str, target: str, source: str = source) -> Observation:
+                return Observation(
+                    kind, source, 0, f"loads {target}", True, target, capability=None
+                )
+
+            unscanned += [
+                loads(KIND_SCRIPT_RUNS_EXTERNAL, file) for file in self._outside.get(path, ())
+            ]
             for target in sorted(self._edges.get(path, ())):
                 if _is_json_name(target) and not self._by_path.get(target):
                     continue
                 if not self.files.readable(target):
-                    source = self.files.copies(path)[0].path if self.files.copies(path) else path
-                    unscanned.append(
-                        Observation(
-                            KIND_SCRIPT_RUNS_UNREADABLE,
-                            source,
-                            0,
-                            f"loads {target}",
-                            True,
-                            target,
-                            capability=None,
-                        )
-                    )
+                    unscanned.append(loads(KIND_SCRIPT_RUNS_UNREADABLE, target))
                 if target not in reached and self.files.runnable(target):
                     pending.append(target)
         return reached, unscanned

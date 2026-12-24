@@ -202,7 +202,7 @@
         "in_script": true,
         "counted": true,
         "suppressed_by": null,
-        "explanation": "The code uses _0x-style names produced by obfuscators. It runs at install time.",
+        "explanation": "The code uses names that obfuscators produce, such as _0x1a2b or \\u0065val. It runs at install time.",
         "evidence": [
           {
             "kind": "file",
@@ -305,6 +305,11 @@
             "kind": "manifest_field",
             "location": "package/package.json:7",
             "excerpt": "node payload.dat; node /opt/tool.js; echo aGk= | base64 -d"
+          },
+          {
+            "kind": "file",
+            "location": "package/payload.dat",
+            "excerpt": "got only a pattern search, as its syntax could not be followed"
           }
         ]
       },
@@ -751,7 +756,7 @@
         "in_script": true,
         "counted": false,
         "suppressed_by": null,
-        "explanation": "1 file(s) have syntax errors; the rest of each file was still analysed.",
+        "explanation": "1 file(s) have syntax that the parser could not follow; they got a pattern search as well, which is less precise.",
         "evidence": [
           {
             "kind": "file",
@@ -871,7 +876,7 @@
     "",
     "Findings: 25 (4 counted in the score)",
     "  CRITICAL obf.identifier_mangling  package/setup.js:15  [runs at install]",
-    "           The code uses _0x-style names produced by obfuscators. It runs at install time.",
+    "           The code uses names that obfuscators produce, such as _0x1a2b or \\u0065val. It runs at install time.",
     "           > const _0x3f2a = (code) => eval(code);",
     "  CRITICAL hooks.remote_exec  package/package.json:7  [runs at install]",
     "           An install script downloads code and runs it straight away.",
