@@ -28,11 +28,25 @@ _SOURCE_EXTENSIONS = frozenset(
 
 
 @dataclass(frozen=True, slots=True)
+class ArchiveType:
+    kind: Literal["wheel", "sdist"]
+    extension: str  # ".tar.gz"
+
+
+@dataclass(frozen=True, slots=True)
 class FileName:
     kind: Literal["wheel", "sdist"]
     version: Version
     build: BuildTag = ()
     tags: frozenset[Tag] = frozenset()  # where a wheel runs; empty for a source distribution
+
+
+def archive_type(name: str) -> ArchiveType | None:
+    """What a file must be to have this name; None if pip installs no such files."""
+    extension = _split_extension(name)[1]
+    if extension == ".whl":
+        return ArchiveType("wheel", extension)
+    return ArchiveType("sdist", extension) if extension in _SOURCE_EXTENSIONS else None
 
 
 def parse_file_name(name: str, project: str) -> FileName | None:

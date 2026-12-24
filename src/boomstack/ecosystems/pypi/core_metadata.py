@@ -76,6 +76,21 @@ def _sdist_metadata_path(contents: ArchiveContents) -> str:
     return f"{contents.root}/PKG-INFO" if contents.root else "PKG-INFO"
 
 
+def missing_metadata(contents: ArchiveContents) -> list[PluginFinding]:
+    """The finding for a file without metadata, unless the contents already say why."""
+    if not contents.complete:
+        return []
+    return [
+        finding(
+            "manifest.missing",
+            Severity.INFO,  # some tools of the past wrote none
+            "archive",
+            "The source distribution has no PKG-INFO, so nothing in it says which project and "
+            "version it is.",
+        )
+    ]
+
+
 def metadata_findings(
     contents: ArchiveContents,
     metadata: CoreMetadata | None,
@@ -88,17 +103,7 @@ def metadata_findings(
     already.
     """
     if metadata is None:
-        if not contents.complete:
-            return []
-        return [
-            finding(
-                "manifest.missing",
-                Severity.INFO,  # some tools of the past wrote none
-                "archive",
-                "The source distribution has no PKG-INFO, so nothing in it says which project and "
-                "version it is.",
-            )
-        ]
+        return missing_metadata(contents)
 
     findings = []
     if not _names(resolution, metadata):

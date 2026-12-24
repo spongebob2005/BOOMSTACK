@@ -56,6 +56,14 @@ def compute_sri(data: bytes, algorithm: str = "sha512") -> str:
     return f"{algorithm}-{base64.b64encode(digest).decode('ascii')}"
 
 
+def sha256_sri(digest: str | None) -> str:
+    """A hex digest from PyPI's index in SRI form. Anything malformed is returned as it is."""
+    text = digest or ""
+    if not _SHA256_HEX_RE.fullmatch(text.lower()):
+        return text
+    return f"sha256-{base64.b64encode(bytes.fromhex(text)).decode('ascii')}"
+
+
 def parse_sri(value: str) -> dict[str, list[bytes]]:
     """Decoded digests per supported algorithm, or ``{}`` if any of them is malformed.
 

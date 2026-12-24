@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from urllib.parse import quote
 
@@ -117,6 +118,21 @@ def simple_index(name: str, files: dict[str, dict]) -> dict:
             for filename, fields in files.items()
         ],
     }
+
+
+def serve_pypi(name: str, files: dict[str, bytes], **fields) -> FakeFetcher:
+    """A fetcher that serves a project page and its files; ``fields`` override every entry."""
+    listed = {
+        filename: {"hashes": {"sha256": hashlib.sha256(data).hexdigest()}, **fields}
+        for filename, data in files.items()
+    }
+    page = simple_index(name, listed)
+    responses: dict[str, bytes | Exception] = {
+        f"https://pypi.org/simple/{name}/": json.dumps(page).encode()
+    }
+    for entry in page["files"]:
+        responses[entry["url"]] = files[entry["filename"]]
+    return FakeFetcher(responses)
 
 
 @pytest.fixture
