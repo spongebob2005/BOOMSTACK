@@ -184,3 +184,11 @@ def test_a_later_format_could_hold_files_that_were_not_read(config, text):
     assert signals(contents) == ["archive.unsupported"]
     assert contents.findings[0].evidence[0].location == f"{INFO}/WHEEL"
     assert not contents.complete
+
+
+def test_text_that_is_not_utf8_keeps_its_bytes(config):
+    raw = b"# coding: latin-1\nname = '\xe9'\n"
+    contents = read_wheel(wheel(ZipMember("demo/a.py", raw)), config.limits)
+    file = contents.get("demo/a.py")
+    assert (file.text, file.data) == (raw.decode("utf-8", "replace"), raw)
+    assert contents.get("demo/__init__.py").data is None

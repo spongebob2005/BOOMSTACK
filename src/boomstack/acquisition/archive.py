@@ -393,6 +393,14 @@ def _cap_exceeded(members: int, declared: int, compressed: int, limits: Limits) 
     return ""
 
 
+def _decode(raw: bytes) -> tuple[str, bool]:
+    """The text of a file, and whether it still shows every byte."""
+    try:
+        return raw.decode("utf-8"), True
+    except UnicodeDecodeError:
+        return raw.decode("utf-8", "replace"), False
+
+
 def _read_file(
     entry: ArchiveEntry, name: str, max_file: int, budget: _Budget, layout: Layout
 ) -> ArchiveFile:
@@ -410,12 +418,14 @@ def _read_file(
             budget.exhausted = True
             return ArchiveFile(name, entry.size, "file")
         raw = entry.read(entry.size)
+        text, exact = _decode(raw)
         return ArchiveFile(
             name,
             entry.size,
             "file",
             is_binary=_looks_binary(raw[:4], suffix, layout),
-            text=raw.decode("utf-8", "replace"),
+            text=text,
+            data=None if exact else raw,
         )
     if wanted and not budget.exhausted:
         code_files = budget.code_files + (1 if is_code else 0)
@@ -435,13 +445,14 @@ def _read_file(
             is_binary = _looks_binary(raw[:4], suffix, layout)
             keep_text = not is_binary or suffix in layout.text
             may_be_code = not raw.startswith(_NEVER_CODE_MAGIC)
+            text, exact = _decode(raw) if keep_text else (None, False)
             return ArchiveFile(
                 name,
                 entry.size,
                 "file",
                 is_binary=is_binary,
-                text=raw.decode("utf-8", "replace") if keep_text else None,
-                data=raw if may_be_code and not keep_text else None,
+                text=text,
+                data=raw if not exact and (keep_text or may_be_code) else None,
                 may_be_code=may_be_code,
             )
 
