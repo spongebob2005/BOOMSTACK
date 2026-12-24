@@ -205,8 +205,15 @@ text above leaves a choice:
   `archive.unsupported` (a format that is not read). All but the first leave the scan incomplete.
 - **Which files are analysed.** For npm, every `.js`, `.cjs` and `.mjs` file, and under any name the files that
   `main`, `bin`, `exports` and `imports` point to and those that analysed code loads by a constant name.
-  If such a file is too large to read, the scan is incomplete. A name that code puts together while it
-  runs is not followed, and commands written in another language are read as JavaScript only.
+  Such a name is looked up as Node does it, in every `package.json` that applies to the code. If a file is
+  too large to read, or one of those `package.json` files or that of a bundled package cannot be read, the
+  scan is incomplete. A name that code puts together while it runs is not followed, and commands written
+  in another language are read as JavaScript only.
+- **JavaScript that the parser cannot follow.** A file with syntax errors, or with syntax that Node can read
+  in another way than the parser does, gets a pattern search as well (`code.parse_errors`, info). If it
+  runs at install time, that is a `hooks.runs_unreadable` finding (high) too. So are files that hold more
+  options for `node`, such as one with `NODE_OPTIONS` for `--env-file`. Code that an install script loads
+  from outside the package is a `hooks.runs_external` finding (medium).
 - **Stages.** Reading the archive is part of `acquisition`. `rules` is timed together with `risk`, so
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
   `audit` is `ok` when the CLI wrote the audit event (its `detail` names the event id) and `failed`
