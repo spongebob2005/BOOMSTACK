@@ -202,7 +202,7 @@
         "in_script": false,
         "counted": true,
         "suppressed_by": null,
-        "explanation": "Reading stopped: declared size over 200 MB.",
+        "explanation": "Reading stopped: declared size over 600 MB.",
         "evidence": [
           {
             "kind": "file",
@@ -281,7 +281,7 @@
     "",
     "Findings: 1 (1 counted in the score)",
     "  HIGH     archive.limit_exceeded  package/huge.bin",
-    "           Reading stopped: declared size over 200 MB.",
+    "           Reading stopped: declared size over 600 MB.",
     "",
     "Top reasons:",
     "  - archive.limit_exceeded (high) at package/huge.bin",

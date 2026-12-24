@@ -63,8 +63,8 @@ _SIGNALS: dict[str, tuple[str, Severity, float, str]] = {
         "hooks.runs_unreadable",
         Severity.HIGH,
         _STRUCTURAL,
-        "An install script runs a file from the package that was not read as text, so its code "
-        "was not analysed.",
+        "An install script runs a file from the package that could not be read or does not look "
+        "like a script, so its code may not have been analysed.",
     ),
     KIND_SCRIPT_RUNS_EXTERNAL: (
         "hooks.runs_external",
@@ -131,6 +131,11 @@ class InstallHooksPlugin:
         for observation in context.extraction.observations:
             if observation.kind not in _SIGNALS:
                 continue
+            # A long script can give hundreds of thousands of observations. Comparing each with
+            # all before it, instead of with the few that are shown, would take hours.
+            items = grouped.setdefault(observation.kind, [])
+            if len(items) >= _MAX_EVIDENCE:
+                continue
             evidence = evidence_of(observation)
             if observation.kind in (KIND_SCRIPT_RUNS_JS, KIND_SCRIPT_RUNS_FILE):
                 # The location names the file the hook runs, which the rules need; the hook
@@ -138,12 +143,9 @@ class InstallHooksPlugin:
                 evidence = Evidence(
                     "file", observation.path, f"{observation.detail}: {observation.excerpt}"
                 )
-            items = grouped.setdefault(observation.kind, [])
             if evidence not in items:
                 items.append(evidence)
 
         for kind, (signal, severity, confidence, explanation) in _SIGNALS.items():
             if kind in grouped:
-                yield make_finding(
-                    self, signal, severity, confidence, grouped[kind][:_MAX_EVIDENCE], explanation
-                )
+                yield make_finding(self, signal, severity, confidence, grouped[kind], explanation)

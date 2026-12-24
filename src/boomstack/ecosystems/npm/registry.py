@@ -18,19 +18,8 @@ from typing import Any
 
 from ...acquisition.fetch import Fetcher, NotFound
 from ...untrusted import parse_json
+from ..errors import PackageNotFound, RegistryError, VersionNotFound
 from .spec import PackageSpec, encode_name, is_exact_version
-
-
-class RegistryError(Exception):
-    """The registry answered, but not with something that resolves the spec."""
-
-
-class PackageNotFound(RegistryError):
-    pass
-
-
-class VersionNotFound(RegistryError):
-    pass
 
 
 @dataclass(frozen=True, slots=True)

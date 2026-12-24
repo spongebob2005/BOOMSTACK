@@ -1,14 +1,20 @@
+import itertools
+import threading
+import time
+
 import pytest
 import requests
 
 from boomstack.acquisition.fetch import (
     FetchError,
+    FetchTimedOut,
     NotFound,
     RedirectRefused,
     RequestsFetcher,
     ResponseTooLarge,
     UrlRefused,
 )
+from boomstack.deadline import NO_DEADLINE, Deadline
 
 REGISTRY = "https://registry.npmjs.org"
 
@@ -45,8 +51,10 @@ class FakeSession:
         return self.response
 
 
-def fetcher(session):
-    return RequestsFetcher(REGISTRY, connect_timeout_s=5, read_timeout_s=30, session=session)
+def fetcher(session, deadline=NO_DEADLINE):
+    return RequestsFetcher(
+        REGISTRY, connect_timeout_s=5, read_timeout_s=30, deadline=deadline, session=session
+    )
 
 
 def test_reads_body_without_following_redirects_and_with_timeouts():
@@ -87,6 +95,51 @@ def test_foreign_or_insecure_urls_are_refused_before_any_request(url):
     assert session.calls == []
 
 
+def pypi_fetcher(session):
+    return RequestsFetcher(
+        "https://pypi.org",
+        file_host="https://files.pythonhosted.org",
+        connect_timeout_s=5,
+        read_timeout_s=30,
+        deadline=NO_DEADLINE,
+        session=session,
+    )
+
+
+@pytest.mark.parametrize(
+    "url", ["https://pypi.org/simple/a/", "https://files.pythonhosted.org/packages/a-1.0.tar.gz"]
+)
+def test_a_registry_can_keep_its_files_on_a_host_of_their_own(url):
+    got = pypi_fetcher(FakeSession(FakeResponse(body=b"ok"))).get(url, accept="*/*", max_bytes=10)
+    assert got == b"ok"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://files.pythonhosted.org/packages/a-1.0.tar.gz",
+        "https://files.pythonhosted.org:8443/packages/a-1.0.tar.gz",
+        "https://user:pw@files.pythonhosted.org/packages/a-1.0.tar.gz",
+        "https://pythonhosted.org/packages/a-1.0.tar.gz",
+        "https://files.pythonhosted.org.evil.example/packages/a-1.0.tar.gz",
+        "https://registry.npmjs.org/a",
+    ],
+)
+def test_no_third_host_is_allowed(url):
+    session = FakeSession(FakeResponse())
+    with pytest.raises(UrlRefused):
+        pypi_fetcher(session).get(url, accept="*/*", max_bytes=100)
+    assert session.calls == []
+
+
+def test_a_redirect_between_the_two_hosts_is_refused_too():
+    response = FakeResponse(
+        status=302, headers={"Location": "https://files.pythonhosted.org/packages/a-1.0.tar.gz"}
+    )
+    with pytest.raises(RedirectRefused):
+        pypi_fetcher(FakeSession(response)).get("https://pypi.org/a", accept="*/*", max_bytes=100)
+
+
 def test_redirect_is_refused():
     response = FakeResponse(status=302, headers={"Location": "https://cdn.example/x.tgz"})
     with pytest.raises(RedirectRefused, match="cdn.example"):
@@ -125,7 +178,68 @@ def test_network_errors_become_fetch_errors():
 
 def test_registry_must_be_https():
     with pytest.raises(ValueError):
-        RequestsFetcher("http://registry.npmjs.org", connect_timeout_s=1, read_timeout_s=1)
+        RequestsFetcher(
+            "http://registry.npmjs.org",
+            connect_timeout_s=1,
+            read_timeout_s=1,
+            deadline=NO_DEADLINE,
+        )
+    with pytest.raises(ValueError):
+        RequestsFetcher(
+            REGISTRY,
+            file_host="http://files.pythonhosted.org",
+            connect_timeout_s=1,
+            read_timeout_s=1,
+            deadline=NO_DEADLINE,
+        )
+
+
+class DrippingResponse(FakeResponse):
+    """One byte at a time, so that a limit on the wait for the next one never applies."""
+
+    sent = 0
+
+    def iter_content(self, size):
+        for _ in itertools.count():
+            time.sleep(0.01)
+            self.sent += 1
+            yield b"x"
+
+
+def test_a_download_that_never_ends_is_stopped():
+    response = DrippingResponse()
+    with pytest.raises(FetchTimedOut):
+        fetcher(FakeSession(response), Deadline(0.1)).get(
+            f"{REGISTRY}/a", accept="*/*", max_bytes=10**9
+        )
+    time.sleep(0.1)  # the download ends by itself at the next byte
+    sent = response.sent
+    time.sleep(0.1)
+    assert response.sent == sent
+    assert response.closed
+
+
+def test_a_server_that_does_not_answer_is_not_waited_for():
+    release = threading.Event()
+
+    class StuckSession(FakeSession):
+        def get(self, url, **kwargs):
+            release.wait()
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(FetchTimedOut):
+            fetcher(StuckSession(), Deadline(0.1)).get(f"{REGISTRY}/a", accept="*/*", max_bytes=1)
+        assert time.monotonic() - started < 5
+    finally:
+        release.set()
+
+
+def test_nothing_is_requested_once_the_time_is_up():
+    session = FakeSession(FakeResponse())
+    with pytest.raises(FetchTimedOut):
+        fetcher(session, Deadline(0)).get(f"{REGISTRY}/a", accept="*/*", max_bytes=1)
+    assert session.calls == []
 
 
 def test_malformed_redirect_location_is_still_a_refused_redirect():

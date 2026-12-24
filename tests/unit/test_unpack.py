@@ -1,10 +1,13 @@
 import dataclasses
 import gzip
+import os
 
 import pytest
 
-from boomstack.acquisition.unpack import is_unsafe_path, normalise_name, read_archive
+from boomstack.acquisition.archive import is_unsafe_path
+from boomstack.acquisition.unpack import normalise_name, read_archive
 from boomstack.models import Severity
+from tests.conftest import ExpiresAfter
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest
 
 MANIFEST = Member("package/package.json", manifest("demo"))
@@ -32,6 +35,9 @@ def test_benign_package_is_read_completely(config):
         "C:/Windows/evil.js",
         "c:evil.js",
         "package\\..\\..\\evil.js",
+        # npm drops the drive after the first folder: this would replace package/evil.js.
+        "package/C:/evil.js",
+        "package/c:evil.js",
     ],
 )
 def test_path_traversal_is_critical_and_never_read(config, name):
@@ -86,7 +92,7 @@ def test_compression_ratio_cap(config):
 
 
 def test_analysis_budget_marks_the_scan_incomplete(config):
-    limits = dataclasses.replace(config.limits, max_js_files=1)
+    limits = dataclasses.replace(config.limits, max_code_files=1)
     members = [MANIFEST, Member("package/a.js", b"1"), Member("package/b.js", b"2")]
     contents = read_archive(make_tgz(members), limits)
     assert "analysis.truncated" in signals(contents)
@@ -97,7 +103,7 @@ def test_analysis_budget_marks_the_scan_incomplete(config):
 def test_root_manifest_is_read_even_after_the_budget_runs_out(config):
     # Large packages (next) exhaust the analysis budget before package.json comes along; the
     # manifest decides what runs at install time, so it must still be read.
-    limits = dataclasses.replace(config.limits, max_js_files=1)
+    limits = dataclasses.replace(config.limits, max_code_files=1)
     members = [Member("package/a.js", b"1"), Member("package/b.js", b"2"), MANIFEST]
     contents = read_archive(make_tgz(members), limits)
     assert contents.get("package/package.json").text is not None
@@ -106,11 +112,59 @@ def test_root_manifest_is_read_even_after_the_budget_runs_out(config):
     assert truncated.severity == Severity.INFO  # incompleteness is acted on, not scored
 
 
+def test_other_manifests_count_against_the_budget(config):
+    limits = dataclasses.replace(config.limits, max_code_total_mb=1)
+    nested = Member("package/examples/a/package.json", b" " * (1024 * 1024 + 1))
+    contents = read_archive(make_tgz([MANIFEST, nested]), limits)
+    assert contents.get(nested.name).text is None
+    assert "analysis.truncated" in signals(contents)
+
+
 def test_duplicate_entries_resolve_to_the_last_copy(config):
     members = [MANIFEST, Member("package/index.js", b"good"), Member("package/index.js", b"evil")]
     contents = read_archive(make_tgz(members), config.limits)
     assert "archive.duplicate_entry" in signals(contents)
     assert contents.get("package/index.js").text == "evil"
+
+
+@pytest.mark.parametrize("name", ["package/Index.js", "PACKAGE/index.js", "package/index.j\u017f"])
+def test_paths_that_differ_only_in_case_are_reported(config, name):
+    members = [MANIFEST, Member("package/index.js", b"good"), Member(name, b"evil")]
+    contents = read_archive(make_tgz(members), config.limits)
+    finding = next(f for f in contents.findings if f.signal_id == "archive.duplicate_entry")
+    assert finding.evidence[0].location == name
+    assert finding.evidence[0].excerpt == "also package/index.js"
+    assert contents.complete  # both copies were read
+
+
+@pytest.mark.parametrize(
+    ("name", "path"),
+    [
+        ("package//index.js", "package/index.js"),
+        ("package/./index.js", "package/index.js"),
+        ("package/lib/.//./index.js", "package/lib/index.js"),
+        ("package\\\\index.js", "package/index.js"),
+        ("package/.\\index.js", "package/index.js"),
+        ("././index.js", "./index.js"),
+        ("package/INDEX~1.JS", "package/INDEX~1.JS"),
+        ("package/node_modules/LONGNA~2/index.js", "package/node_modules/LONGNA~2/index.js"),
+    ],
+)
+def test_odd_paths_are_read_and_leave_the_scan_incomplete(config, name, path):
+    contents = read_archive(make_tgz([MANIFEST, Member(name, b"x")]), config.limits)
+    assert contents.get(path).text == "x"
+    assert "archive.invalid" in signals(contents)
+    assert not contents.complete
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["package/index.js~", "package/a~1b.js", "package/longer-than-a-short~1.js", "package/~1.js"],
+)
+def test_ordinary_names_with_a_tilde_are_plain(config, name):
+    contents = read_archive(make_tgz([MANIFEST, Member(name, b"x")]), config.limits)
+    assert contents.complete
+    assert signals(contents) == []
 
 
 def test_multiple_roots(config):
@@ -165,6 +219,24 @@ def test_not_an_archive(config):
         assert "archive.invalid" in signals(contents)
 
 
+def test_reading_stops_at_the_deadline_and_keeps_what_was_read(config):
+    filler = [Member(f"package/data/{n}.bin", os.urandom(20_000)) for n in range(20)]
+    archive = make_tgz([MANIFEST, *filler])
+    full = read_archive(archive, config.limits, ExpiresAfter(10_000))
+    assert full.complete
+
+    contents = read_archive(archive, config.limits, ExpiresAfter(10))
+    assert contents.get("package/package.json") is not None
+    assert 0 < len(contents.files) < len(full.files)
+    assert signals(contents) == ["analysis.out_of_time"]
+    assert not contents.complete
+
+    # The manifest was not reached, which does not mean that there is none.
+    contents = read_archive(archive, config.limits, ExpiresAfter(0))
+    assert signals(contents) == ["analysis.out_of_time"]
+    assert not contents.complete
+
+
 def test_invalid_utf8_is_decoded_with_replacement(config):
     members = [MANIFEST, Member("package/index.js", b"var s = '\xff\xfe';")]
     text = read_archive(make_tgz(members), config.limits).get("package/index.js").text
@@ -172,11 +244,14 @@ def test_invalid_utf8_is_decoded_with_replacement(config):
 
 
 def test_name_helpers():
-    assert normalise_name(".\\pkg\\a.js") == "pkg/a.js"
-    assert normalise_name("././package/x") == "package/x"
+    assert normalise_name("package\\lib\\a.js") == "package/lib/a.js"
+    # npm drops the first part whatever it is, so it must not be tidied away.
+    assert normalise_name("./package/x") == "./package/x"
+    assert normalise_name("//etc//passwd") == "/etc/passwd"
     assert is_unsafe_path("")
     assert is_unsafe_path("a/\x00b")
     assert not is_unsafe_path("package/..data/x.js")
+    assert not is_unsafe_path("package/docs/c:/x.js")
 
 
 def test_deeply_nested_manifest_is_invalid_not_a_crash(config):
@@ -184,3 +259,23 @@ def test_deeply_nested_manifest_is_invalid_not_a_crash(config):
     contents = read_archive(archive, config.limits)
     assert "manifest.invalid" in signals(contents)
     assert not contents.complete
+
+
+def test_other_files_are_kept_undecoded_within_the_limits(config):
+    limits = dataclasses.replace(config.limits, max_file_mb=1, max_code_total_mb=1)
+    files = {
+        "a.dat": b"a" * 700_000,
+        "large.dat": b"b" * (1024 * 1024 + 1),
+        "one-too-many.dat": b"c" * 700_000,
+        "tool": b"MZ=1",
+        "native": b"\x7fELF",
+        "addon.node": b"MZ=1",
+        "b/ADDON.NODE": b"MZ=1",
+    }
+    members = [MANIFEST, *(Member(f"package/x/{n}", data) for n, data in files.items())]
+    contents = read_archive(make_tgz(members), limits)
+    kept = {n for n in files if contents.get(f"package/x/{n}").data == files[n]}
+    assert kept == {"a.dat", "tool", "b/ADDON.NODE"}
+    assert not contents.get("package/x/native").may_be_code
+    assert not contents.get("package/x/addon.node").may_be_code
+    assert contents.complete

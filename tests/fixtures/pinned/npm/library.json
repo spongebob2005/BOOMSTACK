@@ -202,7 +202,7 @@
         "in_script": false,
         "counted": true,
         "suppressed_by": null,
-        "explanation": "The code uses _0x-style names produced by obfuscators.",
+        "explanation": "The code uses names that obfuscators produce, such as _0x1a2b or \\u0065val.",
         "evidence": [
           {
             "kind": "file",
@@ -414,7 +414,7 @@
         "in_script": false,
         "counted": false,
         "suppressed_by": null,
-        "explanation": "1 file(s) have syntax errors; the rest of each file was still analysed.",
+        "explanation": "1 file(s) have syntax that the parser could not follow; they got a pattern search as well, which is less precise.",
         "evidence": [
           {
             "kind": "file",
@@ -566,7 +566,7 @@
     "",
     "Findings: 13 (3 counted in the score)",
     "  HIGH     obf.identifier_mangling  package/index.js:15",
-    "           The code uses _0x-style names produced by obfuscators.",
+    "           The code uses names that obfuscators produce, such as _0x1a2b or \\u0065val.",
     "           > const _0x3f2a = (code) => eval(code);",
     "  LOW      code.dynamic_eval  package/index.js:14",
     "           The code runs strings as code (eval, new Function or vm).",
@@ -593,7 +593,7 @@
     "           The code queries the operating system (os module).",
     "           > const host = os.hostname();",
     "  INFO     code.parse_errors  package/broken.js  [not counted]",
-    "           1 file(s) have syntax errors; the rest of each file was still analysed.",
+    "           1 file(s) have syntax that the parser could not follow; they got a pattern search as well, which is less precise.",
     "  ... and 3 more (use --json for all of them)",
     "",
     "Top reasons:",

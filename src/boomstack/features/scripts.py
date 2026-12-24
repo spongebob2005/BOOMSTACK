@@ -26,13 +26,17 @@ only to classify it; nothing is expanded or run.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
-import shlex
+from collections import Counter
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from ..deadline import NO_DEADLINE, Deadline, OutOfTime
 from .js_ast import analyse_js, is_relative_specifier
+from .module_loading import TYPES_CONDITION, ModuleLoading
 from .package_files import PackageFiles
 from .patterns import base64_tokens, public_ipv4_literals, sensitive_paths, url_hosts
 from .schema import (
@@ -52,6 +56,7 @@ from .schema import (
     KIND_SCRIPT_URL,
     Observation,
 )
+from .urls import is_data_url, url_path
 
 INSTALL_HOOKS: tuple[str, ...] = ("preinstall", "install", "postinstall")
 
@@ -88,11 +93,18 @@ _SECRETS_RE = re.compile(
 )
 
 _EXCERPT_CHARS = 200
+# Per kind and file: enough to show and count a behaviour. A script of 1 MB can hold more than a
+# hundred thousand download commands.
+_MAX_OBSERVATIONS = 100
 _MAX_FOLLOWED = 50  # files, package scripts and inline programs followed from one manifest
 _MAX_DEPTH = 12  # nesting of scripts, files and "sh -c" strings; deeper is reported, not followed
 _MAX_SEGMENTS = 200  # commands looked at in one logical line
 
 _OPERATOR_CHARS = frozenset("();<>|&")
+# A run of operators, or a word, in which quoted parts can stand anywhere. What is left is a quote
+# that is never closed.
+_PIECE_RE = re.compile(r"""[();<>|&]++|(?:[^ \t\r\n"'();<>|&]++|"[^"]*"|'[^']*')++|["']""")
+_QUOTED_PART_RE = re.compile(r""""([^"]*)"|'([^']*)'""")
 _WRAPPERS = frozenset(
     {"cross-env", "env", "sudo", "exec", "nohup", "time", "command", "nice", "call"}
 )
@@ -109,14 +121,23 @@ _NPM_SCRIPT_ALIASES |= {"stop": "stop", "restart": "restart"}
 
 _NODE_INLINE = frozenset({"-e", "--eval", "-p", "--print", "-pe", "-ep"})
 _NODE_PRELOAD = frozenset({"-r", "--require", "--import", "--loader", "--experimental-loader"})
+_NODE_CONDITIONS = frozenset({"-C", "--conditions"})
+# Files that hold more options for node, code to load first included.
+_NODE_OPTION_FILES = frozenset({"--env-file", "--env-file-if-exists", "--experimental-config-file"})
+_NODE_DEFAULT_OPTION_FILE = ("--experimental-default-config-file", "node.config.json")
+# An environment variable, or a setting of npm that becomes one: both reach every node that runs.
+_NODE_OPTIONS_RE = re.compile(r"node[_-]options\s*\+?=?", re.IGNORECASE)
+# Options that never take the next word for their value. For others that are not listed, it is open
+# whether that word is the value or the script to run.
+_NODE_FLAG_RE = re.compile(
+    r"-[a-z]$|--(?:no|trace|enable|harmony|allow|abort|preserve|throw|expose|pending|prof|warnings|"
+    r"test|watch|check|interactive|inspect|strip|transform)\b"
+)
 # Node options written as "--option value" whose value is not the entry script.
 _NODE_VALUE_OPTIONS = frozenset(
     {
         "--input-type",
         "--title",
-        "--env-file",
-        "-C",
-        "--conditions",
         "--inspect-port",
         "--redirect-warnings",
         "--diagnostic-dir",
@@ -246,16 +267,21 @@ class _Segment:
 
 
 def _lex(command: str) -> list[str]:
-    lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&")
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    # Backslashes stay literal: Windows paths use them, and continuation lines are joined before
-    # lexing.
-    lexer.escape = ""
-    try:
-        return list(lexer)
-    except ValueError:  # unbalanced quotes: split on whitespace and operators instead
-        return re.findall(r"[;&|()<>]+|[^\s;&|()<>]+", command)
+    """Split a command as a shell does: into words, without their quotes, and operators.
+
+    Backslashes stay literal: Windows paths use them, and continuation lines are joined before
+    this. ``shlex`` can be set up to give the same pieces, but it reads one character at a time
+    and needs half a minute for a script line of 1 MB.
+    """
+    pieces: list[str] = []
+    for match in _PIECE_RE.finditer(command):
+        piece = match.group()
+        if '"' in piece or "'" in piece:
+            if len(piece) == 1:  # unbalanced quotes: split on whitespace and operators instead
+                return re.findall(r"[;&|()<>]+|[^\s;&|()<>]+", command)
+            piece = _QUOTED_PART_RE.sub(lambda part: part.group(1) or part.group(2) or "", piece)
+        pieces.append(piece)
+    return pieces
 
 
 def _segments(command: str) -> list[_Segment]:
@@ -371,13 +397,17 @@ class _Follower:
         scripts: Mapping[str, Any],
         manifest_text: str,
         manifest_path: str,
+        deadline: Deadline,
     ) -> None:
         self.files = files
+        self.modules = ModuleLoading(files, deadline)
+        self.deadline = deadline
         self.root = root
         self.scripts = scripts
         self.manifest_text = manifest_text
         self.manifest_path = manifest_path
         self.observations: list[Observation] = []
+        self._counts: Counter[tuple[str, str]] = Counter()
         self._followed: set[str] = set()
         self._reported: set[tuple[str, str, str]] = set()
         self._out_of_budget = False
@@ -385,6 +415,9 @@ class _Follower:
     # Recording
 
     def add(self, kind: str, path: str, line: int, excerpt: str, detail: str) -> None:
+        self._counts[kind, path] += 1
+        if self._counts[kind, path] > _MAX_OBSERVATIONS:
+            return
         excerpt = excerpt.strip()[:_EXCERPT_CHARS]
         self.observations.append(
             Observation(kind, path, line, excerpt, True, detail, capability=None)
@@ -392,7 +425,7 @@ class _Follower:
 
     def report(self, kind: str, target: str, where: _Where) -> None:
         key = (kind, where.path, target)
-        if key not in self._reported:
+        if key not in self._reported and self._counts[kind, where.path] < _MAX_OBSERVATIONS:
             self._reported.add(key)
             self.add(kind, where.path, where.line, where.excerpt, target)
 
@@ -457,6 +490,7 @@ class _Follower:
 
     def command(self, command: str, where: _Where, flavour: str) -> list[tuple[str, str]]:
         """Classify and follow one logical command line; return the here-documents it reads."""
+        self.deadline.check()
         for kind, detail in _classify(command):
             self.add(kind, where.path, where.line, where.excerpt, detail or where.hook)
         segments = _segments(command)
@@ -474,6 +508,7 @@ class _Follower:
     # One command
 
     def segment(self, segment: _Segment, where: _Where) -> tuple[str, str] | None:
+        self.node_options(segment.words, where)
         raw, name, args = _program(segment.words)
         if not name:
             return None
@@ -525,9 +560,36 @@ class _Follower:
                         self.run_as(argument, reader, where)
         return None
 
+    def node_options(self, words: list[str], where: _Where) -> None:
+        """Options that a command gives to every node started after it, as in NODE_OPTIONS=..."""
+        first = next((i for i, word in enumerate(words) if _NODE_OPTIONS_RE.search(word)), None)
+        if first is None:
+            return
+        # The value can be one quoted word, several words, or stand after a separate "=".
+        given = _NODE_OPTIONS_RE.sub(" ", " ".join(words[first:])).split()
+        for index, word in enumerate(given):
+            option, has_value, value = word.partition("=")
+            following = given[index + 1] if index + 1 < len(given) else ""
+            self.node_option(option, value if has_value else following, where)
+
+    def node_option(self, option: str, value: str, where: _Where) -> None:
+        """Follow an option of node that decides which code runs."""
+        if option in _NODE_PRELOAD and value:
+            self.load_module(value, where)  # preloads run before the entry script
+        elif option in _NODE_CONDITIONS and value.startswith(TYPES_CONDITION):
+            self.report(KIND_SCRIPT_RUNS_UNREADABLE, f"files for the condition {value}", where)
+        elif option in _NODE_OPTION_FILES or option == _NODE_DEFAULT_OPTION_FILE[0]:
+            name = value if option in _NODE_OPTION_FILES else _NODE_DEFAULT_OPTION_FILE[1]
+            path = self.files.inside(self.root, name)
+            for copy in self.files.copies(path) if path else ():
+                if "env" not in option or _NODE_OPTIONS_RE.search(copy.source()):
+                    self.report(KIND_SCRIPT_RUNS_UNREADABLE, f"options in {copy.path}", where)
+
     def node(self, args: list[str], where: _Where) -> str | None:
         index = 0
         entry = None
+        entry_is_url = False
+        unsure = False  # whether the next word is the value of an option
         while index < len(args):
             argument = args[index]
             if argument == "--":
@@ -543,24 +605,37 @@ class _Follower:
             if option in _NODE_INLINE:
                 self.inline_js(value if has_value else following, where)
                 return None
-            if option in _NODE_PRELOAD or option == "--run" or option in _NODE_VALUE_OPTIONS:
-                given = value if has_value else following
-                if not has_value:
-                    index += 1
-                if option in _NODE_PRELOAD and given:
-                    self.load_module(given, where)  # preloads run before the entry script
-                elif option == "--run" and given:
-                    self.package_script(given, where)
-                    return None
-            index += 1
+            given = value if has_value else following
+            takes_value = (
+                option == "--run"
+                or option in _NODE_PRELOAD
+                or option in _NODE_CONDITIONS
+                or option in _NODE_OPTION_FILES
+                or option in _NODE_VALUE_OPTIONS
+            )
+            if option == "--run" and given:
+                self.package_script(given, where)
+                return None
+            self.node_option(option, given if takes_value else "", where)
+            entry_is_url = entry_is_url or option == "--entry-url"
+            unsure = not (has_value or takes_value or _NODE_FLAG_RE.match(option))
+            index += 1 if has_value or not takes_value else 2
         if entry is None:
             return "js"
-        target = self.files.resolve(self.files.inside(self.root, entry))
+        target = self.program_file(entry, entry_is_url)
         if target:
             self.run_js(target, where)
         else:
             self.report(KIND_SCRIPT_RUNS_EXTERNAL, entry, where)
+        if unsure and index + 1 < len(args):
+            target = self.program_file(args[index + 1])
+            if target:
+                self.run_js(target, where)
         return None
+
+    def program_file(self, argument: str, is_url: bool = False) -> str | None:
+        argument = url_path(argument) if is_url else argument
+        return self.files.resolve(self.files.inside(self.root, argument))
 
     def posix_shell(self, args: list[str], where: _Where) -> str | None:
         index = 0
@@ -704,8 +779,10 @@ class _Follower:
         if not self.claim(f"js:{target}", where):
             return
         if not self.files.readable(target):
+            # Worth a warning even if it can be analysed: hooks have no reason to run such files.
             self.report(KIND_SCRIPT_RUNS_UNREADABLE, target, where)
-            return
+            if not self.files.runnable(target):
+                return
         for copy in self.files.copies(target):
             self.add(KIND_SCRIPT_RUNS_JS, copy.path, 0, where.excerpt, where.hook)
 
@@ -721,23 +798,20 @@ class _Follower:
 
     def load_module(self, specifier: str, where: _Where) -> None:
         """A module loaded from the package root, by a preload option or by inline code."""
-        normal = specifier.replace("\\", "/")
-        if is_relative_specifier(specifier):
-            folder_only = normal in (".", "..") or normal.endswith("/")
-            path = self.files.inside(self.root, specifier)
-            target = self.files.resolve(path, folder_only=folder_only)
-            if target:
-                self.run_js(target, where)
-            else:
-                self.report(KIND_SCRIPT_RUNS_EXTERNAL, specifier, where)
-        elif normal.startswith("/") or re.match(r"^[A-Za-z]:", normal):
+        if is_data_url(specifier):
+            self.inline_js(f"import({json.dumps(specifier)})", where)
+            return
+        targets = self.modules.loaded_by(self.root, specifier)
+        for target in sorted(targets):
+            self.run_js(target, where)
+        for module in sorted(self.modules.builtins_for(self.root, specifier)):
+            self.inline_js(f"import({json.dumps(module)})", where)
+        # Any other name without a file here is a dependency, which is a package with its own
+        # scan, or a module of Node.
+        if not targets and (
+            is_relative_specifier(specifier) or self.modules.leaves_package(self.root, specifier)
+        ):
             self.report(KIND_SCRIPT_RUNS_EXTERNAL, specifier, where)
-        else:
-            # A bare name is a bundled package, a dependency or a built-in; only the first is in
-            # this archive. Dependencies are separate packages with their own scan.
-            target = self.files.resolve_package(self.root, specifier)
-            if target:
-                self.run_js(target, where)
 
     def inline(self, code: str, reader: str, where: _Where) -> None:
         if reader == "js":
@@ -751,11 +825,12 @@ class _Follower:
         if not code.strip() or not self.claim(f"inline:{digest}", where):
             return
         start = where.line if first_line is None else first_line
-        analysis = analyse_js(where.path, code)
+        analysis = analyse_js(where.path, code, deadline=self.deadline)
         for o in analysis.observations:
             line = start + o.line - 1 if start else 0
             self.observations.append(replace(o, line=line, in_script=True))
-        for specifier in [*analysis.relative_requires, *analysis.package_requires]:
+        loaded = [*analysis.relative_requires, *analysis.package_requires, *analysis.worker_files]
+        for specifier in loaded:
             self.load_module(specifier, where)
 
     def nested(self, command: str, flavour: str, where: _Where) -> None:
@@ -782,12 +857,14 @@ def analyse_scripts(
     root: str,
     files: Mapping[str, str | None] | PackageFiles,
     has_binding_gyp: bool,
+    deadline: Deadline = NO_DEADLINE,
 ) -> list[Observation]:
     """Observations for every install hook in one package.json, and for what the hooks run.
 
     ``root`` is the folder of this package.json (a bundled dependency has its own). ``files``
     holds the package's files; a plain mapping of path to text (None when not read) also works.
-    Observations inside a followed script file carry that file's path and line numbers.
+    Observations inside a followed script file carry that file's path and line numbers. At the
+    deadline the result is what was found so far.
     """
     hooks = install_hooks(manifest)
     scripts = manifest.get("scripts")
@@ -797,12 +874,14 @@ def analyse_scripts(
         scripts if isinstance(scripts, dict) else {},
         manifest_text,
         manifest_path,
+        deadline,
     )
     for hook, command in hooks.items():
         line = hook_line(manifest_text, hook)
         # Everything an install hook does is install-time behaviour, hence in_script=True.
         follower.add(KIND_HOOK, manifest_path, line, command, hook)
-        follower.text(command, manifest_path, line, hook, "posix", 0, single_line=True)
+        with suppress(OutOfTime):  # the other hooks are still listed
+            follower.text(command, manifest_path, line, hook, "posix", 0, single_line=True)
 
     observations = follower.observations
     _mark_download_then_run(observations)

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from boomstack.acquisition.fetch import FetchError
+from boomstack.deadline import OutOfTime
 from boomstack.policy.engine import load_policy
 from boomstack.report import (
     SCHEMA,
@@ -21,7 +22,7 @@ from boomstack.report import (
     terminal_safe,
 )
 from boomstack.scan import classify_target, run_scan
-from tests.conftest import REGISTRY, FakeFetcher, packument, serve
+from tests.conftest import REGISTRY, ExpiresAfter, FakeFetcher, packument, serve
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest
 from tests.fixtures.report_sample import SAMPLE_PATH, sample_report
 
@@ -203,6 +204,78 @@ def test_incomplete_scan_says_why(config, tmp_path):
     assert report["risk"]["band"] == "unknown"
     assert report["risk"]["incomplete_reasons"] == ["reading the archive stopped at a safety limit"]
     assert {s["id"]: s["status"] for s in report["stages"]}["risk"] == "warn"
+
+
+@pytest.mark.parametrize(
+    ("archive", "reason"),
+    [
+        (build("bs-fixture-benign")[:-20], "the archive is damaged or not well formed"),
+        (make_tgz([Member("package/index.js")]), "the archive has no package.json at its root"),
+        (make_tgz([Member("package/package.json", b"[]")]), "package.json could not be read"),
+    ],
+    ids=["cut short", "no manifest", "bad manifest"],
+)
+def test_an_archive_that_was_not_read_completely_says_why(config, tmp_path, archive, reason):
+    report = local_report(config, tmp_path, "package", data=archive)
+    assert report["risk"]["band"] == "unknown"
+    assert reason in report["risk"]["incomplete_reasons"]
+
+
+@pytest.mark.parametrize(("mode", "action"), [("developer", "warn"), ("ci", "block")])
+def test_an_unread_manifest_inside_the_package_is_never_allowed(config, tmp_path, mode, action):
+    bundled = Member("package/node_modules/dep/package.json", b"[" * 1_000 + b"]" * 1_000)
+    data = make_tgz([Member("package/package.json", manifest("p")), bundled])
+    report = local_report(config, tmp_path, "package", mode, data=data)
+    assert_contract(report)
+    assert (report["risk"]["band"], report["decision"]["action"]) == ("unknown", action)
+    reason = "a package.json inside the package could not be read"
+    assert report["risk"]["incomplete_reasons"] == [reason]
+    (stage,) = [s for s in report["stages"] if s["id"] == "features"]
+    assert (stage["status"], "1 package.json not read" in stage["detail"]) == ("warn", True)
+    assert any("install scripts and files that only they name" in n for n in report["limitations"])
+
+
+def test_a_scan_that_ran_out_of_time_says_so(config, tmp_path, monkeypatch):
+    def report_after(checks):
+        deadline = ExpiresAfter(checks)
+        monkeypatch.setattr("boomstack.scan.Deadline", lambda seconds: deadline)
+        report = local_report(config, tmp_path, "bs-fixture-install-remote")
+        assert_contract(report)
+        return report, deadline.checked
+
+    whole, checks = report_after(10**9)
+    limit = "The scan stopped at its time limit of 300 seconds"
+    assert not any(note.startswith(limit) for note in whole["limitations"])
+
+    unread, _ = report_after(0)
+    assert unread["risk"]["incomplete_reasons"] == [
+        "the time limit was reached while reading the archive"
+    ]
+    unanalysed, _ = report_after(checks - 1)
+    assert unanalysed["risk"]["incomplete_reasons"] == [
+        "the time limit was reached before all code was analysed"
+    ]
+    assert any(note.startswith(limit) for note in unanalysed["limitations"])
+    features = next(s for s in unanalysed["stages"] if s["id"] == "features")
+    assert features["status"] == "warn"
+    assert features["detail"].endswith("; 1 file not finished in time")
+    assert "incomplete: the time limit was reached" in render_text(unanalysed)
+
+
+def test_an_abandoned_analysis_is_a_failed_stage(config, tmp_path, monkeypatch):
+    def out_of_time(*_):
+        raise OutOfTime
+
+    monkeypatch.setattr("boomstack.evaluate.run_extractor", out_of_time)
+    report = local_report(config, tmp_path, "bs-fixture-benign")
+    assert_contract(report)
+    assert (report["risk"]["band"], report["decision"]["action"]) == ("unknown", "warn")
+    assert report["risk"]["incomplete_reasons"] == [
+        "the time limit was reached before all code was analysed"
+    ]
+    features = next(s for s in report["stages"] if s["id"] == "features")
+    assert features["status"] == "failed"
+    assert not any("acquisition did not finish" in note for note in report["limitations"])
 
 
 def test_registry_scan_is_verified(config):
@@ -436,10 +509,30 @@ def test_render_text_explains_an_unconfirmed_warn(config, tmp_path):
         ("~/pkg.tgz", "local"),
         ("pkg-1.0.0.tgz", "local"),
         ("pkg.tar.gz", "local"),
+        ("https://registry.npmjs.org/express/-/express-5.2.1.tgz", "registry"),
     ],
 )
 def test_classify_target(text, kind):
     assert classify_target(text).kind == kind
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("requests", "registry"),
+        ("requests==2.34.2", "registry"),
+        ("zope.interface", "registry"),
+        ("demo-1.0-py3-none-any.whl", "local"),
+        ("demo-1.0.zip", "local"),
+        ("demo-1.0.TAR.GZ", "local"),
+        ("demo-1.0.tar.xz", "local"),
+        ("./demo", "local"),
+        ("https://files.pythonhosted.org/packages/demo-1.0.tar.gz", "registry"),
+        ("demo @ file:///srv/demo-1.0-py3-none-any.whl", "registry"),
+    ],
+)
+def test_classify_target_for_pip(text, kind):
+    assert classify_target(text, "pip").kind == kind
 
 
 def test_a_bare_word_is_never_a_file(tmp_path, monkeypatch):

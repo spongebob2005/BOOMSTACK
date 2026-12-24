@@ -7,7 +7,6 @@ the check that needed it has nothing to work with; translating never raises.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
 from typing import Any
 
 from ...models import HistorySource, PackageHistory, Release, Timestamp
@@ -21,12 +20,12 @@ def package_history(packument: Mapping[str, Any], version: str) -> PackageHistor
     listed = entry.get("maintainers")
     maintainers = packument.get("maintainers")
     return PackageHistory(
-        release=Release(version, _timestamp(times.get(version)), publisher),
+        release=Release(version, Timestamp.read(times.get(version)), publisher),
         releases=tuple(
-            Release(v, _timestamp(times.get(v)), _account(_table(e).get("_npmUser")))
+            Release(v, Timestamp.read(times.get(v)), _account(_table(e).get("_npmUser")))
             for v, e in versions.items()
         ),
-        created=_timestamp(times.get("created")),
+        created=Timestamp.read(times.get("created")),
         maintainers=len(maintainers) if isinstance(maintainers, list) else None,
         publisher_is_maintainer=any(_account(m) == publisher for m in listed)
         if publisher is not None and isinstance(listed, list)
@@ -62,14 +61,3 @@ def _names_repository(entry: Any) -> bool | None:
     if value is None:
         return False
     return bool(value.strip()) if isinstance(value, str) else None
-
-
-def _timestamp(value: Any) -> Timestamp | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        moment = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    # Without a timezone it cannot be compared with the scan's clock.
-    return Timestamp(moment, value) if moment.tzinfo is not None else None

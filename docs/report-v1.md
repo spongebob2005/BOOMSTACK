@@ -20,7 +20,7 @@ section populated).
 | `tool` | object | `{ name: "boomstack", version }` |
 | `command` | `"scan" \| "install"` | |
 | `mode` | `"developer" \| "ci"` | |
-| `package_manager` | `"npm"` | The one that would install the package; present even when `package` is null. `"bun"` and `"pip"` are reserved. Reports written before this field was added do not have it |
+| `package_manager` | `"npm" \| "pip"` | The one that would install the package; present even when `package` is null. `"bun"` is reserved. Reports written before this field was added do not have it |
 | `target` | object | `{ kind: "registry" \| "local", spec: string \| null, path: string \| null }` |
 | `package` | object \| null | null only if resolution failed (6.2) |
 | `stages` | array | Ordered pipeline stages (6.3); always all ids, in order |
@@ -36,7 +36,7 @@ section populated).
 
 ### 6.2 `package`
 
-`ecosystem` (`"npm"`; `"pypi"` is reserved), `name`, `version` (exact), `registry` (URL or null for local), `tarball_url` (or null),
+`ecosystem` (`"npm"` or `"pypi"`), `name`, `version` (exact), `registry` (URL or null for local), `tarball_url` (or null),
 `integrity` (SSRI string), `integrity_source` (`"registry" | "computed"`), `integrity_verified` (bool; false
 for local files and for mismatches), `sha256`, `size_bytes`, `file_count`.
 
@@ -173,7 +173,9 @@ text above leaves a choice:
   (https://osv.dev). An advisory with a `MAL-` id (OpenSSF malicious packages) or tagged CWE-506
   (embedded malicious code) gives an `advisory.known_malicious` finding (critical, plugin id
   `known-malicious`); the tarball is then not downloaded, `acquisition` is `skipped` and the default
-  policy blocks with rule `block-known-malicious`. Other advisories give one
+  policy blocks with rule `block-known-malicious`. An advisory without either mark whose first sentences
+  say that the release was malicious gives an `advisory.describes_malware` finding (high), which the
+  default policy turns into a warning, or a block in CI; the package is still scanned. Other advisories give one
   `advisory.vulnerable` finding (info, not scored). A lookup that fails makes the stage `failed`,
   adds an `advisory.unreachable` or `advisory.invalid_answer` finding (info) and leaves the scan
   incomplete; the package is still downloaded and analysed. When OSV cannot be reached, a cached
@@ -182,6 +184,36 @@ text above leaves a choice:
   that cannot be read (`advisory.invalid_answer`) is never replaced by a cached one. A local file is never
   looked up (stage `skipped`), and the stage is `disabled` when the lookup is turned off in
   configuration. Advisory findings cannot be waived by a policy exception.
+- **Time limit.** Gathering evidence stops after `limits.scan_timeout_s` seconds. A download that was cut
+  off is a `failed` stage with an `acquisition.out_of_time` finding (high), and an archive that was not
+  read to its end has an `analysis.out_of_time` finding (info). When the analysis was cut off, the
+  `features` stage is `warn` and its `detail` counts the files, or `failed` if it gave no result at all.
+  In every case `risk.complete` is false and `incomplete_reasons` names the time limit.
+- **Archives that tools read differently.** An `archive.invalid` finding (high) covers an archive that
+  cannot be read, and one with entries that npm or pip could read differently from the scan, such as files
+  after an empty or damaged block, or a path such as `package//package.json`. Its excerpt says what was
+  found, and the scan is incomplete. Paths that differ only in upper and lower case are an
+  `archive.duplicate_entry` finding (medium), and every copy is analysed.
+- **Python packages.** With `scan --pm pip`, `package.tarball_url` is the wheel or source distribution that
+  was scanned, `integrity` is the sha256 digest from PyPI as an SRI string, and `target.spec` is written as
+  for pip (`name==version`). The `resolution` stage's `detail` and `limitations` name the file and the
+  Python it was chosen for. Python code is not analysed yet: `features` is null, its stage is `skipped`,
+  `risk.complete` is false and `incomplete_reasons` says so. Additional findings, all info and not scored
+  unless noted: `release.yanked` (withdrawn from PyPI), `manifest.identity_mismatch` (high: the file names
+  another project or version), `manifest.python_unsupported` (the file asks for another Python than the
+  index says), `manifest.missing` (no metadata; high if pip could not install the file at all) and
+  `archive.unsupported` (a format that is not read). All but the first leave the scan incomplete.
+- **Which files are analysed.** For npm, every `.js`, `.cjs` and `.mjs` file, and under any name the files that
+  `main`, `bin`, `exports` and `imports` point to and those that analysed code loads by a constant name.
+  Such a name is looked up as Node does it, in every `package.json` that applies to the code. If a file is
+  too large to read, or one of those `package.json` files or that of a bundled package cannot be read, the
+  scan is incomplete. A name that code puts together while it runs is not followed, and commands written
+  in another language are read as JavaScript only.
+- **JavaScript that the parser cannot follow.** A file with syntax errors, or with syntax that Node can read
+  in another way than the parser does, gets a pattern search as well (`code.parse_errors`, info). If it
+  runs at install time, that is a `hooks.runs_unreadable` finding (high) too. So are files that hold more
+  options for `node`, such as one with `NODE_OPTIONS` for `--env-file`. Code that an install script loads
+  from outside the package is a `hooks.runs_external` finding (medium).
 - **Stages.** Reading the archive is part of `acquisition`. `rules` is timed together with `risk`, so
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
   `audit` is `ok` when the CLI wrote the audit event (its `detail` names the event id) and `failed`

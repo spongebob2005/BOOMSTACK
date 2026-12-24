@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from ..config import Limits
+from ..deadline import Deadline, run_until
 from ..models import ArchiveContents, FeatureSet
 from .schema import Observation
 
@@ -17,10 +17,10 @@ from .schema import Observation
 _STACK_MB_PER_FILE_MB = 64
 _MAX_STACK_MB = 255  # Python accepts less than 256 MB on Windows; enough for a 15 MB file
 _MB = 1024 * 1024
-# How often the wait for the analysis looks for Ctrl+C, which a plain join would hold back.
-_WAKE_S = 0.1
-# The stack size for new threads is one setting for the whole process.
-_STACK_SIZE_LOCK = threading.Lock()
+# Extractors stop at the deadline by themselves and return what they have. This is how long they
+# get to do so before the scan goes on without any result from them. The parser can work through
+# 2 MB of hostile source for some 20 s without a point at which it could be stopped.
+_GRACE_S = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,43 +30,29 @@ class Extraction:
     observations: tuple[Observation, ...]
     script_files: frozenset[str]  # archive paths of the code that runs at install time
     manifest: Mapping[str, Any] | None  # the manifest an installer keeps (last copy)
-    parse_errors: tuple[str, ...] = ()  # parsed with a tree that contained syntax errors
+    parse_errors: tuple[str, ...] = ()  # the parser could not follow them; also searched by regex
     regex_only: tuple[str, ...] = ()  # too large or not parseable: regex pass only
     files_analysed: int = 0
     files_without_text: tuple[str, ...] = ()  # code that was not read (limits)
+    unread_manifests: tuple[str, ...] = ()  # an installer may still read them and act on them
+    unfinished: tuple[str, ...] = ()  # not analysed, or only partly: the scan ran out of time
 
 
 def run_extractor(
-    extractor: Callable[[ArchiveContents, Limits], Extraction],
+    extractor: Callable[[ArchiveContents, Limits, Deadline], Extraction],
     contents: ArchiveContents,
     limits: Limits,
+    deadline: Deadline,
 ) -> Extraction:
     """Run ``extractor`` with enough stack for the deepest source the size limits let through.
 
-    Only a new thread can be given a larger stack. Whatever the extractor raises is raised here.
+    Whatever the extractor raises is raised here, and ``OutOfTime`` if it does not stop in time.
     """
-    results: list[Extraction] = []
-    errors: list[BaseException] = []
-
-    def work() -> None:
-        try:
-            results.append(extractor(contents, limits))
-        except BaseException as exc:
-            errors.append(exc)
-
     stack_mb = min(limits.max_file_mb * _STACK_MB_PER_FILE_MB, _MAX_STACK_MB)
-    # A daemon, so that an interrupted scan does not wait for the analysis to finish.
-    worker = threading.Thread(target=work, name="extractor", daemon=True)
-    # Without the lock, two scans starting together could each restore the other's size: one
-    # would run with the small default stack, or every later thread would get the large one.
-    with _STACK_SIZE_LOCK:
-        default = threading.stack_size(stack_mb * _MB)
-        try:
-            worker.start()
-        finally:
-            threading.stack_size(default)
-    while worker.is_alive():
-        worker.join(_WAKE_S)
-    if errors:
-        raise errors[0]
-    return results[0]
+    return run_until(
+        deadline,
+        lambda: extractor(contents, limits, deadline),
+        name="extractor",
+        grace_s=_GRACE_S,
+        stack_bytes=stack_mb * _MB,
+    )

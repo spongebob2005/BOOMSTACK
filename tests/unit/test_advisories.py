@@ -5,6 +5,7 @@ uses the network.
 """
 
 import json
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import get_args
@@ -14,6 +15,7 @@ import requests
 
 from boomstack.advisories import (
     OSV_QUERY_URL,
+    Advisory,
     AdvisoryCache,
     AdvisoryResult,
     InvalidAnswer,
@@ -21,6 +23,7 @@ from boomstack.advisories import (
     parse_osv_page,
 )
 from boomstack.config import ConfigError, load_config
+from boomstack.deadline import NO_DEADLINE, Deadline
 from boomstack.models import Ecosystem, PackageIdentity
 from boomstack.policy.engine import PolicyError, is_waivable, load_policy
 from boomstack.report import build_report, render_text
@@ -72,17 +75,38 @@ class FakeSession:
         return answer
 
 
-def client(*answers, cache=None, max_age=timedelta(hours=168), now=NOW):
+def client(*answers, cache=None, max_age=timedelta(hours=168), now=NOW, deadline=NO_DEADLINE):
     session = FakeSession(*answers)
     osv = OsvClient(
         connect_timeout_s=5,
         read_timeout_s=30,
+        deadline=deadline,
         cache=cache,
         cache_max_age=max_age,
         session=session,
         clock=lambda: now,
     )
     return osv, session
+
+
+def slow_client(deadline, connect_timeout_s=5, read_timeout_s=30, cache=None):
+    """OSV sends one byte of its answer now and then, so no wait for the next one is ever long."""
+
+    class DrippingResponse(FakeResponse):
+        def iter_content(self, size):
+            while True:
+                time.sleep(0.01)
+                yield b" "
+
+    return OsvClient(
+        connect_timeout_s=connect_timeout_s,
+        read_timeout_s=read_timeout_s,
+        deadline=deadline,
+        cache=cache,
+        cache_max_age=timedelta(hours=168),
+        session=FakeSession(DrippingResponse()),
+        clock=lambda: NOW,
+    )
 
 
 # Reading OSV answers
@@ -100,11 +124,79 @@ def test_malware_is_recognised_by_mal_id_or_by_cwe_506():
     assert crossenv[0].summary == "crossenv is malware"
 
 
+def test_recorded_answers_for_pypi_are_read_the_same_way():
+    num2words, _ = parse_osv_page(json.loads(recorded("pypi-num2words-0.5.15")))
+    assert {a.id for a in num2words if a.malicious} == {"MAL-2025-6794", "GHSA-jxr6-qrxx-2ph2"}
+    # This record has neither a "MAL-" id nor a weakness type.
+    [ultralytics], _ = parse_osv_page(json.loads(recorded("pypi-ultralytics-8.3.41")))
+    assert (ultralytics.malicious, ultralytics.describes_malware) == (False, True)
+
+
 def test_ordinary_vulnerabilities_are_not_malware():
     lodash, token = parse_osv_page(json.loads(recorded("lodash-4.17.15")))
     assert len(lodash) == 5 and not any(a.malicious for a in lodash)
     assert token is None
     assert parse_osv_page(json.loads(recorded("express-5.2.1"))) == ([], None)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A number of releases of ultralytics contained malicious crypto miner software.",
+        "Two telnyx versions published containing credential harvesting malware",
+        "aiocpa 0.1.13 contains credential harvesting code",
+        "A single post-release of dydx-v4-client contained obfuscated multi-stage loader",
+        "`exotel` project on PyPI compromised, malicious release made",
+        "Compromise of PyTorch Lightning PyPi Package Versions",
+        "Telnyx has malicious code in PyPI versions 4.87.1 and 4.87.2",
+        "Trojanized pantheon-agents 0.6.1 and 0.6.2 on PyPI ship a credential stealer",
+        "Embedded Malicious Code in ctx",
+        "Code-execution backdoor in marcador",
+        "Malware package cipherbcrypt",
+        "Malicious Package in ember-power-timepicker",
+        "Malicious npm package: discord-fix",
+        "Modified package published to npm, containing malware that exfiltrates private keys",
+        "crossenv is malware",
+    ],
+)
+def test_the_wording_of_an_advisory_can_describe_a_malicious_release(text):
+    assert Advisory("PYSEC-2024-154", text).describes_malware
+    # Many advisories of Python's database have a description but no summary.
+    page = {"vulns": [{"id": "PYSEC-2024-154", "summary": " ", "details": text + " More."}]}
+    ((advisory,), _) = parse_osv_page(page)
+    assert advisory.describes_malware and not advisory.malicious
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "Requests vulnerable to .netrc credentials leak via malicious URLs",
+        "PyArrow: Arbitrary code execution when loading a malicious data file",
+        "Malicious package may avoid detection in python auditing",
+        "GuardDog: Unsanitized scan output allows escape injection from malicious package content",
+        "Jinja has a sandbox breakout through malicious filenames",
+        "An attacker can embed malicious code in a pickle file and bypass the scan",
+        "OpenClaw has an Arbitrary Malicious Code Execution Vulnerability",
+        "PDM Trojan Lockfile",
+        "Malicious users could abuse Sydent to control the content of invitation emails",
+        "Pipenv's requirements.txt parsing allows malicious index url in comments",
+        # Further down, a description says what an attacker could do.
+        "A path traversal weakness. " * 12 + "The archive contains malicious code.",
+    ],
+)
+def test_an_attack_on_a_package_is_not_a_malicious_package(text):
+    ((advisory,), _) = parse_osv_page({"vulns": [{"id": "GHSA-a-b", "details": text}]})
+    assert not advisory.describes_malware
+    assert not Advisory("GHSA-a-b", text).describes_malware
+
+
+def test_a_classified_advisory_is_not_also_counted_by_its_wording():
+    text = "Malicious code in demo (PyPI)"
+    result = AdvisoryResult("ok", (Advisory("MAL-2026-1", text), Advisory("PYSEC-2026-1", text)))
+    assert [a.id for a in result.malicious] == ["MAL-2026-1"]
+    assert [a.id for a in result.suspected] == ["PYSEC-2026-1"]
+    assert result.vulnerable == ()
 
 
 @pytest.mark.parametrize(
@@ -116,6 +208,7 @@ def test_ordinary_vulnerabilities_are_not_malware():
         {"vulns": [{"summary": "no id"}]},
         {"vulns": [{"id": "MAL-1<script>"}]},
         {"vulns": [{"id": "GHSA-a-b", "summary": 3}]},
+        {"vulns": [{"id": "GHSA-a-b", "summary": "s", "details": 3}]},
         {"vulns": [{"id": "GHSA-a-b", "database_specific": []}]},
         {"vulns": [{"id": "GHSA-a-b", "database_specific": {"cwe_ids": "CWE-506"}}]},
         {"vulns": [{"id": "GHSA-a-b", "database_specific": {"cwe_ids": [506]}}]},
@@ -347,6 +440,25 @@ def test_a_cache_that_cannot_be_written_does_not_fail_the_lookup(tmp_path):
     assert osv.lookup(npm_package("express", "5.2.1")).status == "ok"
 
 
+def test_a_lookup_that_never_ends_is_a_failed_one():
+    started = time.monotonic()
+    result = slow_client(NO_DEADLINE, 0.05, 0.05).lookup(npm_package("express", "5.2.1"))
+    assert time.monotonic() - started < 5
+    assert (result.status, result.failure_signal) == ("failed", "advisory.unreachable")
+    assert result.detail == "OSV did not answer in time"
+
+
+def test_a_lookup_ends_with_the_scan_and_the_cache_can_stand_in(tmp_path):
+    express = npm_package("express", "5.2.1")
+    result = slow_client(Deadline(0.1)).lookup(express)
+    assert (result.status, result.detail) == ("failed", "the time limit for the scan was reached")
+    cache = AdvisoryCache(tmp_path / "osv-cache.json")
+    cache.store(express, [], NOW)
+    result = slow_client(Deadline(0.1), cache=cache).lookup(express)
+    assert result.status == "ok"
+    assert "used because the time limit for the scan was reached" in result.detail
+
+
 # The lookup inside a scan
 
 
@@ -413,6 +525,36 @@ def test_known_vulnerabilities_are_reported_but_not_scored(config):
     (finding,) = [f for f in report["findings"] if f["signal_id"] == "advisory.vulnerable"]
     assert (finding["severity"], finding["contribution"]) == ("info", 0.0)
     assert report["decision"]["action"] == "allow"
+
+
+@pytest.mark.parametrize(("mode", "action"), [("developer", "warn"), ("ci", "block")])
+def test_an_advisory_that_describes_malware_is_a_warning(config, mode, action):
+    advisory = Advisory("PYSEC-2024-154", "Releases of demo contained malicious code.")
+    lookup = StaticAdvisories(AdvisoryResult("ok", (advisory,)))
+    _, report, fetcher = registry_scan(config, "bs-fixture-benign", advisories=lookup, mode=mode)
+    assert report["decision"]["action"] == action
+    assert report["risk"]["complete"]  # scanned like any other package
+    assert len(fetcher.requests) == 2
+    (finding,) = [f for f in report["findings"] if f["family"] == "advisory"]
+    assert finding["signal_id"] == "advisory.describes_malware"
+    assert finding["severity"] == "high"
+    assert finding["evidence"][0]["excerpt"] == advisory.summary
+    assert "describes bs-fixture-benign@1.0.0 as malicious (PYSEC-2024-154)" in render_text(report)
+
+
+def test_the_wording_is_judged_again_when_an_answer_comes_from_the_cache(tmp_path):
+    body = {"vulns": [{"id": "PYSEC-2024-154", "details": "demo 1.0 contained malware."}]}
+    cache = AdvisoryCache(tmp_path / "cache.json")
+    osv, _ = client(
+        FakeResponse(body=json.dumps(body).encode()),
+        requests.ConnectionError(),
+        cache=cache,
+    )
+    identity = npm_package("demo", "1.0.0")
+    assert osv.lookup(identity).suspected
+    cached = osv.lookup(identity)
+    assert cached.recorded_at is not None
+    assert cached.suspected
 
 
 def test_a_local_file_is_never_looked_up(config, tmp_path):

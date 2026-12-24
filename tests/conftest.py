@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+from urllib.parse import quote
 
 import pytest
 from hypothesis import HealthCheck, settings
@@ -11,6 +13,7 @@ from boomstack.acquisition.fetch import NotFound
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.advisories import AdvisoryResult
 from boomstack.config import load_config
+from boomstack.deadline import Deadline
 from boomstack.models import PackageIdentity
 
 # Property tests check what the code answers. Hypothesis also times them, and on a busy machine
@@ -50,6 +53,21 @@ class StaticAdvisories:
         return self.result
 
 
+class ExpiresAfter(Deadline):
+    """A deadline that passes at a given check, whatever the machine's speed."""
+
+    def __init__(self, checks: int) -> None:
+        super().__init__(3600)
+        self._allowed = checks
+        self.checked = 0
+
+    def check(self) -> None:
+        self.checked += 1
+        if self.checked > self._allowed:
+            self._end = self._clock()
+        super().check()
+
+
 def packument(name: str, tarballs: dict[str, bytes], latest: str | None = None) -> dict:
     """A minimal full packument whose versions point at the given tarball bytes."""
     versions = {}
@@ -80,6 +98,43 @@ def serve(name: str, tarballs: dict[str, bytes], **kwargs) -> FakeFetcher:
     return FakeFetcher(responses)
 
 
+def simple_index(name: str, files: dict[str, dict]) -> dict:
+    """A project page of PyPI's Simple API; the values override fields of a file's entry."""
+    return {
+        "meta": {"api-version": "1.4"},
+        "name": name,
+        "project-status": {"status": "active"},
+        "files": [
+            {
+                "filename": filename,
+                "url": f"https://files.pythonhosted.org/packages/{quote(filename)}",
+                "hashes": {"sha256": "0" * 64},
+                "requires-python": None,
+                "size": 1000,
+                "upload-time": "2026-05-14T19:25:27.735762Z",
+                "yanked": False,
+                **fields,
+            }
+            for filename, fields in files.items()
+        ],
+    }
+
+
+def serve_pypi(name: str, files: dict[str, bytes], **fields) -> FakeFetcher:
+    """A fetcher that serves a project page and its files; ``fields`` override every entry."""
+    listed = {
+        filename: {"hashes": {"sha256": hashlib.sha256(data).hexdigest()}, **fields}
+        for filename, data in files.items()
+    }
+    page = simple_index(name, listed)
+    responses: dict[str, bytes | Exception] = {
+        f"https://pypi.org/simple/{name}/": json.dumps(page).encode()
+    }
+    for entry in page["files"]:
+        responses[entry["url"]] = files[entry["filename"]]
+    return FakeFetcher(responses)
+
+
 @pytest.fixture
 def config():
     return load_config()
@@ -90,7 +145,7 @@ def no_osv(monkeypatch):
     """Scans in tests never ask OSV: they see a lookup with no advisories unless given their own."""
     monkeypatch.setattr(
         "boomstack.scan.default_advisories",
-        lambda config: StaticAdvisories() if config.advisories.enabled else None,
+        lambda config, deadline: StaticAdvisories() if config.advisories.enabled else None,
     )
 
 

@@ -1,3 +1,4 @@
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -6,7 +7,7 @@ import pytest
 from boomstack.acquisition.unpack import read_archive
 from boomstack.ecosystems.npm.history import package_history
 from boomstack.features.npm_extract import extract
-from boomstack.features.schema import Capability, Observation
+from boomstack.features.schema import KIND_SCRIPT_NETWORK, Capability, Observation
 from boomstack.models import PackageIdentity, PluginFinding, Severity
 from boomstack.plugins.base import AnalysisContext, SkipPlugin, make_finding, run_plugins
 from boomstack.plugins.builtin.code_behaviour import CodeBehaviourPlugin
@@ -160,6 +161,19 @@ def test_install_hooks_on_the_remote_install_fixture(config):
     assert found["hooks.runs_js"].evidence[0].location == "package/install.js"
     assert found["hooks.remote_exec"].evidence[0].location == "package/package.json:6"
     assert all(f.evidence for f in found.values())
+
+
+def test_a_script_with_very_many_findings_does_not_hold_up_the_scan(config):
+    lines = tuple(
+        Observation(KIND_SCRIPT_NETWORK, "package/setup.sh", line, "curl x", True, capability=None)
+        for line in range(1, 200_001)
+    )
+    ctx = context(config)
+    ctx = replace(ctx, extraction=replace(ctx.extraction, observations=lines + lines))
+    started = time.perf_counter()
+    (finding,) = InstallHooksPlugin().analyse(ctx)
+    assert time.perf_counter() - started < 10  # a fraction of a second; an hour if quadratic
+    assert [e.location for e in finding.evidence] == [f"package/setup.sh:{n}" for n in range(1, 6)]
 
 
 def test_no_hooks_no_findings(config):
@@ -412,6 +426,66 @@ def test_version_jump(config):
     doc["versions"]["99.0.0"] = dict(doc["versions"]["2.0.0"])
     doc["time"]["99.0.0"] = iso(50)
     assert "meta.version_jump" in meta(config, doc, version="99.0.0")
+
+
+def released(*versions: tuple[str, float]) -> dict:
+    """A package with these versions, each with its age in days."""
+    return packument(
+        time={"created": iso(4000)} | {version: iso(age) for version, age in versions},
+        versions={version: {} for version, _ in versions},
+    )
+
+
+@pytest.mark.parametrize(
+    ("versions", "reported"),
+    [
+        # A package that counts slowly gets past 50 without a jump.
+        ([("79.0.1", 200), ("80.0.0", 100), ("80.9.0", 5)], False),
+        ([("3.4.8", 200), ("35.0.0", 5)], True),
+        ([("1.0.0", 200), ("10.0.0", 5)], False),
+        ([("1.0.0", 200), ("11.0.0", 5)], True),
+        # The second release after a jump is no better than the first.
+        ([("1.0.0", 200), ("99.0.0", 6), ("99.0.1", 5)], True),
+        ([("1.0.0", 200), ("99.0.0", 60), ("99.0.1", 5)], False),
+        ([("1.0.0", 6), ("20.0.0", 5.5), ("20.0.1", 5)], True),
+        ([("50.0.0", 5)], True),
+        ([("49.0.0", 5)], False),
+        ([("49.0.0", 6), ("50.0.0", 5)], True),
+        # The date of the release (the clock stands in December 2026).
+        ([("2026.1", 5)], False),
+        ([("0.9.0", 200), ("2026.12.19", 5)], False),
+        ([("0.9.0", 200), ("26.12.0", 5)], False),
+        ([("0.9.0", 200), ("25.1", 5)], False),
+        ([("0.9.0", 200), ("202612.0", 5)], False),
+        ([("0.9.0", 200), ("20261219", 5)], False),
+        ([("0.9.0", 200), ("20261219120000", 5)], False),
+        # Numbers that only look like one.
+        ([("0.9.0", 200), ("26.0.0", 5)], True),
+        ([("0.9.0", 200), ("26.13.0", 5)], True),
+        ([("0.9.0", 200), ("26", 5)], True),
+        ([("0.9.0", 200), ("24.6.0", 5)], True),
+        ([("0.9.0", 200), ("2020.1", 5)], True),
+        ([("0.9.0", 200), ("202613.0", 5)], True),
+        ([("0.9.0", 200), ("20261232", 5)], True),
+        ([("0.9.0", 200), ("20269.0", 5)], True),
+        ([("0.9.0", 200), ("9999.0.0", 5)], True),
+        # Every way to write a number.
+        ([("0.9.0", 200), ("99", 5)], True),
+        ([("0.9.0", 200), ("99rc1", 5)], True),
+        ([("0.9.0", 200), ("99+local", 5)], True),
+        ([("0.9.0", 200), ("1!99.0", 5)], True),
+        ([("0.9.0", 200), ("99999999999999999999.0.0", 5)], True),
+        ([("0.9.0", 200), ("9" * 5000 + ".0.0", 5)], False),  # not a version anywhere
+    ],
+)
+def test_a_jump_is_measured_against_how_the_package_counts(config, versions, reported):
+    found = meta(config, released(*versions), version=versions[-1][0])
+    assert ("meta.version_jump" in found) is reported
+
+
+def test_a_high_version_without_a_date_is_reported(config):
+    doc = packument(time={}, versions={"2026.1.0": {}})
+    assert "meta.version_jump" in meta(config, doc, version="2026.1.0")
 
 
 @pytest.mark.parametrize(

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Literal
+from typing import Any, Literal
 
 Ecosystem = Literal["npm", "pypi"]
 PackageManager = Literal["npm", "bun", "pip"]
@@ -119,6 +119,18 @@ class Timestamp:
     at: datetime  # timezone-aware
     text: str  # as the registry wrote it
 
+    @classmethod
+    def read(cls, value: Any) -> Timestamp | None:
+        """A time from a registry's answer, or None if it is not a usable one."""
+        if not isinstance(value, str):
+            return None
+        try:
+            moment = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        # Without a timezone it cannot be compared with the scan's clock.
+        return cls(moment, value) if moment.tzinfo is not None else None
+
 
 @dataclass(frozen=True, slots=True)
 class Release:
@@ -204,11 +216,15 @@ class ArchiveFile:
     # Decoded text, only for files the analysers read and only under the per-file cap. A file with
     # a text extension keeps its text even when its first bytes look like an executable.
     text: str | None = None
+    # The bytes of any other file, within the same limits: Node runs a file as JavaScript whatever
+    # its name says, and only the package's code tells which files those are.
+    data: bytes | None = field(default=None, repr=False)
+    may_be_code: bool = True  # False if its first bytes or its extension rule that out
 
 
 @dataclass(frozen=True, slots=True)
 class ArchiveContents:
-    root: str  # first path component, usually "package"
+    root: str  # the folder that all files lie in, usually "package"; "" if there is none
     files: tuple[ArchiveFile, ...]
     findings: tuple[PluginFinding, ...] = ()  # problems met while reading the archive
     complete: bool = True  # False if a cap stopped reading before the end

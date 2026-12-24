@@ -10,7 +10,7 @@ import json
 from datetime import UTC, datetime
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 
 from boomstack.acquisition.acquire import acquire_registry
@@ -19,13 +19,10 @@ from boomstack.acquisition.integrity import verify
 from boomstack.acquisition.unpack import read_archive
 from boomstack.advisories import AdvisoryCache, InvalidAnswer, OsvClient, parse_osv_page
 from boomstack.config import load_config
+from boomstack.deadline import NO_DEADLINE
+from boomstack.ecosystems.errors import PackageNotFound, RegistryError, VersionNotFound
 from boomstack.ecosystems.npm.history import package_history
-from boomstack.ecosystems.npm.registry import (
-    PackageNotFound,
-    RegistryError,
-    VersionNotFound,
-    resolve,
-)
+from boomstack.ecosystems.npm.registry import resolve
 from boomstack.ecosystems.npm.spec import parse_spec
 from boomstack.features.js_ast import analyse_js
 from boomstack.features.npm_extract import extract
@@ -38,19 +35,11 @@ from boomstack.policy.engine import PolicyError, load_policy
 from boomstack.untrusted import MAX_JSON_DEPTH, parse_json
 from tests.conftest import REGISTRY, FakeFetcher
 from tests.fixtures.build_fixtures import Member, build, make_tgz
+from tests.strategies import FUZZ, json_values
 
 CONFIG = load_config()
 NOW = datetime(2026, 12, 9, tzinfo=UTC)
 BENIGN_TAR = gzip.decompress(build("bs-fixture-benign"))
-FUZZ = settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-
-json_values = st.recursive(
-    st.none() | st.booleans() | st.integers() | st.text(max_size=20),
-    lambda children: (
-        st.lists(children, max_size=4) | st.dictionaries(st.text(max_size=10), children, max_size=4)
-    ),
-    max_leaves=30,
-)
 
 
 def packument_like():
@@ -99,7 +88,7 @@ def test_resolve_only_raises_registry_errors(doc, spec):
 @FUZZ
 @given(url=st.text(max_size=80) | st.from_regex(r"https://[^/]{0,30}/[a-z]{0,10}", fullmatch=True))
 def test_url_check_only_refuses(url):
-    fetcher = RequestsFetcher(REGISTRY, connect_timeout_s=1, read_timeout_s=1)
+    fetcher = RequestsFetcher(REGISTRY, connect_timeout_s=1, read_timeout_s=1, deadline=NO_DEADLINE)
     try:
         fetcher.check_url(url)
     except UrlRefused:
@@ -220,6 +209,33 @@ def test_scan_of_arbitrary_package_text_ends_in_a_decision(scripts, code):
     assert all(o.status != "error" for o in run.outcomes), run.outcomes
 
 
+targets = st.recursive(
+    st.text(alphabet="./*#?%2exp \t\\", max_size=8) | st.sampled_from(["./x.txt", "fs", "p/x"]),
+    lambda inner: (
+        st.lists(inner, max_size=3)
+        | st.dictionaries(st.sampled_from([".", "./*", "./x", "#x", "#*", "node"]), inner)
+    ),
+    max_leaves=8,
+)
+
+
+@FUZZ
+@given(
+    tables=st.fixed_dictionaries({}, optional=dict.fromkeys(["exports", "imports"], targets)),
+    specifier=st.text(alphabet="./*#?%2exp \t:", max_size=8) | st.sampled_from(["#x", "p", "p/x"]),
+)
+def test_any_table_of_modules_ends_in_a_result(tables, specifier):
+    document = {"name": "p", "main": specifier, "scripts": {"install": "node i"}, **tables}
+    code = f"require({json.dumps(specifier)}); new Worker({json.dumps(specifier)})"
+    members = [
+        Member("package/package.json", json.dumps(document).encode()),
+        Member("package/i.js", code.encode()),
+        Member("package/x.txt", b"1"),
+    ]
+    extraction = extract(read_archive(make_tgz(members), CONFIG.limits), CONFIG.limits)
+    assert "package/i.js" in extraction.script_files <= {member.name for member in members}
+
+
 @FUZZ
 @given(doc=packument_like() | json_values, version=st.sampled_from(["1.0.0", "2.0.0", "x"]))
 def test_metadata_plugin_never_fails_on_arbitrary_history(doc, version):
@@ -295,7 +311,9 @@ class _Session:
     body=st.binary(max_size=200) | (osv_like() | json_values).map(lambda d: json.dumps(d).encode()),
 )
 def test_osv_lookup_always_ends_in_a_result(status, body):
-    osv = OsvClient(connect_timeout_s=1, read_timeout_s=1, session=_Session(status, body))
+    osv = OsvClient(
+        connect_timeout_s=1, read_timeout_s=1, deadline=NO_DEADLINE, session=_Session(status, body)
+    )
     result = osv.lookup(PackageIdentity("npm", "express", "5.2.1", REGISTRY))
     assert result.status in ("ok", "failed")
     if result.status == "failed":
@@ -320,6 +338,13 @@ def test_policy_loader_only_raises_policy_errors(text, tmp_path_factory):
         load_policy(path)
     except PolicyError:
         return
+
+
+@pytest.mark.parametrize("text", ["\ufeff{}", "\ufeff{}".encode()])
+def test_a_byte_order_mark_before_json_is_skipped_as_npm_does(text):
+    assert parse_json(text) == {}
+    with pytest.raises(ValueError, match="BOM|Expecting"):
+        parse_json("\ufeff\ufeff{}")
 
 
 @pytest.mark.parametrize(("opening", "closing"), [("[", "]"), ('{"a":', "}")])

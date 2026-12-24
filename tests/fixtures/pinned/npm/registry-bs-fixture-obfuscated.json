@@ -202,7 +202,7 @@
         "in_script": false,
         "counted": true,
         "suppressed_by": null,
-        "explanation": "The code uses _0x-style names produced by obfuscators.",
+        "explanation": "The code uses names that obfuscators produce, such as _0x1a2b or \\u0065val.",
         "evidence": [
           {
             "kind": "file",
@@ -307,7 +307,7 @@
     "",
     "Findings: 2 (1 counted in the score)",
     "  HIGH     obf.identifier_mangling  package/index.js:1",
-    "           The code uses _0x-style names produced by obfuscators.",
+    "           The code uses names that obfuscators produce, such as _0x1a2b or \\u0065val.",
     "           > var _0x3f2a = ['\\x63\\x6f\\x6e\\x73\\x6f\\x6c\\x65', '\\x6c\\x6f\\x67'];",
     "  LOW      obf.byte_string  package/index.js:1  [not counted]",
     "           The code hides text as \\x byte escapes.",

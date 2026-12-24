@@ -1,0 +1,171 @@
+"""Acquire Python packages: the file pip would install from PyPI, or a local file."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from packaging.version import Version
+
+from ..advisories import AdvisoryLookup
+from ..config import Config
+from ..deadline import NO_DEADLINE, Deadline, OutOfTime
+from ..ecosystems.pypi.core_metadata import (
+    CoreMetadata,
+    metadata_findings,
+    missing_metadata,
+    read_core_metadata,
+)
+from ..ecosystems.pypi.filenames import ArchiveType, archive_type
+from ..ecosystems.pypi.history import package_history
+from ..ecosystems.pypi.index import PYPI, Project, fetch_project
+from ..ecosystems.pypi.sdist import read_sdist
+from ..ecosystems.pypi.select import Resolution, resolve
+from ..ecosystems.pypi.spec import ProjectSpec, canonical_name, is_exact_version, is_valid_name
+from ..ecosystems.pypi.target import PythonTarget
+from ..ecosystems.pypi.wheel import read_wheel
+from ..models import ArchiveContents, PackageIdentity, PluginFinding, Severity
+from .archive import MB, finding
+from .fetch import Fetcher, FetchTimedOut
+from .integrity import sha256_sri, verify_sha256
+from .pipeline import (
+    UNKNOWN,
+    Acquisition,
+    LocalFileError,
+    Reading,
+    Release,
+    acquire_file,
+    acquire_release,
+)
+
+_DESCRIBED_AS = {"wheel": "wheel", "sdist": "source distribution"}
+_BUILD_NOTE = (
+    "This is a source distribution: to install it, pip first runs code of the package and of its "
+    "build tools. What that code produces or downloads was not checked."
+)
+
+
+def acquire_pypi(
+    spec: ProjectSpec,
+    config: Config,
+    fetcher: Fetcher,
+    target: PythonTarget,
+    advisories: AdvisoryLookup | None = None,
+    deadline: Deadline = NO_DEADLINE,
+) -> Acquisition:
+    """Find the file pip would install for ``spec`` on ``target``, look it up, download and read it.
+
+    The fetcher and the lookup have the deadline of their own; ``deadline`` limits choosing and
+    reading the file. Raises ``PackageNotFound`` or ``VersionNotFound`` when pip would find nothing.
+    """
+
+    def find_release() -> Release:
+        project = fetch_project(
+            spec.name, fetcher=fetcher, max_bytes=config.limits.max_packument_mb * MB
+        )
+        try:
+            found = resolve(spec, project, target, deadline)
+        except OutOfTime as exc:
+            raise FetchTimedOut("the time limit for the scan was reached") from exc
+        return Release(
+            identity=PackageIdentity("pip", found.name, found.version, PYPI),
+            url=found.file.url,
+            integrity=sha256_sri(found.file.sha256),
+            described_as=_DESCRIBED_AS[found.kind],
+            resolved=f"{spec} -> {found.version}, {found.file.name} for {target.label}",
+            check=lambda data: verify_sha256(data, found.file.sha256),
+            read=lambda data: _read_release(data, project, found, target, config, deadline),
+            findings=_index_findings(found),
+        )
+
+    requested = PackageIdentity("pip", spec.name, UNKNOWN, PYPI)
+    return acquire_release(requested, find_release, config, fetcher, advisories)
+
+
+def _index_findings(found: Resolution) -> tuple[PluginFinding, ...]:
+    if not found.file.yanked:
+        return ()
+    return (
+        finding(
+            "release.yanked",
+            Severity.INFO,  # usually a broken release, which says nothing about its intent
+            f"files[{found.file.name}].yanked",
+            "The file was withdrawn from PyPI. pip installs it only because this exact version was "
+            "asked for.",
+            found.file.yanked_reason or "",
+        ),
+    )
+
+
+def _read_release(
+    data: bytes,
+    project: Project,
+    found: Resolution,
+    target: PythonTarget,
+    config: Config,
+    deadline: Deadline,
+) -> Reading:
+    contents, metadata = _read(data, archive_type(found.file.name), config, deadline)
+    problems = metadata_findings(contents, metadata, found, target)
+    history = None
+    try:
+        history = package_history(project, found, metadata, deadline)
+    except OutOfTime:
+        problems.append(
+            finding(
+                "analysis.out_of_time",
+                Severity.INFO,  # not checked is not the same as risky; the scan is incomplete
+                "files",
+                "The time limit for the scan was reached before the project's history was read.",
+            )
+        )
+    notes = [
+        f"Only {found.file.name} was checked, the file that pip without options would install on "
+        f"{target.label}. Other files of version {found.version}, for other systems or Python "
+        "versions, can differ.",
+    ]
+    if found.kind == "sdist":
+        notes.append(_BUILD_NOTE)
+    return Reading(contents, tuple(problems), not problems, history, tuple(notes))
+
+
+def acquire_local_pypi(path: Path, config: Config, deadline: Deadline = NO_DEADLINE) -> Acquisition:
+    """Read a local wheel or source distribution."""
+    file_type = archive_type(path.name)
+    if file_type is None:
+        raise LocalFileError(
+            f"{path} is not named like a wheel (.whl) or a source distribution (.tar.gz, .zip)"
+        )
+
+    def read(data: bytes) -> tuple[Reading, str, str]:
+        contents, metadata = _read(data, file_type, config, deadline)
+        problems = missing_metadata(contents) if metadata is None else []
+        notes = (_BUILD_NOTE,) if file_type.kind == "sdist" else ()
+        reading = Reading(contents, tuple(problems), not problems, notes=notes)
+        return reading, *_claimed_identity(metadata)
+
+    return acquire_file(path, "pip", config, read)
+
+
+def _read(
+    data: bytes, file_type: ArchiveType, config: Config, deadline: Deadline
+) -> tuple[ArchiveContents, CoreMetadata | None]:
+    if file_type.kind == "wheel":
+        contents = read_wheel(data, config.limits, deadline)
+    else:
+        contents = read_sdist(data, file_type.extension, config.limits, deadline)
+    return contents, read_core_metadata(contents, file_type.kind)
+
+
+def _claimed_identity(metadata: CoreMetadata | None) -> tuple[str, str]:
+    """Name and version from the file's own metadata, or "unknown" if they are not clear."""
+    if metadata is None:
+        return UNKNOWN, UNKNOWN
+    names = {canonical_name(name) if is_valid_name(name) else UNKNOWN for name in metadata.names}
+    versions = {
+        str(Version(version)) if is_exact_version(version) else UNKNOWN
+        for version in metadata.versions
+    }
+    return (
+        names.pop() if len(names) == 1 else UNKNOWN,
+        versions.pop() if len(versions) == 1 else UNKNOWN,
+    )

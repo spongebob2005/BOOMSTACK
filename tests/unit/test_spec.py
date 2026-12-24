@@ -1,8 +1,8 @@
 import pytest
 
+from boomstack.ecosystems.errors import SpecError
 from boomstack.ecosystems.npm.spec import (
     MAX_NAME_LENGTH,
-    SpecError,
     encode_name,
     is_exact_version,
     is_valid_name,

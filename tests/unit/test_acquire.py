@@ -1,16 +1,21 @@
 import json
+import os
 import time
+from pathlib import Path
 
 import pytest
 
-from boomstack.acquisition.acquire import LocalFileError, acquire_local, acquire_registry
+from boomstack.acquisition.acquire import acquire_local, acquire_registry
 from boomstack.acquisition.fetch import (
     FetchError,
+    FetchTimedOut,
     RedirectRefused,
     ResponseTooLarge,
     UrlRefused,
 )
-from boomstack.ecosystems.npm.registry import PackageNotFound, VersionNotFound
+from boomstack.acquisition.pipeline import LocalFileError
+from boomstack.deadline import NO_DEADLINE
+from boomstack.ecosystems.errors import PackageNotFound, VersionNotFound
 from boomstack.ecosystems.npm.spec import parse_spec
 from tests.conftest import REGISTRY, FakeFetcher, packument, serve
 from tests.fixtures.build_fixtures import Member, build, make_tgz
@@ -113,6 +118,17 @@ def test_unreadable_local_file(config, tmp_path):
         acquire_local(tmp_path / "missing.tgz", config)
 
 
+def test_only_a_file_is_read(config, tmp_path):
+    # A device can have no end, and reading a pipe waits for someone to write to it.
+    paths = [tmp_path, Path(os.devnull)]
+    if hasattr(os, "mkfifo"):
+        paths.append(tmp_path / "pipe.tgz")
+        os.mkfifo(paths[-1])
+    for path in paths:
+        with pytest.raises(LocalFileError, match="is not a file"):
+            acquire_local(path, config)
+
+
 @pytest.mark.parametrize("port", ["99999", "abc"])
 def test_malformed_tarball_url_from_the_registry_is_an_incomplete_scan(config, port):
     # The real fetcher, with a fake session that must never be called.
@@ -129,7 +145,9 @@ def test_malformed_tarball_url_from_the_registry_is_an_incomplete_scan(config, p
                 return _Response(json.dumps(doc).encode())
             raise AssertionError(f"unexpected request to {url}")
 
-    fetcher = RequestsFetcher(REGISTRY, connect_timeout_s=1, read_timeout_s=1, session=Session())
+    fetcher = RequestsFetcher(
+        REGISTRY, connect_timeout_s=1, read_timeout_s=1, deadline=NO_DEADLINE, session=Session()
+    )
     result = acquire_registry(parse_spec("bs-fixture-benign"), config, fetcher)
     assert not result.complete
     assert [f.signal_id for f in result.findings] == ["acquisition.host_mismatch"]
@@ -203,6 +221,7 @@ def test_missing_tarball_url_is_an_incomplete_scan(config):
         (ResponseTooLarge("too big"), "archive.limit_exceeded"),
         (RedirectRefused("redirect"), "acquisition.redirect_refused"),
         (UrlRefused("refused"), "acquisition.host_mismatch"),
+        (FetchTimedOut("too slow"), "acquisition.out_of_time"),
     ],
 )
 def test_registry_failures_keep_their_own_signal(config, error, signal):

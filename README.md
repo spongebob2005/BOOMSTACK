@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/status-prototype-FF5A1F" alt="Status: prototype">
   <img src="https://img.shields.io/badge/CLI-Click-4B5563" alt="CLI built with Click">
   <a href="https://www.npmjs.com/"><img src="https://img.shields.io/badge/npm-supported-CB3837?logo=npm&amp;logoColor=white" alt="npm supported"></a>
-  <a href="https://pypi.org/"><img src="https://img.shields.io/badge/PyPI-metadata%20only-3775A9?logo=pypi&amp;logoColor=white" alt="PyPI metadata only"></a>
+  <a href="https://pypi.org/"><img src="https://img.shields.io/badge/PyPI-partial%20scan-3775A9?logo=pypi&amp;logoColor=white" alt="PyPI partial scan"></a>
   <a href="https://github.com/spongebob2005/BOOMSTACK/commits/main"><img src="https://img.shields.io/github/last-commit/spongebob2005/BOOMSTACK?color=2EE6C5" alt="Last commit"></a>
 </p>
 
@@ -27,7 +27,8 @@ To run the live demo yourself from a fresh clone, follow [docs/demo.md](docs/dem
 
 ## What it does today
 
-BOOM STACK is a pre-install security gate for npm packages:
+BOOM STACK is a pre-install security gate for npm packages. It can also check a file from PyPI, but
+does not analyse Python code yet. For npm:
 
 1. Resolve the requested package to an exact version and look that version up in
    [OSV](https://osv.dev). A version OSV lists as malicious is blocked before
@@ -52,7 +53,8 @@ dependencies. Treat a decision as a strong hint, not a guarantee.
 | Install gate for npm (scripts disabled, lockfile check) | Available |
 | Local audit log | Available |
 | [Fixture benchmark](docs/benchmark.md) (decision and scan time per handmade test package) | Available; a small fixture set, not an evaluation |
-| PyPI | Metadata only; pip installs are not gated |
+| PyPI package scan (`--pm pip`): known malware, hash, archive, metadata, release history | Available; Python code is not analysed yet, so the result is a Warn at best |
+| Install gate for pip | Planned |
 | Dependency (transitive) scanning | Planned |
 | Shadow AI audit and scorer plugins | Placeholder commands |
 
@@ -116,9 +118,42 @@ reached, an answer cached in the last 7 days is used and the report says so.
 With no usable answer the scan is incomplete, never reported as clean. Set
 `enabled = false` under `[advisories]` in a `--config` file to turn the lookup off.
 
+A scan stops gathering evidence after 5 minutes, downloads included, so that neither
+a slow server nor a package built to be slow to analyse can hold up a build. Code that
+runs at install time is analysed first. A scan that was cut off is incomplete: the
+built-in policy warns, or blocks in CI. Set `scan_timeout_s` under `[limits]` in a
+`--config` file to change the limit.
+
 A local tarball is scanned by its path, for example
 `boomstack scan ./some-package-1.0.0.tgz`; its name and version are then only
 what its own `package.json` claims, so it is not looked up in OSV.
+
+#### Python packages
+
+`--pm pip` checks a project on PyPI, or a local wheel or source distribution:
+
+```bash
+boomstack scan requests==2.34.2 --pm pip
+boomstack scan ./demo-1.0-py3-none-any.whl --pm pip
+```
+
+It looks the version up in OSV, downloads the file that pip would install, compares it with the sha256
+digest from PyPI, reads it in memory without building or running anything, and checks that its metadata
+names the same project and version. A new project or an unusual release history is reported.
+
+**Python code is not analysed yet.** Such a scan is therefore always incomplete: the built-in policy
+warns, or blocks in CI, even if nothing was found.
+
+One version often has many files, for different systems and Python versions. The scan covers the one for
+the Python that runs BOOM STACK, and the report names both. It follows pip's rules without options, so a
+different file can be installed with `--pre`, `--no-binary`, `--platform`, a constraint, another index or
+a pip configuration file, and in an environment with another Python. Only pypi.org is supported. Give a
+name or `name==version`; ranges, extras, markers and URLs are refused.
+
+pip builds a source distribution before installing it, which runs code of the package. What that build
+produces is not checked.
+
+#### Dry run of an install
 
 `install npm` without `--execute` scans the package and shows the exact npm
 command it would run, without running it:
@@ -127,7 +162,7 @@ command it would run, without running it:
 boomstack install npm express@5.2.1
 ```
 
-`install pip` only shows PyPI metadata; pip installs are not gated yet:
+`install pip` only shows PyPI metadata. pip installs are not gated yet; use `scan --pm pip`:
 
 ```bash
 boomstack install pip requests
@@ -190,6 +225,7 @@ report counts them.
 | Command | Behavior |
 | --- | --- |
 | `boomstack scan <name[@version]> \| <./file.tgz>` | Download and analyse a package without installing it; prints Allow, Warn or Block (exit 0, 3 or 4) |
+| `boomstack scan <name[==version]> --pm pip` | The same for a project on PyPI, or a local `.whl` or source distribution; a Warn at best while Python code is not analysed |
 | `boomstack scan ... --json` / `--json-out FILE` | Emit the `boomstack.report/v1` JSON report ([contract](docs/report-v1.md), [sample](samples/report-v1.sample.json)) |
 | `boomstack scan ... --ci` | CI mode (also when `CI=true`): a Warn is decided by the policy, Block by default |
 | `boomstack install npm <name[@version]>` | Scan, then show the npm command an install would run (dry run) |
@@ -219,7 +255,8 @@ when = { package = "left-pad" } # every version
 action = "block"
 ```
 
-PyPI packages are not scanned yet, so `pypi:` entries are checked for mistakes but match nothing.
+A `pypi:` entry applies to `scan --pm pip`. An exception waives a finding, but does not make an incomplete
+scan complete.
 
 ### Exit codes
 
@@ -291,6 +328,9 @@ package ecosystem has to provide.
 - [x] Score npm packages and gate their installation (Allow / Warn / Block).
 - [x] Block versions OSV lists as malicious before downloading them.
 - [x] Measure decisions and scan time on the handmade fixtures.
+- [x] Fetch, verify and read PyPI packages without installing them.
+- [ ] Analyse the code of Python packages.
+- [ ] Gate pip installs.
 - [ ] Scan transitive dependencies before installing them.
 - [ ] Build Shadow AI log analysis.
 - [ ] Add a plugin interface for risk scorers.

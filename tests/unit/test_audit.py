@@ -8,7 +8,7 @@ import pytest
 from click.testing import CliRunner
 
 from boomstack import audit, cli, commands, scan
-from boomstack.ecosystems.npm.spec import SpecError
+from boomstack.ecosystems.errors import SpecError
 from tests.conftest import serve
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest, text
 

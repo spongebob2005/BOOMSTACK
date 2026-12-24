@@ -1,5 +1,8 @@
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
+from boomstack.ecosystems.errors import SpecError
 from boomstack.ecosystems.pypi.spec import (
     MAX_NAME_LENGTH,
     MAX_VERSION_LENGTH,
@@ -9,6 +12,7 @@ from boomstack.ecosystems.pypi.spec import (
     is_exact_version,
     is_valid_name,
     normalise,
+    parse_spec,
 )
 
 
@@ -87,3 +91,90 @@ def test_anything_but_one_version_is_refused(version):
 )
 def test_equal_versions_share_a_canonical_form(first, second, same):
     assert (canonical_version(first) == canonical_version(second)) is same
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "version"),
+    [
+        ("requests", "requests", None),
+        ("requests==2.34.2", "requests", "2.34.2"),
+        ("  requests == 2.34.2 ", "requests", "2.34.2"),
+        ("Typing_Extensions==4.0", "typing-extensions", "4.0"),
+        ("torch==2.0+cu118", "torch", "2.0+cu118"),
+        ("pytz==1!2013b", "pytz", "1!2013b"),
+    ],
+)
+def test_specs(text, name, version):
+    spec = parse_spec(text)
+    assert (spec.name, spec.version) == (name, version)
+    assert parse_spec(str(spec)) == spec
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "requests>=2",
+        "requests~=2.0",
+        "requests==2.*",
+        "requests===2.0",
+        "requests!=2.0",
+        "requests==2.0,!=2.1",
+        "requests==" + "9" * (MAX_VERSION_LENGTH + 1),
+    ],
+)
+def test_ranges_are_refused(text):
+    with pytest.raises(SpecError, match="ranges are not resolved") as caught:
+        parse_spec(text)
+    assert caught.value.kind == "range"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "requests @ https://x.example/requests-1.0.tar.gz",
+        "requests@git+https://x.example/requests",
+        "requests[socks]==2.34.2",
+        'requests==2.34.2; python_version < "4"',
+    ],
+)
+def test_other_forms_pip_accepts_are_refused(text):
+    with pytest.raises(SpecError) as caught:
+        parse_spec(text)
+    assert caught.value.kind == "unsupported"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "  ",
+        "requests 2.34.2",
+        "requests=2.34.2",
+        "-r requirements.txt",
+        "@types/node",
+        "https://x.example/a.whl",
+        "requests\n",
+        "requests==2.0\n--index-url=https://x.example",
+        "reque\u017fts",
+        "a" * (MAX_NAME_LENGTH + 1),
+    ],
+)
+def test_malformed_specs(text):
+    with pytest.raises(SpecError) as caught:
+        parse_spec(text)
+    assert caught.value.kind == "invalid"
+
+
+def test_the_npm_way_to_give_a_version_is_explained():
+    with pytest.raises(SpecError, match="as requests==2.34.2"):
+        parse_spec("requests@2.34.2")
+
+
+@given(st.text(max_size=60) | st.text("ab1.=<>~!@[];, -_*'\"", max_size=30))
+def test_a_spec_is_either_refused_or_canonical(text):
+    try:
+        spec = parse_spec(text)
+    except SpecError:
+        return
+    assert spec.name == normalise(spec.name)
+    assert spec.version is None or is_exact_version(spec.version)
