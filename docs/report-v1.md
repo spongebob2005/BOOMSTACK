@@ -173,7 +173,9 @@ text above leaves a choice:
   (https://osv.dev). An advisory with a `MAL-` id (OpenSSF malicious packages) or tagged CWE-506
   (embedded malicious code) gives an `advisory.known_malicious` finding (critical, plugin id
   `known-malicious`); the tarball is then not downloaded, `acquisition` is `skipped` and the default
-  policy blocks with rule `block-known-malicious`. Other advisories give one
+  policy blocks with rule `block-known-malicious`. An advisory without either mark whose first sentences
+  say that the release was malicious gives an `advisory.describes_malware` finding (high), which the
+  default policy turns into a warning, or a block in CI; the package is still scanned. Other advisories give one
   `advisory.vulnerable` finding (info, not scored). A lookup that fails makes the stage `failed`,
   adds an `advisory.unreachable` or `advisory.invalid_answer` finding (info) and leaves the scan
   incomplete; the package is still downloaded and analysed. When OSV cannot be reached, a cached

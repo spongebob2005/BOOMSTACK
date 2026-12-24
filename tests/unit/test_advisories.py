@@ -15,6 +15,7 @@ import requests
 
 from boomstack.advisories import (
     OSV_QUERY_URL,
+    Advisory,
     AdvisoryCache,
     AdvisoryResult,
     InvalidAnswer,
@@ -131,6 +132,66 @@ def test_ordinary_vulnerabilities_are_not_malware():
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        "A number of releases of ultralytics contained malicious crypto miner software.",
+        "Two telnyx versions published containing credential harvesting malware",
+        "aiocpa 0.1.13 contains credential harvesting code",
+        "A single post-release of dydx-v4-client contained obfuscated multi-stage loader",
+        "`exotel` project on PyPI compromised, malicious release made",
+        "Compromise of PyTorch Lightning PyPi Package Versions",
+        "Telnyx has malicious code in PyPI versions 4.87.1 and 4.87.2",
+        "Trojanized pantheon-agents 0.6.1 and 0.6.2 on PyPI ship a credential stealer",
+        "Embedded Malicious Code in ctx",
+        "Code-execution backdoor in marcador",
+        "Malware package cipherbcrypt",
+        "Malicious Package in ember-power-timepicker",
+        "Malicious npm package: discord-fix",
+        "Modified package published to npm, containing malware that exfiltrates private keys",
+        "crossenv is malware",
+    ],
+)
+def test_the_wording_of_an_advisory_can_describe_a_malicious_release(text):
+    assert Advisory("PYSEC-2024-154", text).describes_malware
+    # Many advisories of Python's database have a description but no summary.
+    page = {"vulns": [{"id": "PYSEC-2024-154", "summary": " ", "details": text + " More."}]}
+    ((advisory,), _) = parse_osv_page(page)
+    assert advisory.describes_malware and not advisory.malicious
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "Requests vulnerable to .netrc credentials leak via malicious URLs",
+        "PyArrow: Arbitrary code execution when loading a malicious data file",
+        "Malicious package may avoid detection in python auditing",
+        "GuardDog: Unsanitized scan output allows escape injection from malicious package content",
+        "Jinja has a sandbox breakout through malicious filenames",
+        "An attacker can embed malicious code in a pickle file and bypass the scan",
+        "OpenClaw has an Arbitrary Malicious Code Execution Vulnerability",
+        "PDM Trojan Lockfile",
+        "Malicious users could abuse Sydent to control the content of invitation emails",
+        "Pipenv's requirements.txt parsing allows malicious index url in comments",
+        # Further down, a description says what an attacker could do.
+        "A path traversal weakness. " * 12 + "The archive contains malicious code.",
+    ],
+)
+def test_an_attack_on_a_package_is_not_a_malicious_package(text):
+    ((advisory,), _) = parse_osv_page({"vulns": [{"id": "GHSA-a-b", "details": text}]})
+    assert not advisory.describes_malware
+    assert not Advisory("GHSA-a-b", text).describes_malware
+
+
+def test_a_classified_advisory_is_not_also_counted_by_its_wording():
+    text = "Malicious code in demo (PyPI)"
+    result = AdvisoryResult("ok", (Advisory("MAL-2026-1", text), Advisory("PYSEC-2026-1", text)))
+    assert [a.id for a in result.malicious] == ["MAL-2026-1"]
+    assert [a.id for a in result.suspected] == ["PYSEC-2026-1"]
+    assert result.vulnerable == ()
+
+
+@pytest.mark.parametrize(
     "document",
     [
         [],
@@ -139,6 +200,7 @@ def test_ordinary_vulnerabilities_are_not_malware():
         {"vulns": [{"summary": "no id"}]},
         {"vulns": [{"id": "MAL-1<script>"}]},
         {"vulns": [{"id": "GHSA-a-b", "summary": 3}]},
+        {"vulns": [{"id": "GHSA-a-b", "summary": "s", "details": 3}]},
         {"vulns": [{"id": "GHSA-a-b", "database_specific": []}]},
         {"vulns": [{"id": "GHSA-a-b", "database_specific": {"cwe_ids": "CWE-506"}}]},
         {"vulns": [{"id": "GHSA-a-b", "database_specific": {"cwe_ids": [506]}}]},
@@ -455,6 +517,36 @@ def test_known_vulnerabilities_are_reported_but_not_scored(config):
     (finding,) = [f for f in report["findings"] if f["signal_id"] == "advisory.vulnerable"]
     assert (finding["severity"], finding["contribution"]) == ("info", 0.0)
     assert report["decision"]["action"] == "allow"
+
+
+@pytest.mark.parametrize(("mode", "action"), [("developer", "warn"), ("ci", "block")])
+def test_an_advisory_that_describes_malware_is_a_warning(config, mode, action):
+    advisory = Advisory("PYSEC-2024-154", "Releases of demo contained malicious code.")
+    lookup = StaticAdvisories(AdvisoryResult("ok", (advisory,)))
+    _, report, fetcher = registry_scan(config, "bs-fixture-benign", advisories=lookup, mode=mode)
+    assert report["decision"]["action"] == action
+    assert report["risk"]["complete"]  # scanned like any other package
+    assert len(fetcher.requests) == 2
+    (finding,) = [f for f in report["findings"] if f["family"] == "advisory"]
+    assert finding["signal_id"] == "advisory.describes_malware"
+    assert finding["severity"] == "high"
+    assert finding["evidence"][0]["excerpt"] == advisory.summary
+    assert "describes bs-fixture-benign@1.0.0 as malicious (PYSEC-2024-154)" in render_text(report)
+
+
+def test_the_wording_is_judged_again_when_an_answer_comes_from_the_cache(tmp_path):
+    body = {"vulns": [{"id": "PYSEC-2024-154", "details": "demo 1.0 contained malware."}]}
+    cache = AdvisoryCache(tmp_path / "cache.json")
+    osv, _ = client(
+        FakeResponse(body=json.dumps(body).encode()),
+        requests.ConnectionError(),
+        cache=cache,
+    )
+    identity = npm_package("demo", "1.0.0")
+    assert osv.lookup(identity).suspected
+    cached = osv.lookup(identity)
+    assert cached.recorded_at is not None
+    assert cached.suspected
 
 
 def test_a_local_file_is_never_looked_up(config, tmp_path):

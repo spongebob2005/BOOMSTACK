@@ -5,9 +5,11 @@ that an advisory names as malicious is blocked without its code ever being fetch
 
 OSV (https://osv.dev) merges the OpenSSF malicious-packages feed, whose ids start with ``MAL-``,
 and GitHub's advisory database, which tags malware with CWE-506 (embedded malicious code). Either
-marks the version as known malicious. Other advisories are ordinary vulnerabilities: BoomStack
-looks for malicious packages rather than vulnerable ones, so those are listed for information and
-add nothing to the score.
+marks the version as known malicious. Some records of malicious releases have neither, those of
+Python's advisory database (``PYSEC-``) above all. They are recognised by their wording, which is
+weaker evidence than a classification: such a version is scanned as usual and gets a warning. All
+other advisories are ordinary vulnerabilities: BoomStack looks for malicious packages rather than
+vulnerable ones, so those are listed for information and add nothing to the score.
 
 OSV's answers are untrusted network data. An answer that cannot be read in full is a failed lookup,
 never a clean one, and a failed lookup leaves the scan incomplete. Only when OSV cannot be reached
@@ -58,6 +60,33 @@ _CHUNK_BYTES = 64 * 1024
 # and used in URLs, so anything else is rejected rather than escaped.
 _ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9._:-]{1,80}\Z")
 
+# Phrases that say the package itself carried malware. Ordinary advisories use the same words for
+# something else ("a malicious file can crash the server"), so the word alone means nothing.
+_PAYLOAD = (
+    r"(?:malicious (?:code|payload|dropper|script|binary|software|crypto\w*)|malware|back-?door"
+    r"|trojan|(?:credential|crypto|wallet)[- ]?(?:steal|harvest|min)\w*|obfuscated)"
+    r"(?! (?:execution|injection))"  # "has a malicious code execution vulnerability"
+)
+_MALWARE_WORDING_RE = re.compile(
+    "|".join(
+        [
+            r"^(?:embedded |hidden |code[- ]execution )?(?:malicious (?:code|package|dropper"
+            r"|versions?|releases?)|malware|back-?door) (?:in|of|package) ",
+            r"^(?:malicious (?:npm|pypi) package|trojani[sz]ed|compromise of)\b",
+            r"\b(?:is|are) malware\b",
+            r"\b(?:contain(?:s|ed)?|include[sd]|ship(?:s|ped)?|ha(?:s|d|ve)"
+            rf"|published (?:[\w,]+ ){{0,3}}containing) (?:[\w-]+,? ){{0,4}}{_PAYLOAD}",
+            r"\b(?:malicious|trojani[sz]ed|compromised|backdoored) "
+            r"(?:versions?|releases?|packages?) (?:was |were )?"
+            r"(?:made|published|uploaded|released|pushed)\b",
+        ]
+    ),
+    re.IGNORECASE,
+)
+# The wording is looked for in the first sentences only. Further down, an advisory describes how a
+# weakness is exploited.
+_MAX_WORDING_CHARS = 300
+
 
 class AdvisoryError(Exception):
     """OSV could not be asked: network error, timeout or an error status."""
@@ -74,7 +103,9 @@ class InvalidAnswer(AdvisoryError):
 @dataclass(frozen=True, slots=True)
 class Advisory:
     id: str
-    summary: str  # from OSV: untrusted text, rendered only as an evidence excerpt
+    # From OSV: untrusted text, rendered only as an evidence excerpt. The start of the description
+    # if the advisory has no summary, as for a quarter of those about PyPI projects.
+    summary: str
     cwe_ids: tuple[str, ...] = ()
 
     @property
@@ -82,6 +113,12 @@ class Advisory:
         # Always derived from the id and CWE ids, never stored, so no source (an OSV answer or
         # the cache file) can carry a flag that contradicts the advisory it describes.
         return self.id.startswith("MAL-") or MALWARE_CWE in self.cwe_ids
+
+    @property
+    def describes_malware(self) -> bool:
+        """The text says that the release was malicious, but nothing classifies it as such."""
+        text = self.summary[:_MAX_WORDING_CHARS]
+        return not self.malicious and bool(_MALWARE_WORDING_RE.search(text))
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,8 +134,12 @@ class AdvisoryResult:
         return tuple(a for a in self.advisories if a.malicious)
 
     @property
+    def suspected(self) -> tuple[Advisory, ...]:
+        return tuple(a for a in self.advisories if a.describes_malware)
+
+    @property
     def vulnerable(self) -> tuple[Advisory, ...]:
-        return tuple(a for a in self.advisories if not a.malicious)
+        return tuple(a for a in self.advisories if not (a.malicious or a.describes_malware))
 
     def describe(self, spec: str) -> str:
         """One line for the report's advisory stage."""
@@ -107,6 +148,9 @@ class AdvisoryResult:
         if self.malicious:
             ids = ", ".join(a.id for a in self.malicious[:_MAX_EVIDENCE])
             text = f"OSV lists {spec} as malicious ({ids})"
+        elif self.suspected:
+            ids = ", ".join(a.id for a in self.suspected[:_MAX_EVIDENCE])
+            text = f"OSV has an advisory that describes {spec} as malicious ({ids})"
         elif self.vulnerable:
             count = len(self.vulnerable)
             text = f"OSV: no malicious-package advisory; {count} known vulnerabilities"
@@ -149,6 +193,9 @@ def _advisory(entry: Any) -> Advisory:
     summary = entry.get("summary", "")
     if not isinstance(summary, str):
         raise InvalidAnswer(f"advisory {advisory_id} has a summary that is not text")
+    details = entry.get("details", "")
+    if not isinstance(details, str):
+        raise InvalidAnswer(f"advisory {advisory_id} has 'details' that are not text")
     specific = entry.get("database_specific")
     if specific is None:
         specific = {}
@@ -159,7 +206,8 @@ def _advisory(entry: Any) -> Advisory:
         cwes = []
     if not isinstance(cwes, list) or not all(isinstance(c, str) for c in cwes):
         raise InvalidAnswer(f"advisory {advisory_id} has malformed 'cwe_ids'")
-    return Advisory(advisory_id, summary.strip(), tuple(cwes))
+    text = summary.strip() or details.strip()[:_MAX_WORDING_CHARS]
+    return Advisory(advisory_id, text, tuple(cwes))
 
 
 def _no_auth(request: requests.PreparedRequest) -> requests.PreparedRequest:
@@ -404,7 +452,7 @@ def _cached_advisory(item: Any) -> Advisory:
 
 
 def advisory_findings(result: AdvisoryResult, spec: str) -> list[PluginFinding]:
-    """Findings for a failed lookup, a known-malicious version, or known vulnerabilities."""
+    """Findings for a failed lookup, a malicious version, or known vulnerabilities."""
     if result.status == "failed":
         return [
             _finding(
@@ -423,6 +471,18 @@ def advisory_findings(result: AdvisoryResult, spec: str) -> list[PluginFinding]:
                 Severity.CRITICAL,
                 _evidence(result.malicious),
                 f"OSV lists {spec} as a malicious package ({ids}); it was not downloaded.",
+            )
+        )
+    if result.suspected:
+        ids = ", ".join(a.id for a in result.suspected[:_MAX_EVIDENCE])
+        findings.append(
+            _finding(
+                "advisory.describes_malware",
+                Severity.HIGH,
+                _evidence(result.suspected),
+                f"An advisory in OSV ({ids}) describes {spec} as a malicious release. It is not "
+                "classified as malware there, so this rests on its wording: read it before you "
+                "install the package.",
             )
         )
     if result.vulnerable:
