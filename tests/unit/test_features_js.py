@@ -303,14 +303,14 @@ def test_a_line_of_escaped_quotes_is_read_in_linear_time(quote):
 
 def test_a_long_member_chain_is_not_copied_for_every_link(monkeypatch):
     copied = []
-    original = js_ast._text
+    original = js_ast.node_text
 
     def counting(source, node):
         text = original(source, node)
         copied.append(len(text))
         return text
 
-    monkeypatch.setattr(js_ast, "_text", counting)
+    monkeypatch.setattr(js_ast, "node_text", counting)
     source = "a" + ".b()" * 5_000 + ".env"
     analyse_js("package/a.js", source)
     # At most the bounded object text for each link, never the whole chain before it.
@@ -318,7 +318,7 @@ def test_a_long_member_chain_is_not_copied_for_every_link(monkeypatch):
 
 
 def test_the_excerpt_of_a_line_is_made_once():
-    excerpts = js_ast._Excerpts("  " + "x" * 1000)
+    excerpts = js_ast.Excerpts("  " + "x" * 1000)
     assert excerpts[0] is excerpts[0]
     assert excerpts[0] == "x" * 160
     assert excerpts[5] == ""
