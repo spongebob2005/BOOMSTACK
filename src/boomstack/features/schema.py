@@ -72,6 +72,7 @@ class Capability(StrEnum):
     SYSTEM_INFO = "system_info"  # ask what machine and user it runs as
     CRYPTO = "crypto"  # encryption or compression
     DYNAMIC_CODE = "dynamic_code"  # run a string as code
+    DYNAMIC_NAME = "dynamic_name"  # load or look up something by a name put together at run time
     IP_LITERAL = "ip_literal"  # name a public address
     SENSITIVE_PATH = "sensitive_path"  # name a credential or shell start-up file
     MANGLED_NAMES = "mangled_names"  # names only an obfuscator produces
@@ -122,6 +123,11 @@ KIND_PY_IMPORT = "py.import"  # detail = the known name it covers, e.g. "subproc
 KIND_PY_NAME = "py.name"  # a use; detail as above, e.g. "os.system"
 KIND_PY_IP = "py.ip_literal"
 KIND_PY_SENSITIVE_PATH = "py.sensitive_path"
+KIND_PY_DYNAMIC_CODE = "py.dynamic_code"  # detail = what runs it, e.g. "builtins.exec"
+KIND_PY_DYNAMIC_NAME = "py.dynamic_name"  # detail = e.g. "builtins.getattr"
+KIND_PY_HIDDEN_NAME = "py.hidden_name"  # detail = the name behind it
+KIND_PY_ESCAPED_TEXT = "py.escaped_text"
+KIND_PY_PAYLOAD = "py.encoded_payload"  # detail = the encoding and what is in it
 
 # Install-script observations; detail = hook name
 KIND_HOOK = "script.hook"
