@@ -54,7 +54,7 @@ def file_bytes(file: ArchiveFile) -> bytes | None:
 def read_source(raw: bytes) -> PythonSource:
     if raw.startswith(_BOM):
         # Python refuses a file with this mark that names another encoding than UTF-8.
-        return PythonSource(_as_python_reads(raw[len(_BOM) :].decode("utf-8", "replace")))
+        return PythonSource(as_python_reads(raw[len(_BOM) :].decode("utf-8", "replace")))
     # An import ends a line at a carriage return as well. tokenize.open(), with which build tools
     # read setup.py, does not.
     declared = {
@@ -63,9 +63,9 @@ def read_source(raw: bytes) -> PythonSource:
     }
     codecs = {_codec(name) for name in declared}
     if len(codecs) == 1 and (codec := codecs.pop()):
-        return PythonSource(_as_python_reads(raw.decode(codec, "replace")))
+        return PythonSource(as_python_reads(raw.decode(codec, "replace")))
     unread = " or ".join(sorted(declared))
-    return PythonSource(_as_python_reads(raw.decode("utf-8", "replace")), unread)
+    return PythonSource(as_python_reads(raw.decode("utf-8", "replace")), unread)
 
 
 def _declared_encoding(first_lines: list[bytes]) -> str:
@@ -90,6 +90,6 @@ def _codec(declared: str) -> str:
     return codec if codec in _ASCII_COMPATIBLE else ""
 
 
-def _as_python_reads(text: str) -> str:
+def as_python_reads(text: str) -> str:
     # Python refuses a file with a zero byte. The parser would take it for the end of the file.
     return text.replace("\r\n", "\n").replace("\r", "\n").replace("\0", " ")

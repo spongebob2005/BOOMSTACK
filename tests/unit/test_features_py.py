@@ -134,6 +134,8 @@ def test_an_observation_says_what_where_and_how():
         "(None or os).system('x')",
         "(o := os).system('x')",
         "def f(): return os\nf().system('x')",
+        "from .compat import b\nb.id(os)\no.system('x')",
+        "[os for a in b][0].system('x')",
         "import shutil\nshutil.os.system('x')",
         "from shutil import os as o\no.system('x')",
         "from .compat import *\nos.system('x')",
@@ -278,8 +280,8 @@ def test_lines_that_cost_the_parser_quadratic_time_are_kept_from_it(line):
 
 
 def test_a_repeated_name_is_kept_a_few_times():
-    result = analyse("import os\n" + "os.system('x')\n" * 50)
-    assert len(result.observations) == MAX_OBSERVATIONS_PER_DETAIL
+    for source in ("os.system('x')\n", "a = '~/.aws/credentials'\n"):
+        assert len(analyse(source * 50).observations) == MAX_OBSERVATIONS_PER_DETAIL
 
 
 def test_the_limit_for_a_file_never_hides_a_capability():
