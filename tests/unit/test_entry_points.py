@@ -94,6 +94,9 @@ def test_every_file_in_the_folder_of_commands_is_analysed(config):
         {"./features/*": "./*.txt"},
         "./x%2etxt",
         "./x.txt?a#b",
+        "./x\t.\r\ntxt",
+        "./x.txt \x00\x1f",
+        {"./*": "./*.txt?v=*"},
     ],
 )
 def test_exported_files_are_analysed_under_any_name(config, exports):
@@ -106,6 +109,11 @@ def test_exported_files_are_analysed_under_any_name(config, exports):
 )
 def test_what_node_would_not_run_as_an_entry_is_left_alone(config, exports):
     assert analysed(extracted(config, {"x.txt": EXEC}, exports=exports)) == set()
+
+
+def test_every_wildcard_of_a_target_is_filled_in(config):
+    exports = {"./*": "./lib/*/*.txt"}
+    assert analysed(extracted(config, {"lib/a/a.txt": EXEC}, exports=exports)) == {"lib/a/a.txt"}
 
 
 def test_with_too_many_wildcards_every_file_counts(config):

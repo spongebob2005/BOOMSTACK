@@ -10,10 +10,10 @@ from __future__ import annotations
 import posixpath
 from collections.abc import Iterator, Mapping
 from typing import Any
-from urllib.parse import unquote
 
 from ..deadline import Deadline
 from .package_files import PackageFiles
+from .urls import url_path
 
 # The conditions in "exports" that Node or Bun can choose. Others, such as "types" and "browser",
 # are for tools that do not run the file on the machine that installed it.
@@ -40,9 +40,10 @@ def entry_points(
         found.update(files.matching(f"{folder}/{inside}/", ""))
     wildcards: set[tuple[str, str]] = set()
     for target in _targets(manifest):
-        prefix, wildcard, suffix = target.partition("*")
+        prefix, wildcard, rest = target.partition("*")
         if wildcard:
-            wildcards.add((prefix, suffix))
+            # Every "*" stands for the same text, which is not known here.
+            wildcards.add((prefix, rest.rpartition("*")[2]))
         else:
             found.add(files.lookup(f"{folder}/{target}"))
     # "./*" alone offers every file under its own name, which is no more than a package without
@@ -82,6 +83,4 @@ def _targets(manifest: Mapping[str, Any]) -> Iterator[str]:
         elif isinstance(value, dict):
             pending.extend(v for k, v in value.items() if k in _CONDITIONS or k.startswith("."))
         elif isinstance(value, str) and value.startswith("./"):
-            # Node reads a target as a URL.
-            path = unquote(value.partition("?")[0].partition("#")[0])
-            yield posixpath.normpath(path.replace("\\", "/"))
+            yield posixpath.normpath(url_path(value))
