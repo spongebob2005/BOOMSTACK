@@ -47,6 +47,7 @@ SENSITIVE_PATHS: tuple[str, ...] = (
     "id_rsa",
     "id_ed25519",
     ".npmrc",
+    ".pypirc",
     ".aws/credentials",
     ".git-credentials",
     ".netrc",
