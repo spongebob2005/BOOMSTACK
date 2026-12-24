@@ -375,3 +375,174 @@ def test_a_hashbang_line_ends_where_javascript_ends_it(end):
 def test_a_zero_byte_in_a_comment_does_not_end_the_code(source):
     result = analyse_js("x.js", source)
     assert "child_process" in {o.detail for o in result.observations}
+
+
+# Every spelling below was run with Node, which reads it in this way
+
+LOADS = "require('child_process')"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "require(/* x */ 'net')",
+        "require(// x\n'net')",
+        "(require /* x */)('net')",
+        "(0, require /* x */)('net')",
+        "require('n' + 'e' + `t`)",
+        "require((0, 'net'))",
+        "require('net', 'x')",
+        "(r = require)('net')",
+        "process.getBuiltinModule('node:net')",
+        "require('module').createRequire(__filename)('net')",
+        r"module.r\u0065quire('net')",
+    ],
+)
+def test_a_loader_is_known_however_the_call_is_written(call):
+    assert "net" in modules(call)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "require(...['child_process'])",
+        "require.call(null, 'child_process')",
+        "require.apply(null, ['child_process'])",
+        "[require][0]('child_process')",
+        "(true ? require : 0)('child_process')",
+        "new require('child_process')",
+        "r('child_process')",
+        "import('data:text/javascript,import%20\"child_process\"')",
+        "import('data:text/javascript;base64,aW1wb3J0ICdjaGlsZF9wcm9jZXNzJw==')",
+        "import 'data:text/javascript,import%20\"child_process\"';",
+        "new Function('a = require(`child_process`)', 'return a')()",
+        "new (require('worker_threads').Worker)('require(`child_process`)', { eval: true })",
+    ],
+)
+def test_a_module_is_seen_however_the_call_is_written(call):
+    assert "child_process" in modules(call)
+
+
+@pytest.mark.parametrize(
+    ("source", "kind"),
+    [
+        ("(process).env", KIND_ENV),
+        ("(0, process).env", KIND_ENV),
+        ("process/* x */.env", KIND_ENV),
+        ("global['process'].env", KIND_ENV),
+        ("globalThis[`process`][`env`]", KIND_ENV),
+        ("globalThis.globalThis.process.env", KIND_ENV),
+        ("require('node:process').env", KIND_ENV),
+        ("process.getBuiltinModule('process').env", KIND_ENV),
+        (r"process.\u0065nv", KIND_ENV),
+        (r"pr\u006fcess.env", KIND_ENV),
+        (r"\u0065val(x)", KIND_EVAL),
+        (r"globalThis.\u0065val(x)", KIND_EVAL),
+        (r"F\u0075nction(x)()", KIND_DYNAMIC_FUNCTION),
+        ("(() => {}).constructor(x)()", KIND_DYNAMIC_FUNCTION),
+        ("[]['constructor']['constructor'](x)()", KIND_DYNAMIC_FUNCTION),
+        ("f['constructor'](x)()", KIND_DYNAMIC_FUNCTION),
+        ("Function(')(')()", KIND_DYNAMIC_FUNCTION),
+        ("require('vm').runInThisContext(x)", KIND_DYNAMIC_FUNCTION),
+        ("new (require('vm').Script)(x)", KIND_DYNAMIC_FUNCTION),
+        ("import('data:application/wasm;base64,AGFzbQ==')", KIND_DYNAMIC_FUNCTION),
+        ("require('os').hostname()", KIND_OS_CALL),
+    ],
+)
+def test_an_object_is_seen_however_it_is_reached(source, kind):
+    assert kind in kinds(source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Object.defineProperty(exports, 'child_process', { enumerable: true });",
+        "x.constructor(y);",
+        "const type = TABLE['Function'];",
+        "const t\u00e4sk = require('./t\u00e4sk');",
+        "const \\u00e4 = '\\u0061';",
+    ],
+)
+@pytest.mark.parametrize("use_tree", [True, False])
+def test_ordinary_code_with_these_words_is_not_reported(source, use_tree):
+    assert kinds(source, use_tree) == set()
+
+
+@pytest.mark.parametrize("use_tree", [True, False])
+@pytest.mark.parametrize("name", [r"r\u0065quire", r"r\u{65}quire", r"r\u{000065}quire"])
+def test_ascii_letters_written_as_escapes_are_what_obfuscators_do(name, use_tree):
+    source = f"{name}('child_process')"
+    assert {KIND_MANGLED, KIND_MODULE} <= kinds(source, use_tree) or not use_tree
+    assert "child_process" in modules(source, use_tree)
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "\ufeff",
+        "<!-- x\r",
+        "x\r--> y\r",
+        "// x\r",
+        "// x\u2028",
+        "var\u00a0a\u3000=\ufeff1;\x0b\x0c",
+    ],
+)
+def test_code_after_an_odd_space_or_line_end_is_seen(before):
+    result = analyse_js("package/a.js", before + LOADS)
+    assert not result.uncertain
+    assert "child_process" in {o.detail for o in result.observations}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "a<!--`\n;require('net');//`",
+        "var await = 4, g = 2; await /2; require('net'); 1/g",
+        "var await = 4, g = 2; await\u00a0/2; require('net'); 1/g",
+        "var yield = 4, g = 2; yield/**/ /2; require('net'); 1/g",
+        "var await = 4, g = 2; await ++ /2; require('net'); 1/g",
+        "/x//*\n*/require('net');",
+    ],
+)
+def test_code_the_parser_reads_in_another_way_than_node_is_searched_as_text(source):
+    # As the parser reads it, the call is in a string or in a regular expression, or has no name.
+    result = analyse_js("package/a.js", source)
+    assert result.uncertain
+    assert "net" in {o.detail for o in result.observations}
+
+
+def test_an_element_after_await_is_searched_as_text():
+    # Node knows no elements, so in code that it runs the "<" is a comparison.
+    result = analyse_js("package/a.js", "await <a>{b}require('net')</a>/g;")
+    assert (result.uncertain, result.package_requires) == (True, ["net"])
+
+
+def test_ordinary_code_is_not_uncertain():
+    source = "async () => { await f(/x/g); a < b; a / b / g; `<!--`; '-->'; }\n/* <!-- */"
+    result = analyse_js("package/a.js", source)
+    assert (result.method, result.uncertain) == ("ast", False)
+
+
+def test_line_numbers_count_the_line_ends_of_the_file():
+    source = "a;\r\nb;\rc = '\u2028\x85';\n" + LOADS
+    (found,) = analyse_js("package/a.js", source).observations
+    assert (found.line, found.excerpt) == (4, LOADS)
+
+
+def test_files_run_by_a_worker_are_collected():
+    source = "new Worker('./a.js'); new Worker(new URL('./b.js', import.meta.url));"
+    assert analyse_js("package/a.js", source).worker_files == ["./a.js", "./b.js"]
+
+
+@pytest.mark.parametrize("use_tree", [True, False])
+def test_a_long_path_is_still_a_path(use_tree):
+    path = "./" + "/" * 5_000 + "x.js"
+    result = analyse_js("package/a.js", f"require('{path}')", use_tree=use_tree)
+    assert result.relative_requires == [path]
+
+
+@pytest.mark.parametrize("start", ["require(/*", "require(/**/", "require('", "import 'a"])
+def test_calls_that_are_never_closed_are_read_in_linear_time(start):
+    started = time.perf_counter()
+    analyse_js("package/a.js", start * 60_000, use_tree=False)
+    assert time.perf_counter() - started < 20  # about a second; many minutes if quadratic
