@@ -124,6 +124,14 @@ def test_malware_is_recognised_by_mal_id_or_by_cwe_506():
     assert crossenv[0].summary == "crossenv is malware"
 
 
+def test_recorded_answers_for_pypi_are_read_the_same_way():
+    num2words, _ = parse_osv_page(json.loads(recorded("pypi-num2words-0.5.15")))
+    assert {a.id for a in num2words if a.malicious} == {"MAL-2025-6794", "GHSA-jxr6-qrxx-2ph2"}
+    # This record has neither a "MAL-" id nor a weakness type.
+    [ultralytics], _ = parse_osv_page(json.loads(recorded("pypi-ultralytics-8.3.41")))
+    assert (ultralytics.malicious, ultralytics.describes_malware) == (False, True)
+
+
 def test_ordinary_vulnerabilities_are_not_malware():
     lodash, token = parse_osv_page(json.loads(recorded("lodash-4.17.15")))
     assert len(lodash) == 5 and not any(a.malicious for a in lodash)
