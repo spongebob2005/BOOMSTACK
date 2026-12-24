@@ -209,6 +209,33 @@ def test_scan_of_arbitrary_package_text_ends_in_a_decision(scripts, code):
     assert all(o.status != "error" for o in run.outcomes), run.outcomes
 
 
+targets = st.recursive(
+    st.text(alphabet="./*#?%2exp \t\\", max_size=8) | st.sampled_from(["./x.txt", "fs", "p/x"]),
+    lambda inner: (
+        st.lists(inner, max_size=3)
+        | st.dictionaries(st.sampled_from([".", "./*", "./x", "#x", "#*", "node"]), inner)
+    ),
+    max_leaves=8,
+)
+
+
+@FUZZ
+@given(
+    tables=st.fixed_dictionaries({}, optional=dict.fromkeys(["exports", "imports"], targets)),
+    specifier=st.text(alphabet="./*#?%2exp \t:", max_size=8) | st.sampled_from(["#x", "p", "p/x"]),
+)
+def test_any_table_of_modules_ends_in_a_result(tables, specifier):
+    document = {"name": "p", "main": specifier, "scripts": {"install": "node i"}, **tables}
+    code = f"require({json.dumps(specifier)}); new Worker({json.dumps(specifier)})"
+    members = [
+        Member("package/package.json", json.dumps(document).encode()),
+        Member("package/i.js", code.encode()),
+        Member("package/x.txt", b"1"),
+    ]
+    extraction = extract(read_archive(make_tgz(members), CONFIG.limits), CONFIG.limits)
+    assert "package/i.js" in extraction.script_files <= {member.name for member in members}
+
+
 @FUZZ
 @given(doc=packument_like() | json_values, version=st.sampled_from(["1.0.0", "2.0.0", "x"]))
 def test_metadata_plugin_never_fails_on_arbitrary_history(doc, version):
@@ -311,6 +338,13 @@ def test_policy_loader_only_raises_policy_errors(text, tmp_path_factory):
         load_policy(path)
     except PolicyError:
         return
+
+
+@pytest.mark.parametrize("text", ["\ufeff{}", "\ufeff{}".encode()])
+def test_a_byte_order_mark_before_json_is_skipped_as_npm_does(text):
+    assert parse_json(text) == {}
+    with pytest.raises(ValueError, match="BOM|Expecting"):
+        parse_json("\ufeff\ufeff{}")
 
 
 @pytest.mark.parametrize(("opening", "closing"), [("[", "]"), ('{"a":', "}")])

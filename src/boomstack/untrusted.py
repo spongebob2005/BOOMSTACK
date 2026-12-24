@@ -22,6 +22,9 @@ _MAX_LENGTH_DIGITS = 18
 
 def parse_json(text: str | bytes) -> Any:
     """Parse untrusted JSON. Raises ``ValueError`` for anything that is not a usable document."""
+    if isinstance(text, str):
+        # npm, Node and pip all skip the mark that some editors put first; json.loads refuses it.
+        text = text.removeprefix("\ufeff")
     try:
         document = json.loads(text)
     except RecursionError as exc:
