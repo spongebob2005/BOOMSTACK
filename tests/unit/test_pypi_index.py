@@ -8,11 +8,13 @@ from boomstack.acquisition.fetch import FetchError
 from boomstack.ecosystems.errors import PackageNotFound, RegistryError
 from boomstack.ecosystems.pypi.index import (
     MAX_FILE_NAME_LENGTH,
+    MAX_REQUIREMENT_LENGTH,
     fetch_project,
     project_url,
     read_project,
 )
 from tests.conftest import FakeFetcher, simple_index
+from tests.strategies import json_values
 
 URL = "https://pypi.org/simple/requests/"
 SDIST = "requests-2.0.tar.gz"
@@ -153,6 +155,14 @@ def test_the_length_of_a_file_name_is_limited():
         read_project("a", simple_index("a", {"a" + longest: {}}))
 
 
+def test_the_length_of_a_python_requirement_is_limited():
+    longest = ">=3.8".ljust(MAX_REQUIREMENT_LENGTH)
+    assert read_project("requests", simple_index("requests", {SDIST: {"requires-python": longest}}))
+    doc = simple_index("requests", {SDIST: {"requires-python": longest + " "}})
+    with pytest.raises(RegistryError, match="too long"):
+        read_project("requests", doc)
+
+
 @pytest.mark.parametrize("value", [None, "x", 1.5, True, [], {}])
 def test_details_that_choose_nothing_may_be_missing(value):
     fields = {"hashes": value, "size": value, "upload-time": None}
@@ -160,13 +170,6 @@ def test_details_that_choose_nothing_may_be_missing(value):
     assert (file.sha256, file.size, file.uploaded) == (None, None, None)
 
 
-json_values = st.recursive(
-    st.none() | st.booleans() | st.integers() | st.text(max_size=20),
-    lambda children: (
-        st.lists(children, max_size=4) | st.dictionaries(st.text(max_size=10), children, max_size=4)
-    ),
-    max_leaves=20,
-)
 entry_changes = st.dictionaries(
     st.sampled_from(["filename", "url", "hashes", "requires-python", "yanked", "size"]), json_values
 )

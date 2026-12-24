@@ -26,6 +26,9 @@ _ACCEPT = "application/vnd.pypi.simple.v1+json"
 # The common limit of file systems, so pip could not save a file with a longer name. A wheel name
 # also lists alternatives that multiply with each other: a thousand characters take seconds to read.
 MAX_FILE_NAME_LENGTH = 255
+# Requires-Python is read in one step that the scan's time limit cannot interrupt, and megabytes of
+# clauses take minutes. The longest one among 600,000 real files has 77 characters.
+MAX_REQUIREMENT_LENGTH = 1000
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +117,8 @@ def _read_file(entry: Any, project: str) -> IndexFile:
     requires_python, yanked = entry.get("requires-python"), entry.get("yanked")
     if not isinstance(requires_python, str | None) or not isinstance(yanked, bool | str | None):
         raise RegistryError(f"PyPI returned a malformed entry for {name!r} of {project}")
+    if len(requires_python or "") > MAX_REQUIREMENT_LENGTH:
+        raise RegistryError(f"PyPI gives {name!r} of {project} a Requires-Python that is too long")
 
     sha256 = _table(entry.get("hashes")).get("sha256")
     size, uploaded = entry.get("size"), entry.get("upload-time")
