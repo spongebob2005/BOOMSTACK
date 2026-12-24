@@ -8,16 +8,21 @@ from __future__ import annotations
 
 import dataclasses
 import re
+from email.parser import HeaderParser
 
-from ...acquisition.archive import take_inventory
+from ...acquisition.archive import finding, take_inventory
 from ...acquisition.zip_entries import ZipEntries
 from ...config import Limits
 from ...deadline import NO_DEADLINE, Deadline
-from ...models import ArchiveContents
+from ...models import ArchiveContents, Severity
 from .unpack import PIP_LAYOUT, archive_contents
 
 _METADATA = frozenset({"METADATA", "WHEEL", "RECORD", "entry_points.txt", "top_level.txt"})
 _REQUIRED = ("METADATA", "WHEEL")
+
+# Version 1 is the only one so far. In another one, the archive could hold something other than the
+# files to install.
+_FORMAT_VERSION_RE = re.compile(r"^[01](?:\.[0-9]{1,9})*\Z")
 
 # Folders of a wheel whose contents pip moves to the folder for modules. "data" is the root of the
 # Python installation, from where a path can lead to that same folder.
@@ -65,4 +70,21 @@ def read_wheel(data: bytes, limits: Limits, deadline: Deadline = NO_DEADLINE) ->
         problem = "The wheel has more than one .dist-info folder."
     elif missing := [name for name in _REQUIRED if f"{folders[0]}/{name}" not in files]:
         problem = f"The wheel has no {' and no '.join(missing)} file in its .dist-info folder."
-    return archive_contents("", inventory, _WHEEL, problem, ", ".join(folders[:5]))
+    contents = archive_contents("", inventory, _WHEEL, problem, ", ".join(folders[:5]))
+    if not contents.complete:
+        return contents
+    return _check_format_version(contents, f"{folders[0]}/WHEEL")
+
+
+def _check_format_version(contents: ArchiveContents, path: str) -> ArchiveContents:
+    version = HeaderParser().parsestr(contents.get(path).text)["Wheel-Version"]
+    if version is not None and _FORMAT_VERSION_RE.match(str(version).strip()):
+        return contents
+    unsupported = finding(
+        "archive.unsupported",
+        Severity.INFO,  # not read is not the same as risky; the scan is incomplete
+        path,
+        "The wheel does not say that it has format version 1, the only one that is read.",
+        "missing" if version is None else str(version),
+    )
+    return dataclasses.replace(contents, findings=(*contents.findings, unsupported), complete=False)

@@ -167,3 +167,20 @@ def test_compiled_python_is_reported_as_binary(config, name):
 def test_other_files_are_kept_for_code_that_runs_them(config):
     contents = read_wheel(wheel(ZipMember("demo/data.txt", b"print(1)")), config.limits)
     assert contents.get("demo/data.txt").data == b"print(1)"
+
+
+@pytest.mark.parametrize("version", ["1.0", "1", "1.9", "0.1", " 1.0 "])
+def test_format_version_1_is_read(config, version):
+    data = make_zip([METADATA, ZipMember(f"{INFO}/WHEEL", f"Wheel-Version: {version}\n".encode())])
+    assert read_wheel(data, config.limits).complete
+
+
+@pytest.mark.parametrize(
+    "text", ["Wheel-Version: 2.0\n", "Wheel-Version: 10\n", "Wheel-Version: x\n", "Tag: a\n", ""]
+)
+def test_a_later_format_could_hold_files_that_were_not_read(config, text):
+    data = make_zip([METADATA, ZipMember(f"{INFO}/WHEEL", text.encode())])
+    contents = read_wheel(data, config.limits)
+    assert signals(contents) == ["archive.unsupported"]
+    assert contents.findings[0].evidence[0].location == f"{INFO}/WHEEL"
+    assert not contents.complete
