@@ -8,8 +8,8 @@ from pathlib import Path
 import click
 
 from . import audit, installer
-from .acquisition.acquire import LocalFileError
 from .acquisition.fetch import FetchError, NotFound, RequestsFetcher
+from .acquisition.pipeline import LocalFileError
 from .config import ConfigError, load_config
 from .deadline import Deadline
 from .ecosystems.errors import PackageNotFound, SpecError, VersionNotFound

@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from boomstack.acquisition.acquire import LocalFileError, acquire_local, acquire_registry
+from boomstack.acquisition.acquire import acquire_local, acquire_registry
 from boomstack.acquisition.fetch import (
     FetchError,
     FetchTimedOut,
@@ -11,6 +11,7 @@ from boomstack.acquisition.fetch import (
     ResponseTooLarge,
     UrlRefused,
 )
+from boomstack.acquisition.pipeline import LocalFileError
 from boomstack.deadline import NO_DEADLINE
 from boomstack.ecosystems.errors import PackageNotFound, VersionNotFound
 from boomstack.ecosystems.npm.spec import parse_spec

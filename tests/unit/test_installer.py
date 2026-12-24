@@ -14,7 +14,7 @@ import pytest
 from click.testing import CliRunner
 
 from boomstack import cli, commands, installer, scan
-from boomstack.acquisition import acquire
+from boomstack.acquisition import pipeline
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.installer import InstallError
 from tests.conftest import REGISTRY, serve
@@ -705,7 +705,7 @@ def test_a_broken_sha512_beside_a_matching_sha1_is_not_installed(runner, project
 def test_integrity_verified_follows_the_hash_check_not_the_findings(runner, monkeypatch):
     served_with_integrity(monkeypatch, "sha512-not*base64")
     # Even with no finding raised for the unusable hash, the bytes were not verified.
-    monkeypatch.setattr(acquire, "integrity_finding", lambda result: None)
+    monkeypatch.setattr(pipeline, "integrity_finding", lambda result: None)
     result = runner.invoke(cli.main, ["scan", "bs-fixture-benign@1.0.0", "--json"])
     assert json.loads(result.stdout)["package"]["integrity_verified"] is False
 

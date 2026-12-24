@@ -193,8 +193,8 @@ def _as_sri(value: str | None) -> str | None:
 def _package(run: ScanRun) -> dict[str, Any] | None:
     acquisition = run.acquisition
     artifact = acquisition.artifact
-    resolution = acquisition.resolution
-    if artifact is None and resolution is None:
+    release = acquisition.release
+    if artifact is None and release is None:
         return None  # resolution itself failed
     contents = acquisition.contents
     file_count = sum(1 for f in contents.files if f.kind == "file") if contents else None
@@ -202,12 +202,12 @@ def _package(run: ScanRun) -> dict[str, Any] | None:
     if artifact is None:  # resolved, but the download failed: no bytes to describe
         return {
             "ecosystem": acquisition.identity.ecosystem,
-            "name": resolution.name,
-            "version": resolution.version,
-            "registry": run.evaluation.identity.registry or None,
-            "tarball_url": resolution.tarball_url,
-            "integrity": _as_sri(resolution.integrity or resolution.shasum),
-            "integrity_source": "registry" if resolution.integrity or resolution.shasum else "none",
+            "name": acquisition.identity.name,
+            "version": acquisition.identity.version,
+            "registry": acquisition.identity.registry or None,
+            "tarball_url": release.url,
+            "integrity": _as_sri(release.integrity),
+            "integrity_source": "registry" if release.integrity else "none",
             "integrity_verified": False,
             "sha256": None,
             "size_bytes": None,
@@ -266,7 +266,7 @@ def _advisory_stage(
         return _stage("advisories", "skipped", 0, LOCAL_ADVISORY_NOTE)
     if "advisories" in recorded:
         return _from_acquisition("advisories", recorded["advisories"])
-    if run.acquisition.resolution is None:
+    if run.acquisition.release is None:
         return _stage("advisories", "skipped", 0, _NOT_RUN)
     if not config.advisories.enabled:
         return _stage("advisories", "disabled", 0, "turned off in configuration")

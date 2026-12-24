@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from .acquisition.acquire import Acquisition
+from .acquisition.pipeline import Acquisition
 from .config import Config
 from .deadline import NO_DEADLINE, Deadline, OutOfTime
 from .features.extraction import Extraction, run_extractor

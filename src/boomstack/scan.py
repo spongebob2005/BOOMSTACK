@@ -18,8 +18,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from .acquisition.acquire import Acquisition, acquire_local, acquire_registry
+from .acquisition.acquire import acquire_local, acquire_registry
 from .acquisition.fetch import Fetcher, RequestsFetcher
+from .acquisition.pipeline import Acquisition
 from .advisories import AdvisoryCache, AdvisoryLookup, OsvClient, default_cache_path
 from .config import Config
 from .deadline import Deadline
