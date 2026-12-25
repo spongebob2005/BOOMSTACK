@@ -8,6 +8,7 @@
     },
     "command": "scan",
     "mode": "developer",
+    "package_manager": "npm",
     "target": {
       "kind": "registry",
       "spec": "bs-fixture-obfuscated@1.0.0",
@@ -200,9 +201,10 @@
         "weight": 0.55,
         "contribution": 0.55,
         "in_script": false,
+        "at_start": false,
         "counted": true,
         "suppressed_by": null,
-        "explanation": "The code uses names that obfuscators produce, such as _0x1a2b or \\u0065val.",
+        "explanation": "The code hides the names it uses, or has names that only obfuscators produce.",
         "evidence": [
           {
             "kind": "file",
@@ -233,9 +235,10 @@
         "weight": 0.1,
         "contribution": 0.1,
         "in_script": false,
+        "at_start": false,
         "counted": false,
         "suppressed_by": null,
-        "explanation": "The code hides text as \\x byte escapes.",
+        "explanation": "The code hides text as escapes, such as \\x68.",
         "evidence": [
           {
             "kind": "file",
@@ -307,10 +310,10 @@
     "",
     "Findings: 2 (1 counted in the score)",
     "  HIGH     obf.identifier_mangling  package/index.js:1",
-    "           The code uses names that obfuscators produce, such as _0x1a2b or \\u0065val.",
+    "           The code hides the names it uses, or has names that only obfuscators produce.",
     "           > var _0x3f2a = ['\\x63\\x6f\\x6e\\x73\\x6f\\x6c\\x65', '\\x6c\\x6f\\x67'];",
     "  LOW      obf.byte_string  package/index.js:1  [not counted]",
-    "           The code hides text as \\x byte escapes.",
+    "           The code hides text as escapes, such as \\x68.",
     "           > var _0x3f2a = ['\\x63\\x6f\\x6e\\x73\\x6f\\x6c\\x65', '\\x6c\\x6f\\x67'];",
     "",
     "Top reasons:",

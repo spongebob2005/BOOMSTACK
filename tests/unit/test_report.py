@@ -199,6 +199,15 @@ def test_install_time_findings_are_marked(config, tmp_path):
     }
 
 
+def test_code_written_inside_an_install_command_runs_at_install_time(config, tmp_path):
+    hook = {"postinstall": "node -e \"require('child_process')\""}
+    data = make_tgz([Member("package/package.json", manifest("p", scripts=hook))])
+    report = local_report(config, tmp_path, "p", data=data)
+    (finding,) = [f for f in report["findings"] if f["signal_id"] == "exec.child_process"]
+    assert finding["in_script"]
+    assert finding["explanation"].endswith("It runs at install time.")
+
+
 def test_incomplete_scan_says_why(config, tmp_path):
     report = local_report(config, tmp_path, "bs-fixture-bomb")
     assert report["risk"]["band"] == "unknown"

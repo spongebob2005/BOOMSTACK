@@ -101,6 +101,7 @@ def test_an_ordinary_link_is_only_mentioned(config, kind):
     contents = read_sdist(make_tgz(members), ".tar.gz", config.limits)
     (finding,) = contents.findings
     assert (finding.signal_id, finding.severity) == ("archive.link", Severity.INFO)
+    assert contents.files[-1].link_target == "demo-1.0/demo.py"
     assert contents.complete
 
 

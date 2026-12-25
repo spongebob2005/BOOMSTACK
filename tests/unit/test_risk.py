@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from boomstack.models import Evidence, PackageIdentity, PluginFinding, Severity
@@ -126,6 +128,55 @@ def test_obfuscated_install_time_code_rule_needs_an_install_time_file(config):
         finding("obf.crypto_or_compression", Severity.LOW, location="package/install.js:1"),
     ]
     assert fired_rules(crypto, scores, frozenset({"package/install.js"})) == []
+
+
+@pytest.mark.parametrize(
+    ("mark", "rule"),
+    [("in_script", "build_runs_hidden_code"), ("at_start", "startup_runs_hidden_code")],
+)
+def test_hidden_python_code_that_runs_by_itself(config, mark, rule):
+    def fired(*signals, build="hooks.runs_python", **marks):
+        findings = [finding(build, Severity.INFO, location="demo/setup.py")]
+        for signal, path in signals:
+            item = finding(signal, Severity.MEDIUM, location=f"{path}:3")
+            findings.append(replace(item, **(marks or {mark: True})))
+        hits = fired_rules(findings, config.risk.rule_scores, frozenset({"a.py"}))
+        return {h.rule_id for h in hits} - {"encoded_eval_same_file"}
+
+    payload, dynamic = ("obf.base64_payload", "a.py"), ("code.dynamic_eval", "a.py")
+    assert fired(payload, dynamic) == {rule}
+    assert fired(("obf.identifier_mangling", "a.py")) == {rule}
+    assert fired(("obf.byte_string", "a.py")) == {rule}
+    # Ordinary in the code of builds
+    assert fired(payload) == set()
+    assert fired(dynamic) == set()
+    assert fired(payload, ("code.dynamic_eval", "b.py")) == set()
+    assert fired(("obf.crypto_or_compression", "a.py")) == set()
+    # The file runs, but not this part of it.
+    assert fired(payload, dynamic, in_script=False) == set()
+
+
+@pytest.mark.parametrize("built_by", ["hooks.runs_python", "hooks.runs_other_build"])
+def test_network_use_by_itself_is_never_only_logged_in_python(config, built_by):
+    network = finding("net.outbound", Severity.MEDIUM, location="demo/a.py:3")
+    build = finding(built_by, Severity.INFO, location="demo/setup.py")
+    at_build, at_start = replace(network, in_script=True), replace(network, at_start=True)
+    for findings in ([build, at_build], [at_start]):
+        result = run(config, findings)
+        assert result.rules_fired == ("build_or_startup_uses_network",)
+        assert result.band == "high"
+    for findings in ([build, network], [at_build]):  # called by nobody, and npm
+        assert run(config, findings).rules_fired == ()
+
+
+def test_a_build_that_names_a_startup_file_is_never_only_logged(config):
+    named = finding("fs.startup_file", Severity.MEDIUM, location="demo/setup.py:3")
+    build = finding("hooks.runs_python", Severity.INFO, location="demo/setup.py")
+    result = run(config, [build, replace(named, in_script=True)])
+    assert result.rules_fired == ("build_names_startup_file",)
+    assert result.band == "high"
+    for marks in ({}, {"at_start": True}):
+        assert run(config, [build, replace(named, **marks)]).rules_fired == ()
 
 
 def test_encoded_eval_rule_needs_the_same_file(config):

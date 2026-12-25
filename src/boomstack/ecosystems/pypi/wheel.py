@@ -15,7 +15,7 @@ from ...acquisition.zip_entries import ZipEntries
 from ...config import Limits
 from ...deadline import NO_DEADLINE, Deadline
 from ...models import ArchiveContents, Severity
-from .unpack import PIP_LAYOUT, archive_contents
+from .unpack import PIP_LAYOUT, STARTUP_EXTENSIONS, archive_contents
 
 _METADATA = frozenset({"METADATA", "WHEEL", "RECORD", "entry_points.txt", "top_level.txt"})
 _REQUIRED = ("METADATA", "WHEEL")
@@ -25,10 +25,11 @@ _REQUIRED = ("METADATA", "WHEEL")
 _FORMAT_VERSION_RE = re.compile(r"^[01](?:\.[0-9]{1,9})*\Z")
 
 # Folders of a wheel whose contents pip moves to the folder for modules. "data" is the root of the
-# Python installation, from where a path can lead to that same folder.
+# Python installation, from where a path can lead to that same folder. What is in between depends on
+# the system and the kind of installation: "lib/python3.12", "Python312" or "lib/python", for
+# example, and Debian has "dist-packages".
 _MODULES_RE = re.compile(
-    r"[^/]+\.data/(?:purelib|platlib|data/lib(?:64)?/(?:python[0-9.]+t?/)?site-packages)/",
-    re.IGNORECASE,
+    r"[^/]+\.data/(?:purelib|platlib|data/(?:.*?/)?(?:site|dist)-packages)/", re.IGNORECASE
 )
 
 
@@ -46,7 +47,7 @@ def _is_manifest(path: str) -> bool:
     if folder.endswith(".dist-info"):
         return name in _METADATA
     installed = installed_path(path)
-    return "/" not in installed and installed.lower().endswith(".pth")
+    return "/" not in installed and installed.lower().endswith(STARTUP_EXTENSIONS)
 
 
 _WHEEL = dataclasses.replace(

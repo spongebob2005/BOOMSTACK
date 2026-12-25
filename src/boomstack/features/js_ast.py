@@ -22,14 +22,12 @@ untrusted text; it is never evaluated.
 from __future__ import annotations
 
 import re
-import threading
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import TypeVar
 
 import tree_sitter_javascript
-from tree_sitter import Language, Node, Parser, Tree
+from tree_sitter import Language, Node
 
 from ..deadline import NO_DEADLINE, Deadline, OutOfTime
 from .patterns import is_base64_payload, public_ipv4_literals, sensitive_paths, url_hosts
@@ -42,6 +40,7 @@ from .schema import (
     KIND_BUFFER,
     KIND_BYTE_STRING,
     KIND_DYNAMIC_FUNCTION,
+    KIND_DYNAMIC_NAME,
     KIND_ENV,
     KIND_EVAL,
     KIND_IP,
@@ -55,12 +54,19 @@ from .schema import (
     Capability,
     Observation,
 )
+from .syntax_tree import (
+    EXCERPT_CHARS,
+    STEPS_PER_CHECK,
+    Excerpts,
+    SourceParser,
+    in_time,
+    node_text,
+)
 from .urls import data_url_code, is_data_url
 
 # Enough to show and count a behaviour without storing every string of a minified bundle.
 MAX_OBSERVATIONS_PER_KIND = 5
 MAX_OBSERVATIONS_PER_FILE = 200
-_EXCERPT_CHARS = 160
 # The modules the features and plugins look at. The file-wide cap never hides the first sighting
 # of one of these, or of any observation kind: only extra examples are dropped.
 _FEATURE_MODULES = (
@@ -82,6 +88,7 @@ _KIND_CAPABILITIES: Mapping[str, Capability] = {
     KIND_MANGLED: Capability.MANGLED_NAMES,
     KIND_BYTE_STRING: Capability.ESCAPED_TEXT,
     KIND_BASE64_STRING: Capability.ENCODED_PAYLOAD,
+    KIND_DYNAMIC_NAME: Capability.DYNAMIC_NAME,
 }
 # Methods of Node's vm module that compile and run a string. Only counted on the vm module itself:
 # libraries define their own methods with these names (lodash has runInContext).
@@ -99,6 +106,7 @@ _GLOBAL_OBJECTS = frozenset({"globalThis", "global", "window", "self"})
 # More than the names of the objects that are looked for have, such as globalThis.process.
 _MAX_OBJECT_PARTS = 4
 _LOADERS = frozenset({"require", "_load", "getBuiltinModule"})
+_FORKS = "child_process"  # the module whose fork() runs a file
 # Loading one of these gives the object that code otherwise reaches by this name.
 _OBJECT_MODULES = frozenset({"process", "os", "vm"})
 # In a call, these can hardly be anything but the name of a module, whatever the function that
@@ -134,13 +142,6 @@ _SPACES_AND_COMMENTS_RE = re.compile(
     + _COMMENT.encode()
     + rb"|\+\+|--)*+"
 )
-
-# The parser asks for the source in pieces, because it only reports its progress when it does.
-_PARSER_READ_BYTES = 64 * 1024
-# Nodes, lines or strings between two looks at the clock: a few milliseconds of work.
-_STEPS_PER_CHECK = 1000
-
-T = TypeVar("T")
 
 
 def hides_text_in_escapes(raw: str) -> bool:
@@ -183,34 +184,7 @@ def decode_escapes(text: str) -> str:
     return _ESCAPE_RE.sub(lambda m: _unescape(m.group(0)), text)
 
 
-_LANGUAGE = Language(tree_sitter_javascript.language())
-
-
-class _ThreadParser(threading.local):
-    """One parser per thread: a parser keeps state while it works and must not be shared."""
-
-    def __init__(self) -> None:
-        self.parser = Parser(_LANGUAGE)
-
-
-_THREAD = _ThreadParser()
-
-
-def _parse(source: bytes, deadline: Deadline) -> Tree:
-    parser = _THREAD.parser
-
-    def progress(*_: object) -> bool:
-        deadline.check()
-        return False  # go on
-
-    try:
-        return parser.parse(
-            lambda at, _: source[at : at + _PARSER_READ_BYTES], progress_callback=progress
-        )
-    except BaseException:
-        # Without this, the parser would go on with this file when it is given the next one.
-        parser.reset()
-        raise
+_PARSER = SourceParser(Language(tree_sitter_javascript.language()))
 
 
 @dataclass(slots=True)
@@ -231,9 +205,10 @@ class FileAnalysis:
         return self.had_errors or self.method == "regex"
 
     def add(self, kind: str, line: int, excerpt: str, detail: str = "") -> None:
-        # Each module name matters (http and child_process are different findings); for the
-        # other kinds a few examples per file are enough, however many values a file holds.
-        key = f"{kind}\0{detail}" if kind == KIND_MODULE else kind
+        # Each module name matters (http and child_process are different findings), and so does
+        # what loads a name, as "fork" may turn out to mean something else; for the other kinds a
+        # few examples per file are enough, however many values a file holds.
+        key = f"{kind}\0{detail}" if kind in (KIND_MODULE, KIND_DYNAMIC_NAME) else kind
         count = self._counts.get(key, 0)
         self._counts[key] = count + 1
         if count >= MAX_OBSERVATIONS_PER_KIND:
@@ -265,6 +240,11 @@ class FileAnalysis:
         # code "os" is often just a short variable name.
         if not any(o.kind == KIND_MODULE and o.detail == "os" for o in self.observations):
             self.observations = [o for o in self.observations if o.kind != KIND_OS_CALL]
+        # Other libraries have a fork() too, such as redux-saga.
+        if not any(o.kind == KIND_MODULE and o.detail == _FORKS for o in self.observations):
+            self.observations = [
+                o for o in self.observations if (o.kind, o.detail) != (KIND_DYNAMIC_NAME, "fork")
+            ]
         return self
 
 
@@ -345,38 +325,9 @@ def _is_ambiguous(source: bytes, node: Node) -> bool:
     return source[following : following + 1] in (b"/", b"<")
 
 
-class _Excerpts:
-    """The shortened source lines shown as evidence.
-
-    Each is made once: a minified file can hold hundreds of thousands of strings on one line, and
-    copying that line for every one of them would take hours.
-    """
-
-    def __init__(self, source: str) -> None:
-        self._lines = source.split("\n")  # as the parser counts them
-        self._made: dict[int, str] = {}
-
-    def __getitem__(self, row: int) -> str:
-        if row not in self._made:
-            line = self._lines[row] if 0 <= row < len(self._lines) else ""
-            self._made[row] = line.strip()[:_EXCERPT_CHARS]
-        return self._made[row]
-
-
-def _text(source: bytes, node: Node | None) -> str:
-    """The source text of ``node``, or "" for None.
-
-    Not ``node.text``: for a source that the parser reads in pieces, that reads a whole piece again
-    for every node.
-    """
-    if node is None:
-        return ""
-    return source[node.start_byte : node.end_byte].decode("utf-8", "replace")
-
-
 def _name(source: bytes, node: Node | None) -> str:
     """The name an identifier stands for: ``r\\u0065quire`` is "require"."""
-    text = _text(source, node)
+    text = node_text(source, node)
     return decode_escapes(text) if "\\" in text else text
 
 
@@ -388,7 +339,9 @@ def _operands(node: Node) -> list[Node]:
 def _string_content(source: bytes, node: Node) -> str:
     """Literal text of a string or template, escapes as written, substitutions left out."""
     return "".join(
-        _text(source, c) for c in node.children if c.type in ("string_fragment", "escape_sequence")
+        node_text(source, c)
+        for c in node.children
+        if c.type in ("string_fragment", "escape_sequence")
     )
 
 
@@ -404,7 +357,7 @@ def _string_value(source: bytes, node: Node | None) -> str | None:
         if node is None:
             return None
         if node.type == "binary_expression":
-            if _text(source, node.child_by_field_name("operator")) != "+":
+            if node_text(source, node.child_by_field_name("operator")) != "+":
                 return None
             pending += [node.child_by_field_name("left"), node.child_by_field_name("right")]
             continue
@@ -424,9 +377,9 @@ def _literal_value(source: bytes, node: Node) -> str | None:
     parts = []
     for child in node.children:
         if child.type == "string_fragment":
-            parts.append(_text(source, child))
+            parts.append(node_text(source, child))
         elif child.type == "escape_sequence":
-            parts.append(_unescape(_text(source, child)))
+            parts.append(_unescape(node_text(source, child)))
     return "".join(parts)
 
 
@@ -529,6 +482,19 @@ def _is_loader(source: bytes, function: Node | None) -> bool:
     return name in _LOADERS and (name != "_load" or _object_of(function) is not None)
 
 
+def _loader_name(source: bytes, function: Node) -> str:
+    return "import" if function.type == "import" else _member_name(source, function) or "require"
+
+
+def _resolves(source: bytes, call: Node) -> bool:
+    """``require.resolve('x')``, the path of what ``require('x')`` loads."""
+    function = _unwrap(_callee(call))
+    return (
+        _member_name(source, function) == "resolve"
+        and _object_name(source, _object_of(function)) == "require"
+    )
+
+
 def _makes_functions(source: bytes, name: str | None, function: Node | None) -> bool:
     """Whether ``function`` is the Function constructor, by its name or reached without it.
 
@@ -549,9 +515,9 @@ def _makes_functions(source: bytes, name: str | None, function: Node | None) -> 
 def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: int = 0) -> None:
     code = _as_node_reads(code)
     source = code.encode("utf-8", "replace")
-    root = _parse(source, deadline).root_node
+    root = _PARSER.parse(source, deadline).root_node
     result.had_errors = root.has_error
-    excerpts = _Excerpts(code)
+    excerpts = Excerpts(code)
     has_escapes = _ESCAPED_ASCII_RE.search(code) is not None
 
     def add(kind: str, node: Node, detail: str = "") -> None:
@@ -595,6 +561,11 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
         parameters = ",".join(name for name in before if name)
         in_place(node, f"(function ({parameters}\n) {{\n{text}\n}})", detail)
 
+    def add_unknown(call: Node, name: Node | None, loader: str) -> None:
+        """A name that the code puts together, so that nobody can tell what is loaded."""
+        if name is not None and name.type != "number":  # bundlers number their modules
+            add(KIND_DYNAMIC_NAME, call, loader)
+
     def add_worker(node: Node) -> None:
         """new Worker('./x.js') runs a file, and new Worker(code, { eval: true }) a string."""
         given = _unwrap(_first_argument(node))
@@ -602,6 +573,7 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
             given = _first_argument(given)
         value = _string_value(source, given)
         if value is None:
+            add_unknown(node, given, "Worker")
             return
         if is_data_url(value):
             in_place(node, data_url_code(value))
@@ -615,17 +587,17 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
     while stack:
         node = stack.pop()
         visited += 1
-        if visited % _STEPS_PER_CHECK == 0:
+        if visited % STEPS_PER_CHECK == 0:
             deadline.check()
         kind = node.type
         if kind in _AMBIGUOUS and _is_ambiguous(source, node):
             result.had_errors = True
         if has_escapes and kind.endswith("identifier"):
-            written = _text(source, node)
+            written = node_text(source, node)
             if _ESCAPED_ASCII_RE.search(written):
                 add(KIND_MANGLED, node, decode_escapes(written)[:40])
         if kind == "call_expression":
-            _check_call(source, node, add, add_module, compiled)
+            _check_call(source, node, add, add_module, add_unknown, compiled)
         elif kind in ("import_statement", "export_statement"):
             name = _string_value(source, node.child_by_field_name("source"))
             if name is not None:
@@ -655,7 +627,7 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
             ):
                 add(KIND_EVAL, node)
         elif kind == "identifier":
-            name = _name(source, node) if has_escapes else _text(source, node)
+            name = _name(source, node) if has_escapes else node_text(source, node)
             if name == "eval":
                 add(KIND_EVAL, node)
             elif name.startswith("_0x"):
@@ -665,16 +637,25 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
         stack.extend(reversed(node.children))
 
 
-def _check_call(source: bytes, node: Node, add, add_module, compiled) -> None:
+def _check_call(source: bytes, node: Node, add, add_module, add_unknown, compiled) -> None:
     function = _unwrap(_callee(node))
     if function is None:
         return
     if _is_loader(source, function):
-        module = _string_value(source, _first_argument(node))
+        given = _unwrap(_first_argument(node))
+        if given is not None and given.type == "call_expression" and _resolves(source, given):
+            given = _first_argument(given)
+        module = _string_value(source, given)
         if module is not None:
             add_module(module, node)
             return
+        loader = _loader_name(source, function)
+        # Other libraries have a private method of that name.
+        if loader != "_load" or _object_of(function).type != "this":
+            add_unknown(node, given, loader)
     name = _member_name(source, function)
+    if name == "fork" and _string_value(source, _first_argument(node)) is None:
+        add_unknown(node, _first_argument(node), name)
     target = _object_name(source, _object_of(function))
     if _makes_functions(source, name, function):
         compiled(node, -1)
@@ -710,7 +691,7 @@ def _check_arguments(source: bytes, call: Node, add_module) -> None:
             add_module(value, call)
 
 
-def _check_string(result: FileAnalysis, source: bytes, node: Node, excerpts: _Excerpts) -> None:
+def _check_string(result: FileAnalysis, source: bytes, node: Node, excerpts: Excerpts) -> None:
     content = _string_content(source, node)
     row = node.start_point.row
     _check_text(result, content, row + 1, excerpts[row])
@@ -738,6 +719,12 @@ _REQUIRE_RE = re.compile(
     r"""\b(?:require|import|_load|getBuiltinModule)\s*(?:\?\.\s*)?"""
     rf"""\((?:\s|{_COMMENT})*+['"`]([^'"`\n]++)['"`]"""
     r"""|\b(?:from|import)\s*['"]([^'"\n]++)['"]"""
+)
+# The same with a name that is not a constant. A definition, function require(x), is no call.
+_UNKNOWN_NAME_RE = re.compile(
+    r"(?<!function )\b(require|import|(?<!this\.)_load|getBuiltinModule|fork|new\s+Worker)"
+    r"\s*(?:\?\.\s*)?"
+    rf"""\((?:\s|{_COMMENT})*+(?!(?:(?:new\s+URL|require\s*\.\s*resolve)\s*\(\s*)?['"`]|[)\d])"""
 )
 # What can follow an opening quote, up to the closing one. There is no length limit: a long string
 # is exactly where an encoded payload sits. Possessive (*+), so a string is read only once.
@@ -786,23 +773,17 @@ def _string_literals(line: str) -> Iterator[str]:
             unclosed_until[quote] = end
 
 
-def _in_time(items: Iterable[T], deadline: Deadline) -> Iterator[T]:
-    """The same items, until the deadline."""
-    for index, item in enumerate(items):
-        if index % _STEPS_PER_CHECK == 0:
-            deadline.check()
-        yield item
-
-
 def _analyse_regex(result: FileAnalysis, source: str, deadline: Deadline) -> None:
-    for row, line in enumerate(_in_time(_as_node_reads(source).split("\n"), deadline)):
-        excerpt = line.strip()[:_EXCERPT_CHARS]
+    for row, line in enumerate(in_time(_as_node_reads(source).split("\n"), deadline)):
+        excerpt = line.strip()[:EXCERPT_CHARS]
         # Escaped letters are decoded for the names only: in strings, they are evidence.
         code = _ESCAPED_ASCII_RE.sub(lambda m: _unescape(m.group()), line)
-        for match in _in_time(_REQUIRE_RE.finditer(code), deadline):
+        for match in in_time(_REQUIRE_RE.finditer(code), deadline):
             name = match.group(1) or match.group(2)
-            if "${" in name:
-                continue  # a template with substitutions is not a constant module name
+            if "${" in name:  # not a constant
+                loader = re.split(r"[^\w]", match.group(), maxsplit=1)[0]
+                result.add(KIND_DYNAMIC_NAME, row + 1, excerpt, loader)
+                continue
             name = decode_escapes(name)
             if is_data_url(name):
                 result.add(KIND_DYNAMIC_FUNCTION, row + 1, excerpt)
@@ -810,10 +791,12 @@ def _analyse_regex(result: FileAnalysis, source: str, deadline: Deadline) -> Non
             result.add_specifier(name)
             if not is_relative_specifier(name):
                 result.add(KIND_MODULE, row + 1, excerpt, normalise_module(name))
+        for match in in_time(_UNKNOWN_NAME_RE.finditer(code), deadline):
+            result.add(KIND_DYNAMIC_NAME, row + 1, excerpt, match.group(1).split()[-1])
         for kind, pattern in _REGEX_CHECKS:
             if pattern.search(code):
                 result.add(kind, row + 1, excerpt)
-        for written in _in_time(_string_literals(line), deadline):
+        for written in in_time(_string_literals(line), deadline):
             _check_text(result, written, row + 1, excerpt)
         # Strings can span lines or be cut by a stray quote in a comment; the whole line is also
         # searched for addresses and paths, as a pattern pass cannot be sure where strings are.

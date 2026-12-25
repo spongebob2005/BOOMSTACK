@@ -1,4 +1,4 @@
-"""``scan --pm pip`` from the target to the report, while Python code is not analysed."""
+"""``scan --pm pip`` from the target to the report."""
 
 import json
 from datetime import UTC, datetime
@@ -144,8 +144,8 @@ def test_a_wheel_given_to_the_npm_scan_is_a_usage_error(config, tmp_path):
         run_scan(str(path), config, POLICY, "developer")
 
 
-@pytest.mark.parametrize(("mode", "action"), [("developer", "warn"), ("ci", "block")])
-def test_a_scan_of_a_python_package_is_never_clean(config, tmp_path, mode, action):
+@pytest.mark.parametrize("mode", ["developer", "ci"])
+def test_a_plain_package_is_allowed(config, tmp_path, mode):
     path = tmp_path / WHEEL_NAME
     path.write_bytes(WHEEL)
     fetcher = serve_pypi("demo", {WHEEL_NAME: WHEEL})
@@ -153,30 +153,18 @@ def test_a_scan_of_a_python_package_is_never_clean(config, tmp_path, mode, actio
         scan(config, "demo", mode, fetcher=fetcher),
         scan(config, str(path), mode),
     ):
-        assert (report["risk"]["band"], report["risk"]["complete"]) == ("unknown", False)
-        assert report["decision"]["action"] == action
-        reasons = report["risk"]["incomplete_reasons"]
-        assert reasons[0] == "Python code is not analysed in this version"
-        assert not any("time limit" in text for text in reasons + report["limitations"])
-        stage = next(s for s in report["stages"] if s["id"] == "features")
-        assert (stage["status"], stage["detail"]) == ("skipped", reasons[0])
-        assert report["features"] is None
+        assert (report["risk"]["complete"], report["risk"]["incomplete_reasons"]) == (True, [])
+        assert report["decision"]["action"] == "allow"
 
 
-def test_an_incomplete_scan_stays_incomplete_without_any_plugin(config, monkeypatch):
-    monkeypatch.setattr("boomstack.evaluate.builtin_plugins", lambda: [])
-    report = scan(config, "demo", fetcher=serve_pypi("demo", {WHEEL_NAME: WHEEL}))
-    assert report["risk"]["incomplete_reasons"] == ["Python code is not analysed in this version"]
-
-
-def test_the_checks_that_need_no_code_still_run(config):
+def test_the_release_history_and_the_code_are_both_judged(config):
     fetcher = serve_pypi(
         "demo", {WHEEL_NAME: WHEEL}, **{"upload-time": "2026-12-23T12:00:00.000000Z"}
     )
     report = scan(config, "demo", fetcher=fetcher)
     plugins = {plugin["id"]: plugin["status"] for plugin in report["plugins"]}
     assert plugins["metadata-anomaly"] == "finding"
-    assert plugins["code-behaviour"] == "skipped"
+    assert plugins["code-behaviour"] == "no_finding"
     assert "meta.new_package" in {f["signal_id"] for f in report["findings"]}
 
 

@@ -8,6 +8,7 @@
     },
     "command": "scan",
     "mode": "developer",
+    "package_manager": "npm",
     "target": {
       "kind": "registry",
       "spec": "bs-fixture-benign@1.0.0",
@@ -200,6 +201,7 @@
         "weight": 0.55,
         "contribution": 0.55,
         "in_script": false,
+        "at_start": false,
         "counted": true,
         "suppressed_by": null,
         "explanation": "The registry gave no integrity record that could be checked.",
@@ -223,9 +225,10 @@
         "weight": 0.0,
         "contribution": 0.0,
         "in_script": false,
+        "at_start": false,
         "counted": true,
         "suppressed_by": null,
-        "explanation": "The code loads a file-system module.",
+        "explanation": "The code can read or change files.",
         "evidence": [
           {
             "kind": "file",
@@ -307,7 +310,7 @@
     "  HIGH     integrity.missing  dist.integrity",
     "           The registry gave no integrity record that could be checked.",
     "  INFO     fs.access  package/index.js:1",
-    "           The code loads a file-system module.",
+    "           The code can read or change files.",
     "           > const path = require('path');",
     "",
     "Top reasons:",

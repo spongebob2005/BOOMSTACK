@@ -24,7 +24,7 @@ section populated).
 | `target` | object | `{ kind: "registry" \| "local", spec: string \| null, path: string \| null }` |
 | `package` | object \| null | null only if resolution failed (6.2) |
 | `stages` | array | Ordered pipeline stages (6.3); always all ids, in order |
-| `features` | object \| null | `{ schema, extractor_version, values: { key: bool \| int } }` |
+| `features` | object \| null | `{ schema, extractor_version, values: { key: bool \| int } }`; null for Python packages, because the features are defined for JavaScript |
 | `plugins` | array | `{ id, version, mandatory, status, duration_ms, error: string \| null }`; status `"finding" \| "no_finding" \| "skipped" \| "error"`. A mandatory plugin that was skipped or failed leaves the scan incomplete |
 | `findings` | array | 6.4; ordered by contribution, descending, ties by signal_id then location |
 | `risk` | object | 6.5 |
@@ -62,6 +62,7 @@ before it do not have that stage.)
 | `weight` | number | severity weight used (placeholder) |
 | `contribution` | number | `weight * confidence` |
 | `in_script` | bool | the code runs at install time |
+| `at_start` | bool | the code runs whenever Python starts, whether or not the package is used. Always false for npm. Reports written before this field was added do not have it |
 | `counted` | bool | true if this is the strongest finding of its family (the one scored) |
 | `suppressed_by` | string \| null | exception id that removed it from scoring |
 | `explanation` | string | one plain sentence |
@@ -166,7 +167,8 @@ text above leaves a choice:
   family, except that `exec`, `net`, `env`, `fs` and `os` form one `capability` group.
   `counted` and the keys of `risk.family_scores` follow the group.
 - **`in_script`** is true for every `hooks.*` finding (a hook runs at install by definition), and for
-  other findings whose file is run by a hook or reached from one through local requires.
+  other findings about code that a hook contains, runs or reaches through local requires. For a Python
+  package, installing includes the build that pip does first.
 - **Stage labels** are Interception, Resolution, Advisory lookup, Acquisition, Integrity, Features,
   Plugins, Rule engine, ML model, Risk scoring, Policy, Install gate and Audit log.
 - **Advisory lookup.** After resolution, the exact name and version are looked up in OSV
@@ -197,17 +199,55 @@ text above leaves a choice:
 - **Python packages.** With `scan --pm pip`, `package.tarball_url` is the wheel or source distribution that
   was scanned, `integrity` is the sha256 digest from PyPI as an SRI string, and `target.spec` is written as
   for pip (`name==version`). The `resolution` stage's `detail` and `limitations` name the file and the
-  Python it was chosen for. Python code is not analysed yet: `features` is null, its stage is `skipped`,
-  `risk.complete` is false and `incomplete_reasons` says so. Additional findings, all info and not scored
-  unless noted: `release.yanked` (withdrawn from PyPI), `manifest.identity_mismatch` (high: the file names
-  another project or version), `manifest.python_unsupported` (the file asks for another Python than the
-  index says), `manifest.missing` (no metadata; high if pip could not install the file at all) and
-  `archive.unsupported` (a format that is not read). All but the first leave the scan incomplete.
+  Python it was chosen for. Additional findings, all info and not scored unless noted: `release.yanked`
+  (withdrawn from PyPI), `manifest.identity_mismatch` (high: the file names another project or version),
+  `manifest.python_unsupported` (the file asks for another Python than the index says), `manifest.missing`
+  (no metadata; high if pip could not install the file at all) and `archive.unsupported` (a format that is
+  not read). All but the first leave the scan incomplete.
+- **What runs in a Python package.** `hooks.*` findings are about the build: `hooks.runs_python` (info, since
+  nearly every source distribution has a `setup.py`), `hooks.runs_native` (medium),
+  `hooks.runs_other_build` (low: the build uses a tool such as CMake, Meson, Cargo or make, or one that is
+  not known, and what the files of that tool do was not analysed), `hooks.downloads_requirement` (high: a build
+  requirement with an address of its own) and `hooks.repository_settings` (high: the package brings the
+  settings of a git, Mercurial or Jujutsu repository, which can name commands). `startup.*` findings
+  are about code that runs whenever Python starts: `startup.runs_code` (medium), `startup.runs_unreadable`
+  (high), `startup.runs_native` (medium), and as info `startup.unused_file` and `startup.tool_plugin`.
+  `files.replaces_other` (high) is a file that takes the place of another package's or of Python's own, and
+  `files.hidden` (high) one that Windows attaches to another file.
+- **Code in the settings of a build.** Some tools run code or commands that `pyproject.toml`, `hatch.toml` or
+  `setup.cfg` hold. It is analysed like the code of `setup.py`: the finding names the file with the settings,
+  and `in_script` is true.
+- **Rules for Python packages.** `build_runs_hidden_code` and `startup_runs_hidden_code` block by default,
+  and `build_or_startup_uses_network` warns. So does `build_names_startup_file`: code that runs at the build
+  names a file that Python runs whenever it starts, and could write one that no listing of the package shows.
+- **Python code that is not analysed.** `code.compiled` (high) is a compiled file that Python runs without
+  its source, `code.archived` (high) a zip file with modules that can be loaded from it, `code.compiled_copy` (info) a
+  compiled file that Python makes again or ignores, and `code.not_analysed` (low) another file that can hold
+  code. `code.unread_encoding` (high) is a file in an encoding that is not read, which also leaves the
+  scan incomplete.
+- **Pickles in Python code.** Loading a pickle calls the functions it names, so one in a string counts as an
+  encoded payload (`obf.base64_payload`), unless it only makes objects of the package's own classes and the
+  file has no other way to run a text as code. What it calls in the package is followed like any other call.
+  A pickle in a file of its own counts only if code that loads pickles names the file, and the pickle calls
+  something that no data needs, such as `os.system`.
+- **Signals for what code does.** Their ids are shared by all languages, so `exec.child_process` also covers
+  `subprocess` in Python, and `net.outbound` a command that downloads something with a tool such as `curl`.
+  `code.remote_code`, `exec.remote_command` and `fs.startup_file` (low, medium if the code runs by itself: it
+  names a file that Python runs whenever it starts) are only reported for Python packages.
+- **Code from the network.** `code.remote_code` (high, critical if the code runs by itself) covers a download
+  that the same file runs, on whichever line, as Python code or as a command, and a command that downloads
+  something and runs it in a file of another build tool or in a script that the build starts. A download that
+  is saved to a file which a later line starts only shows as `net.outbound` and `exec.child_process`.
+- **Names that only show at run time.** `code.dynamic_name` (info, low if the code runs by itself) is code that
+  loads or looks up something by a name it puts together, so the scan cannot tell what. In JavaScript these are
+  `require`, `import`, `Worker` and `fork` with such a name.
+- **Compiled binaries.** All of a package are one `archive.binary_file` finding (info), whose `explanation`
+  has their number and whose `evidence` names the first five.
 - **Which files are analysed.** For npm, every `.js`, `.cjs` and `.mjs` file, and under any name the files that
   `main`, `bin`, `exports` and `imports` point to and those that analysed code loads by a constant name.
   Such a name is looked up as Node does it, in every `package.json` that applies to the code. If a file is
   too large to read, or one of those `package.json` files or that of a bundled package cannot be read, the
-  scan is incomplete. A name that code puts together while it runs is not followed, and commands written
+  scan is incomplete. A name that code puts together while it runs is reported, not followed, and commands written
   in another language are read as JavaScript only.
 - **JavaScript that the parser cannot follow.** A file with syntax errors, or with syntax that Node can read
   in another way than the parser does, gets a pattern search as well (`code.parse_errors`, info). If it

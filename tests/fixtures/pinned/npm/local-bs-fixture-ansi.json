@@ -8,6 +8,7 @@
     },
     "command": "scan",
     "mode": "developer",
+    "package_manager": "npm",
     "target": {
       "kind": "local",
       "spec": null,

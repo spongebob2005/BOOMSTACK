@@ -72,6 +72,12 @@ def test_a_path_outside_the_package_folder_is_critical(config, name):
         ("demo-1.0.data/data/Lib/site-packages/a.pth", "a.pth"),
         ("demo-1.0.data/data/lib/python3.12/site-packages/a.pth", "a.pth"),
         ("demo-1.0.data/data/lib64/python3.14t/site-packages/a.pth", "a.pth"),
+        # Installed for one user on Windows and macOS, with PyPy, and on Debian
+        ("demo-1.0.data/data/Python312/site-packages/a.pth", "a.pth"),
+        ("demo-1.0.data/data/lib/python/site-packages/a.pth", "a.pth"),
+        ("demo-1.0.data/data/lib/pypy3.11/site-packages/a.pth", "a.pth"),
+        ("demo-1.0.data/data/lib/python3/dist-packages/a.pth", "a.pth"),
+        ("demo-1.0.data/data/local/lib/python3.12/dist-packages/a/b.py", "a/b.py"),
         ("demo-1.0.data/data/share/a.py", "demo-1.0.data/data/share/a.py"),
         ("demo-1.0.data/scripts/demo", "demo-1.0.data/scripts/demo"),
         ("demo/x.data/purelib/a.py", "demo/x.data/purelib/a.py"),
@@ -126,9 +132,11 @@ def test_a_damaged_archive_is_unreadable(config):
 def test_metadata_and_startup_files_are_read_after_the_budget_runs_out(config):
     limits = dataclasses.replace(config.limits, max_code_files=1)
     startup = ZipMember("demo-1.0.data/purelib/demo.pth", b"import demo\n")
-    contents = read_wheel(wheel(ZipMember("demo/a.py", b"1"), startup), limits)
+    named = ZipMember("demo.start", b"demo:f\n")
+    contents = read_wheel(wheel(ZipMember("demo/a.py", b"1"), startup, named), limits)
     assert contents.get("demo/a.py").text is None
     assert contents.get(startup.name).text == "import demo\n"
+    assert contents.get(named.name).text == "demo:f\n"
     assert contents.get(f"{INFO}/METADATA").text
     assert signals(contents) == ["analysis.truncated"]
 
@@ -184,3 +192,11 @@ def test_a_later_format_could_hold_files_that_were_not_read(config, text):
     assert signals(contents) == ["archive.unsupported"]
     assert contents.findings[0].evidence[0].location == f"{INFO}/WHEEL"
     assert not contents.complete
+
+
+def test_text_that_is_not_utf8_keeps_its_bytes(config):
+    raw = b"# coding: latin-1\nname = '\xe9'\n"
+    contents = read_wheel(wheel(ZipMember("demo/a.py", raw)), config.limits)
+    file = contents.get("demo/a.py")
+    assert (file.text, file.data) == (raw.decode("utf-8", "replace"), raw)
+    assert contents.get("demo/__init__.py").data is None

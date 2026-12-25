@@ -1,11 +1,13 @@
 import time
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from tools.build_popular_pypi import last_month, select
 
 from boomstack.acquisition.unpack import read_archive
 from boomstack.ecosystems.npm.history import package_history
+from boomstack.ecosystems.pypi.spec import canonical_name, is_valid_name
 from boomstack.features.npm_extract import extract
 from boomstack.features.schema import KIND_SCRIPT_NETWORK, Capability, Observation
 from boomstack.models import PackageIdentity, PluginFinding, Severity
@@ -227,6 +229,121 @@ def test_code_is_judged_by_capability_whatever_language_it_is_written_in(config)
     assert [e.location for e in finding.evidence] == ["demo/setup.py:3"]
 
 
+def python_findings(ctx, *observations):
+    extraction = replace(ctx.extraction, observations=observations)
+    return signals(CodeBehaviourPlugin().analyse(replace(for_pip(ctx), extraction=extraction)))
+
+
+@pytest.mark.parametrize("mark", ["in_script", "at_start"])
+def test_python_code_that_runs_by_itself_is_raised(config, mark):
+    ctx = context(config)
+
+    def judged(capability, **marks):
+        o = Observation("py.name", "demo/a.py", 3, "x", capability=capability, **marks)
+        ((_, found),) = python_findings(ctx, o).items()
+        return found
+
+    expected = {
+        Capability.PROCESS: (Severity.LOW, Severity.MEDIUM),
+        Capability.IP_LITERAL: (Severity.LOW, Severity.HIGH),
+        Capability.REMOTE_CODE: (Severity.HIGH, Severity.CRITICAL),
+        Capability.REMOTE_COMMAND: (Severity.LOW, Severity.HIGH),
+        Capability.DYNAMIC_NAME: (Severity.INFO, Severity.LOW),
+        # Less than in JavaScript, as builds of ordinary packages do this.
+        Capability.DYNAMIC_CODE: (Severity.LOW, Severity.MEDIUM),
+        Capability.ENCODED_PAYLOAD: (Severity.LOW, Severity.MEDIUM),
+        Capability.CRYPTO: (Severity.INFO, Severity.INFO),
+    }
+    for capability, (ordinary, raised) in expected.items():
+        assert judged(capability).severity == ordinary
+        assert judged(capability, at_import=True).severity == ordinary
+        assert judged(capability, **{mark: True}).severity == raised
+
+
+def test_evidence_starts_with_the_code_that_runs_soonest(config):
+    code = [
+        Observation("py.name", f"{name}.py", 1, "x", capability=Capability.PROCESS, **marks)
+        for name, marks in (("called", {}), ("imported", {"at_import": True}))
+    ]
+    start = replace(code[0], path="started.py", at_start=True)
+    found = python_findings(context(config), *code, start)["exec.child_process"]
+    assert [e.location for e in found.evidence] == ["started.py:1", "imported.py:1", "called.py:1"]
+    assert (found.in_script, found.at_start) == (False, True)
+
+
+def test_code_that_runs_by_itself_is_never_among_what_is_cut_off(config):
+    def runs_text(name, capability=Capability.DYNAMIC_CODE, **marks):
+        return Observation("py.name", f"{name}.py", 1, "x", capability=capability, **marks)
+
+    many = [runs_text(number) for number in range(60)]
+    needed_by_a_rule = [runs_text("rule"), runs_text("rule", Capability.ENCODED_PAYLOAD)]
+    many += [*needed_by_a_rule, runs_text("setup", in_script=True)]
+    ctx = context(config)
+    extraction = replace(ctx.extraction, observations=tuple(many))
+    findings = CodeBehaviourPlugin().analyse(replace(for_pip(ctx), extraction=extraction))
+    files = [f.evidence[0].location for f in findings if f.signal_id == "code.dynamic_eval"]
+    assert files[:2] == ["setup.py:1", "rule.py:1"]
+    assert len(files) < 60
+
+
+@pytest.mark.parametrize("marks", [{"in_script": True}, {"at_start": True}])
+def test_a_file_that_decides_a_rule_is_shown_however_many_files_run_by_themselves(config, marks):
+    def runs_text(name, capability=Capability.DYNAMIC_CODE, **marks):
+        return Observation("py.name", f"{name}.py", 1, "x", capability=capability, **marks)
+
+    # In sixty files, only one of the two runs by itself.
+    signs = (Capability.DYNAMIC_CODE, Capability.ENCODED_PAYLOAD)
+    others = [
+        runs_text(f"{sign}{number}", capability, **(marks if capability is sign else {}))
+        for sign in signs
+        for number in range(30)
+        for capability in signs
+    ]
+    others += [runs_text("z", capability, **marks) for capability in signs]
+    ctx = context(config)
+    extraction = replace(ctx.extraction, observations=tuple(others))
+    findings = list(CodeBehaviourPlugin().analyse(replace(for_pip(ctx), extraction=extraction)))
+    for signal in ("code.dynamic_eval", "obf.base64_payload"):
+        shown = [f.evidence[0].location for f in findings if f.signal_id == signal]
+        assert "z.py:1" in shown
+        assert len(shown) <= 27
+
+
+def test_a_file_that_decides_a_rule_is_shown_after_all_that_run_by_themselves(config):
+    signs = (Capability.DYNAMIC_CODE, Capability.ENCODED_PAYLOAD)
+    found = [("z", sign, False) for sign in signs] + [(f"a{n}", signs[0], True) for n in range(60)]
+    observations = tuple(
+        Observation("py.name", f"{name}.py", 1, "x", capability=sign, in_script=runs)
+        for name, sign, runs in found
+    )
+    ctx = context(config)
+    extraction = replace(ctx.extraction, observations=observations)
+    findings = list(CodeBehaviourPlugin().analyse(replace(for_pip(ctx), extraction=extraction)))
+    shown = {(f.signal_id, f.evidence[0].location) for f in findings}
+    assert {("code.dynamic_eval", "z.py:1"), ("obf.base64_payload", "z.py:1")} <= shown
+
+
+def test_code_can_run_both_at_the_installation_and_at_the_start(config):
+    ctx = context(config)
+    o = Observation(
+        "script.runs_unreadable", "a.py", 0, "x", True, "b", at_start=True, capability=None
+    )
+    extraction = replace(ctx.extraction, observations=(o,))
+    found = signals(InstallHooksPlugin().analyse(replace(for_pip(ctx), extraction=extraction)))
+    assert set(found) == {"hooks.runs_unreadable", "startup.runs_unreadable"}
+    hook, start = found["hooks.runs_unreadable"], found["startup.runs_unreadable"]
+    assert (hook.in_script, hook.at_start) == (True, False)
+    assert (start.in_script, start.at_start) == (False, True)
+
+
+def test_the_same_evidence_is_shown_once(config):
+    ctx = context(config)
+    o = Observation("script.runs_unreadable", "a.py", 0, "x", True, "b", capability=None)
+    extraction = replace(ctx.extraction, observations=(o, o, replace(o, path="c.py")))
+    (found,) = InstallHooksPlugin().analyse(replace(for_pip(ctx), extraction=extraction))
+    assert [e.location for e in found.evidence] == ["a.py", "c.py"]
+
+
 def test_obfuscation_findings_are_per_file(config):
     data = make_tgz(
         [
@@ -270,6 +387,8 @@ def test_distance_two_and_length_gates(config):
     plugin = TyposquatPlugin(["abcdefgh", "abcd", "abc"])
     (finding,) = plugin.analyse(context(config, name="abxdefgy"))
     assert (finding.severity, finding.confidence) == (Severity.MEDIUM, 0.7)
+    (tie,) = TyposquatPlugin(["abcdefgh", "abcdefij"]).analyse(context(config, name="abcdefxy"))
+    assert "'abcdefgh'" in tie.explanation  # the better-known one
     assert list(plugin.analyse(context(config, name="abxd"))) != []  # 1 edit, 4 characters
     assert list(plugin.analyse(context(config, name="abx"))) == []  # 3 characters: too short
     assert list(plugin.analyse(context(config, name="abxy"))) == []  # 2 edits, too short
@@ -324,6 +443,54 @@ POPULAR_NEIGHBOURS = [
 @pytest.mark.parametrize("name", POPULAR_NEIGHBOURS)
 def test_popular_neighbours_are_not_reported(config, name):
     assert list(TyposquatPlugin().analyse(context(config, name=name))) == []
+
+
+def for_project(config, name):
+    return replace(context(config), identity=PackageIdentity("pip", name, "1.0", ""))
+
+
+@pytest.mark.parametrize(
+    ("name", "signal", "target"),
+    [
+        ("reqeusts", "name.edit_distance", "requests"),
+        ("Beautifulsoup_5", "name.edit_distance", "beautifulsoup4"),
+        ("pythondateutil", "name.separator_swap", "python-dateutil"),
+        # Popular on npm only
+        ("expresz", None, None),
+        # Other spellings of a popular name
+        ("Python_DateUtil", None, None),
+        ("ruamel.yaml", None, None),
+        # Widely used, with a name close to a popular one
+        ("cattrs", None, None),
+        ("ujson", None, None),
+        ("psycopg2", None, None),
+        ("dash", None, None),
+        ("motor", None, None),
+    ],
+)
+def test_names_on_pypi_are_compared_with_popular_projects(config, name, signal, target):
+    found = list(TyposquatPlugin().analyse(for_project(config, name)))
+    assert [f.signal_id for f in found] == ([signal] if signal else [])
+    assert all(repr(target) in f.explanation for f in found)
+
+
+@pytest.mark.parametrize("ecosystem", ["npm", "pypi"])
+def test_a_list_of_popular_names_holds_each_name_once_in_its_usual_form(ecosystem):
+    names = popular_names(ecosystem)
+    assert len(names) == len(set(names)) > 400
+    if ecosystem == "pypi":
+        assert all(is_valid_name(name) and canonical_name(name) == name for name in names)
+
+
+def test_widely_used_neighbours_of_popular_names_are_listed_too():
+    counts = {"attrs": 90, "requests": 80, "cattrs": 7, "cattr": 6, "unrelated": 5}
+    # cattr is close to cattrs only, which is listed because of attrs
+    assert select(counts, 2) == ["attrs", "requests", "cattrs", "cattr"]
+
+
+def test_the_list_is_made_from_the_last_full_month():
+    assert last_month(date(2027, 1, 31)) == date(2026, 12, 1)
+    assert last_month(date(2027, 3, 1)) == date(2027, 2, 1)
 
 
 def test_there_is_a_list_for_every_ecosystem_the_plugin_covers():

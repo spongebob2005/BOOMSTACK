@@ -2,9 +2,8 @@
 
 How a scan flows through the code, and what a new package ecosystem has to provide.
 
-npm packages are scanned completely. PyPI packages are fetched, verified and read, but their code is not
-analysed yet, so their scans are always incomplete. The parts that judge a package do not depend on an
-ecosystem, so that one can be added without rewriting them.
+Packages from npm and PyPI are scanned; only npm installs are gated. The parts that judge a package do not
+depend on an ecosystem, so that one can be added without rewriting them.
 
 ## One scan
 
@@ -65,12 +64,33 @@ neutral records:
 | Record | What it says | npm source | PyPI source |
 |---|---|---|---|
 | `PackageHistory` | age, releases, publishers, repository | packument (`ecosystems/npm/history.py`) | file list and metadata (`ecosystems/pypi/history.py`); PyPI does not name publishers |
-| `Observation.capability` | what a piece of code can do or tries to hide | JavaScript syntax tree (`features/js_ast.py`) | not yet |
-| `Observation.kind` | what was seen, in the terms of the language | the same, and install scripts (`features/scripts.py`) | not yet |
+| `Observation.capability` | what a piece of code can do or tries to hide | JavaScript syntax tree (`features/js_ast.py`) | Python syntax tree (`features/py_ast.py`) |
+| `Observation.kind` | what was seen, in the terms of the language | the same, and install scripts (`features/scripts.py`) | the same, and what runs by itself (`features/python_extract.py`) |
 | `PackageReference` | how a policy names a package | `ecosystems/reference.py` | the same |
 
-`code-behaviour` judges only capabilities. `install-hooks` judges the `script.*` kinds, which describe
-install steps. Features use `kind`, because their published definitions are about JavaScript.
+`code-behaviour` judges capabilities, and the kinds for Python files whose code could not be read.
+`install-hooks` judges the kinds that describe what runs without being asked for: the `script.*` kinds, and
+the `py.*` kinds for start-up files and for what an install puts in place. Features use `kind`, because
+their published definitions are about JavaScript; a Python scan has none.
+
+## When Python code runs
+
+An npm package names its install scripts. A Python package does not, so `features/python_extract.py` works
+out when code runs and marks each observation:
+
+| Mark | The code runs | Starting from |
+|---|---|---|
+| `in_script` | when pip builds the package | `setup.py`, a build backend inside the package, or code in the settings of a build tool |
+| `at_start` | whenever Python starts | `.pth` and `.start` files, `sitecustomize` and `usercustomize` |
+| `at_import` | when the package is imported | code outside functions, and functions that this code calls |
+
+From there it follows imports and files named by a constant (`features/python_files.py`), as Python would
+find them. The first two marks raise the severity of a finding, because nobody has to use the package for
+that code to run. The third only decides which evidence is shown first: nearly all code runs on import.
+
+Only Python is followed. If a build uses CMake, Meson, Cargo, make or a tool that is not known here, the
+report says so, and `features/other_builds.py` searches the files of that tool, and the scripts they name,
+for commands that download something. Machine code is reported, but not looked into.
 
 ## Adding an ecosystem
 
@@ -81,8 +101,7 @@ install steps. Features use `kind`, because their published definitions are abou
 3. **History:** translate the registry's metadata into `PackageHistory`.
 4. **Extraction:** return an `Extraction` in which every observation states its capability, or that it has
    none, and list in `script_files` the files that run at install time. Code written inside an install
-   command is judged like code in a file. `evaluate.py` chooses the extractor; without one, every scan of
-   the ecosystem is incomplete.
+   command is judged like code in a file. Register the extractor in `evaluate.py`.
 5. **Advisories:** the ecosystem's name in OSV.
 6. **Plugins:** add the ecosystem to a plugin's `ecosystems` once it has been tested there.
 

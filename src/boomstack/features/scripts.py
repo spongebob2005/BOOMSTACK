@@ -38,7 +38,14 @@ from ..deadline import NO_DEADLINE, Deadline, OutOfTime
 from .js_ast import analyse_js, is_relative_specifier
 from .module_loading import TYPES_CONDITION, ModuleLoading
 from .package_files import PackageFiles
-from .patterns import base64_tokens, public_ipv4_literals, sensitive_paths, url_hosts
+from .patterns import (
+    DOWNLOAD_RE,
+    EXEC_SINK_RE,
+    base64_tokens,
+    public_ipv4_literals,
+    sensitive_paths,
+    url_hosts,
+)
 from .schema import (
     KIND_HOOK,
     KIND_IMPLICIT_GYP,
@@ -60,21 +67,6 @@ from .urls import is_data_url, url_path
 
 INSTALL_HOOKS: tuple[str, ...] = ("preinstall", "install", "postinstall")
 
-# Download tools and download calls only: a URL on its own (printed by echo, say) is recorded but
-# is not a download.
-_NETWORK_RE = re.compile(
-    r"\b(?:curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|certutil|bitsadmin|nc|ncat|"
-    r"netcat|ftp|tftp|scp|start-bitstransfer|downloadstring|downloadfile|downloaddata|"
-    r"net\.webclient|urlopen|urlretrieve)\b|\bgit\s+(?:clone|fetch|pull)\b|/dev/(?:tcp|udp)/",
-    re.IGNORECASE,
-)
-# Output piped into an interpreter, a fetch run through command substitution, or PowerShell's
-# Invoke-Expression. Combined with a network fetch in the same command, this is download-and-run.
-_EXEC_SINK_RE = re.compile(
-    r"\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|node|python[0-9.]*|perl|ruby|php|pwsh|powershell|"
-    r"iex|cmd)\b|\$\(\s*(?:curl|wget)\b|`\s*(?:curl|wget)\b|\b(?:iex|invoke-expression)\b",
-    re.IGNORECASE,
-)
 _INLINE_RE = re.compile(
     r"\bnode(?:\.exe)?\s+(?:-e|--eval|-p|--print)\b|(?:^|[;&|(]\s*)eval\s|"
     r"\b(?:python[0-9.]*|perl|ruby)\s+-[ce]\b",
@@ -239,9 +231,9 @@ def resolve_script_file(
 def _classify(command: str) -> list[tuple[str, str]]:
     """(kind, detail) pairs for one piece of shell text; detail is empty unless a value is found."""
     found: list[tuple[str, str]] = []
-    if _NETWORK_RE.search(command):
+    if DOWNLOAD_RE.search(command):
         found.append((KIND_SCRIPT_NETWORK, ""))
-        if _EXEC_SINK_RE.search(command):
+        if EXEC_SINK_RE.search(command):
             found.append((KIND_SCRIPT_REMOTE_EXEC, ""))
     if _INLINE_RE.search(command):
         found.append((KIND_SCRIPT_INLINE, ""))

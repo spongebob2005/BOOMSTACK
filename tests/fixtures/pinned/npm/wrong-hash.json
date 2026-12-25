@@ -8,6 +8,7 @@
     },
     "command": "scan",
     "mode": "developer",
+    "package_manager": "npm",
     "target": {
       "kind": "registry",
       "spec": "bs-fixture-benign@1.0.0",
@@ -134,6 +135,7 @@
         "weight": 0.85,
         "contribution": 0.85,
         "in_script": false,
+        "at_start": false,
         "counted": true,
         "suppressed_by": null,
         "explanation": "The downloaded bytes do not match the registry's integrity record.",

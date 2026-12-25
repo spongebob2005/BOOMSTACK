@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from typing import Protocol
 
@@ -54,6 +54,7 @@ _SHORT_NAME_RE = re.compile(r"[^.]{1,6}~[0-9]{1,6}(?:\.[^.]{0,3})?")
 _DROPPED_END_RE = re.compile(r"[. ](?:/|\Z)")
 # The longest path Linux takes; Windows and macOS allow less.
 _MAX_PATH = 4096
+_MAX_EVIDENCE = 5
 
 
 class UnreadableArchive(Exception):
@@ -233,6 +234,10 @@ def take_inventory(
         inventory.findings.append(problem)
         inventory.complete = False
 
+    binaries = [f.path for f in inventory.files if f.is_binary and not _is_text(f, layout)]
+    if binaries:
+        inventory.findings.append(_binaries(binaries))
+
     if reader.doubts or doubts:
         inventory.findings.append(
             finding(
@@ -315,7 +320,7 @@ def _read_entries(
         if entry.kind == "file":
             file = _read_file(entry, name, max_file, budget, layout)
         else:
-            file = ArchiveFile(name, 0, entry.kind)
+            file = ArchiveFile(name, 0, entry.kind, link_target=entry.link_target)
         inventory.files.append(file)
         if remark := _remark(entry, file, layout):
             findings.append(remark)
@@ -340,9 +345,7 @@ def _remark(entry: ArchiveEntry, file: ArchiveFile, layout: Layout) -> PluginFin
             file.path,
             "The package contains a device or pipe entry.",
         )
-    if not file.is_binary:
-        return None
-    if PurePosixPath(file.path).suffix.lower() in layout.text:
+    if file.is_binary and _is_text(file, layout):
         return finding(
             "archive.disguised_binary",
             Severity.MEDIUM,
@@ -350,12 +353,21 @@ def _remark(entry: ArchiveEntry, file: ArchiveFile, layout: Layout) -> PluginFin
             "A file with a script or text extension starts with the bytes of a compiled "
             "executable.",
         )
-    return finding(
-        "archive.binary_file",
-        Severity.INFO,
-        file.path,
-        "The package ships a compiled binary, which cannot be analysed.",
-    )
+    return None
+
+
+def _is_text(file: ArchiveFile, layout: Layout) -> bool:
+    return PurePosixPath(file.path).suffix.lower() in layout.text
+
+
+def _binaries(paths: Sequence[str]) -> PluginFinding:
+    """One finding for all of them: a package can ship hundreds, which would bury the others."""
+    explanation = "The package ships a compiled binary, which cannot be analysed."
+    if len(paths) > 1:
+        explanation = f"The package ships {len(paths)} compiled binaries, which cannot be analysed."
+    first = finding("archive.binary_file", Severity.INFO, paths[0], explanation)
+    evidence = tuple(Evidence("file", path) for path in paths[:_MAX_EVIDENCE])
+    return replace(first, evidence=evidence)
 
 
 def _duplicate(name: str, earlier: str) -> PluginFinding:
@@ -393,6 +405,14 @@ def _cap_exceeded(members: int, declared: int, compressed: int, limits: Limits) 
     return ""
 
 
+def _decode(raw: bytes) -> tuple[str, bool]:
+    """The text of a file, and whether it still shows every byte."""
+    try:
+        return raw.decode("utf-8"), True
+    except UnicodeDecodeError:
+        return raw.decode("utf-8", "replace"), False
+
+
 def _read_file(
     entry: ArchiveEntry, name: str, max_file: int, budget: _Budget, layout: Layout
 ) -> ArchiveFile:
@@ -410,12 +430,14 @@ def _read_file(
             budget.exhausted = True
             return ArchiveFile(name, entry.size, "file")
         raw = entry.read(entry.size)
+        text, exact = _decode(raw)
         return ArchiveFile(
             name,
             entry.size,
             "file",
             is_binary=_looks_binary(raw[:4], suffix, layout),
-            text=raw.decode("utf-8", "replace"),
+            text=text,
+            data=None if exact else raw,
         )
     if wanted and not budget.exhausted:
         code_files = budget.code_files + (1 if is_code else 0)
@@ -435,13 +457,14 @@ def _read_file(
             is_binary = _looks_binary(raw[:4], suffix, layout)
             keep_text = not is_binary or suffix in layout.text
             may_be_code = not raw.startswith(_NEVER_CODE_MAGIC)
+            text, exact = _decode(raw) if keep_text else (None, False)
             return ArchiveFile(
                 name,
                 entry.size,
                 "file",
                 is_binary=is_binary,
-                text=raw.decode("utf-8", "replace") if keep_text else None,
-                data=raw if may_be_code and not keep_text else None,
+                text=text,
+                data=raw if not exact and (keep_text or may_be_code) else None,
                 may_be_code=may_be_code,
             )
 

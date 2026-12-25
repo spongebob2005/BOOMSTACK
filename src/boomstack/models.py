@@ -189,6 +189,10 @@ class PluginFinding:
     confidence: float | None = None  # the plugin's certainty that the signal is present
     evidence: tuple[Evidence, ...] = ()
     explanation: str = ""
+    # Whether it is about code that runs when the package is installed. None if the plugin does not
+    # say: it then counts if a file in the evidence has such code.
+    in_script: bool | None = None
+    at_start: bool = False  # about code that runs whenever Python starts
 
     def __post_init__(self) -> None:
         _check_unit_interval("confidence", self.confidence)
@@ -217,9 +221,11 @@ class ArchiveFile:
     # a text extension keeps its text even when its first bytes look like an executable.
     text: str | None = None
     # The bytes of any other file, within the same limits: Node runs a file as JavaScript whatever
-    # its name says, and only the package's code tells which files those are.
+    # its name says, and only the package's code tells which files those are. Also those of a text
+    # that is not valid UTF-8, because Python source can be in another encoding.
     data: bytes | None = field(default=None, repr=False)
     may_be_code: bool = True  # False if its first bytes or its extension rule that out
+    link_target: str = ""  # of a link, as the archive has it: untrusted, and it can lead anywhere
 
 
 @dataclass(frozen=True, slots=True)
