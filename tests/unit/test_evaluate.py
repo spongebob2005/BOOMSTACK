@@ -4,7 +4,6 @@ import json
 import subprocess
 import sys
 import threading
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -13,8 +12,8 @@ from boomstack.acquisition.acquire import acquire_local, acquire_registry
 from boomstack.acquisition.fetch import FetchError
 from boomstack.deadline import NO_DEADLINE, Deadline
 from boomstack.ecosystems.npm.spec import parse_spec
-from boomstack.evaluate import evaluate
-from boomstack.models import PackageIdentity
+from boomstack.evaluate import _EXTRACTORS, evaluate
+from boomstack.plugins.builtin.code_behaviour import CodeBehaviourPlugin
 from boomstack.policy.engine import load_policy
 from boomstack.scan import run_scan
 from tests.conftest import REGISTRY, ExpiresAfter, FakeFetcher, packument, serve
@@ -153,8 +152,10 @@ def test_a_package_the_plugins_do_not_cover_is_never_allowed(config, tmp_path, m
     acquisition = acquire_local(path, config)
     assert evaluate(acquisition, config, POLICY, mode, now=NOW).decision.action == "allow"
 
-    unfamiliar = replace(acquisition, identity=PackageIdentity("pip", "demo", "1.0.0", ""))
-    result = evaluate(unfamiliar, config, POLICY, mode, now=NOW)
+    class ForPythonOnly(CodeBehaviourPlugin):
+        ecosystems = frozenset({"pypi"})
+
+    result = evaluate(acquisition, config, POLICY, mode, now=NOW, plugins=[ForPythonOnly()])
     assert (result.assessment.band, result.decision.action) == ("unknown", action)
 
 
@@ -356,7 +357,7 @@ def test_every_step_of_a_scan_uses_its_deadline(config, monkeypatch, tmp_path):
 
 def test_an_extractor_that_does_not_stop_is_not_waited_for(config, monkeypatch, tmp_path):
     release = threading.Event()
-    monkeypatch.setattr("boomstack.evaluate.extract", lambda *_: release.wait())
+    monkeypatch.setitem(_EXTRACTORS, "npm", lambda *_: release.wait())
     monkeypatch.setattr("boomstack.features.extraction._GRACE_S", 0.05)
     path = tmp_path / "package.tgz"
     path.write_bytes(build("bs-fixture-benign"))

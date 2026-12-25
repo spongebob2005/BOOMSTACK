@@ -4,8 +4,7 @@ When acquisition stopped early (download refused, integrity mismatch, unreadable
 answer), nothing is analysed: the acquisition findings alone are scored, the scan is incomplete,
 and the policy still decides, so a tampered package is blocked rather than left undecided.
 
-An ecosystem without an extractor (``analyses_code``) gets only the checks that need no code, and
-its scans are always incomplete.
+Each ecosystem has its own extractor, for the language its packages are written in.
 
 The deadline of the scan only ever cuts the analysis short. Plugins, risk and policy take little
 time and always run, on whatever was found until then, and the scan is then incomplete.
@@ -14,16 +13,23 @@ time and always run, on whatever was found until then, and the scan is then inco
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from .acquisition.pipeline import Acquisition
-from .config import Config
+from .config import Config, Limits
 from .deadline import NO_DEADLINE, Deadline, OutOfTime
+from .features import npm_extract, python_extract
 from .features.extraction import Extraction, run_extractor
-from .features.npm_extract import extract
-from .models import Ecosystem, FeatureSet, Mode, PackageIdentity, PolicyDecision, RiskAssessment
+from .models import (
+    ArchiveContents,
+    Ecosystem,
+    Mode,
+    PackageIdentity,
+    PolicyDecision,
+    RiskAssessment,
+)
 from .plugins.base import AnalysisContext, Plugin, PluginRun, run_plugins
 from .plugins.registry import builtin_plugins
 from .policy.engine import ExceptionResult, Policy, apply_exceptions, decide
@@ -33,20 +39,16 @@ _IDENTITY_DOUBTS = frozenset(
     {"integrity.mismatch", "integrity.missing", "manifest.identity_mismatch"}
 )
 
-# What the plugins see of a package whose code nothing here can read.
-_NOT_ANALYSED = Extraction("", FeatureSet("none", "none"), (), frozenset(), None)
-
-
-def analyses_code(ecosystem: Ecosystem) -> bool:
-    """Whether there is an extractor for the ecosystem's language."""
-    return ecosystem == "npm"
+_EXTRACTORS: Mapping[Ecosystem, Callable[[ArchiveContents, Limits, Deadline], Extraction]] = {
+    "npm": npm_extract.extract,
+    "pypi": python_extract.extract,
+}
 
 
 @dataclass(frozen=True, slots=True)
 class Evaluation:
     identity: PackageIdentity
-    # None when acquisition stopped before reading, when the extractor did not stop in time, or
-    # when the ecosystem has none.
+    # None when acquisition stopped before reading, or when the extractor did not stop in time.
     extraction: Extraction | None
     plugin_run: PluginRun | None
     exceptions: ExceptionResult
@@ -78,26 +80,21 @@ def evaluate(
     plugin_run = None
     durations: dict[str, int] = {}
 
-    analysed = analyses_code(identity.ecosystem)
-    if not analysed:
-        complete = False
-    elif acquisition.contents is not None:
+    if acquisition.contents is not None:
         started = time.perf_counter()
+        extract = _EXTRACTORS[identity.ecosystem]
         try:
             extraction = run_extractor(extract, acquisition.contents, config.limits, deadline)
         except OutOfTime:
             complete = False
         else:
-            complete = complete and not (
-                extraction.unfinished
-                or extraction.files_without_text
-                or extraction.unread_manifests
-            )
+            complete = complete and extraction.is_complete
         durations["features"] = _elapsed_ms(started)
 
-    seen = extraction if analysed else _NOT_ANALYSED
-    if acquisition.contents is not None and seen is not None:
-        context = AnalysisContext(identity, acquisition.contents, seen, acquisition.history, now)
+    if acquisition.contents is not None and extraction is not None:
+        context = AnalysisContext(
+            identity, acquisition.contents, extraction, acquisition.history, now
+        )
         started = time.perf_counter()
         plugin_run = run_plugins(builtin_plugins() if plugins is None else plugins, context)
         durations["plugins"] = _elapsed_ms(started)

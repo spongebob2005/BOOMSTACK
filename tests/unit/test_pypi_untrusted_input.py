@@ -231,7 +231,7 @@ def test_the_history_of_any_project_can_be_analysed(files, spec):
     entry=_ENTRIES,
     change=st.just({}) | st.dictionaries(_INDEX_FIELDS, json_values, max_size=1),
 )
-def test_no_scan_of_a_project_ends_as_allowed(names, data, entry, change):
+def test_only_a_file_that_was_verified_and_read_is_allowed(names, data, entry, change):
     fetcher = serve_pypi("demo", dict.fromkeys(names, data), **entry)
     index = json.loads(fetcher.responses[INDEX_URL])
     fetcher.responses[INDEX_URL] = json.dumps({**index, **change}).encode()
@@ -248,6 +248,9 @@ def test_no_scan_of_a_project_ends_as_allowed(names, data, entry, change):
         )
     except (PackageNotFound, VersionNotFound):
         return
-    assert not run.evaluation.assessment.complete
-    assert run.evaluation.decision.action != "allow"
     assert run.acquisition.findings or run.acquisition.contents
+    if run.evaluation.decision.action == "allow":
+        assert run.evaluation.assessment.complete
+        assert run.acquisition.artifact.integrity_verified
+        assert run.acquisition.contents.complete
+        assert run.evaluation.extraction.files_analysed == 1

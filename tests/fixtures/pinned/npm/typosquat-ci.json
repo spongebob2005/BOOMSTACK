@@ -8,6 +8,7 @@
     },
     "command": "scan",
     "mode": "ci",
+    "package_manager": "npm",
     "target": {
       "kind": "registry",
       "spec": "expresz@1.0.0",
@@ -200,6 +201,7 @@
         "weight": 0.55,
         "contribution": 0.495,
         "in_script": false,
+        "at_start": false,
         "counted": true,
         "suppressed_by": null,
         "explanation": "The name is one edit away from the popular package 'express'.",

@@ -89,6 +89,9 @@ def make_finding(
     confidence: float,
     evidence: Sequence[Evidence],
     explanation: str,
+    *,
+    in_script: bool | None = None,
+    at_start: bool = False,
 ) -> PluginFinding:
     return PluginFinding(
         plugin_id=plugin.id,
@@ -99,6 +102,8 @@ def make_finding(
         confidence=confidence,
         evidence=tuple(evidence),
         explanation=explanation,
+        in_script=in_script,
+        at_start=at_start,
     )
 
 

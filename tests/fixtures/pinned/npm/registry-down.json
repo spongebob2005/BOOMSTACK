@@ -8,6 +8,7 @@
     },
     "command": "scan",
     "mode": "developer",
+    "package_manager": "npm",
     "target": {
       "kind": "registry",
       "spec": "bs-fixture-benign@1.0.0",
@@ -122,6 +123,7 @@
         "weight": 0.55,
         "contribution": 0.55,
         "in_script": false,
+        "at_start": false,
         "counted": true,
         "suppressed_by": null,
         "explanation": "The registry did not return a usable answer, so the package was not checked.",

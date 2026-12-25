@@ -8,6 +8,7 @@
     },
     "command": "scan",
     "mode": "developer",
+    "package_manager": "npm",
     "target": {
       "kind": "registry",
       "spec": "bs-fixture-native@1.0.0",
@@ -200,6 +201,7 @@
         "weight": 0.1,
         "contribution": 0.1,
         "in_script": true,
+        "at_start": false,
         "counted": true,
         "suppressed_by": null,
         "explanation": "binding.gyp at the package root makes npm run node-gyp rebuild at install time.",

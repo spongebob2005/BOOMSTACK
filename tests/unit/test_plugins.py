@@ -227,6 +227,84 @@ def test_code_is_judged_by_capability_whatever_language_it_is_written_in(config)
     assert [e.location for e in finding.evidence] == ["demo/setup.py:3"]
 
 
+def python_findings(ctx, *observations):
+    extraction = replace(ctx.extraction, observations=observations)
+    return signals(CodeBehaviourPlugin().analyse(replace(for_pip(ctx), extraction=extraction)))
+
+
+@pytest.mark.parametrize("mark", ["in_script", "at_start"])
+def test_python_code_that_runs_by_itself_is_raised(config, mark):
+    ctx = context(config)
+
+    def judged(capability, **marks):
+        o = Observation("py.name", "demo/a.py", 3, "x", capability=capability, **marks)
+        ((_, found),) = python_findings(ctx, o).items()
+        return found
+
+    expected = {
+        Capability.PROCESS: (Severity.LOW, Severity.MEDIUM),
+        Capability.IP_LITERAL: (Severity.LOW, Severity.HIGH),
+        Capability.REMOTE_CODE: (Severity.HIGH, Severity.CRITICAL),
+        Capability.REMOTE_COMMAND: (Severity.LOW, Severity.HIGH),
+        Capability.DYNAMIC_NAME: (Severity.INFO, Severity.LOW),
+        # Less than in JavaScript, as builds of ordinary packages do this.
+        Capability.DYNAMIC_CODE: (Severity.LOW, Severity.MEDIUM),
+        Capability.ENCODED_PAYLOAD: (Severity.LOW, Severity.MEDIUM),
+        Capability.CRYPTO: (Severity.INFO, Severity.INFO),
+    }
+    for capability, (ordinary, raised) in expected.items():
+        assert judged(capability).severity == ordinary
+        assert judged(capability, at_import=True).severity == ordinary
+        assert judged(capability, **{mark: True}).severity == raised
+
+
+def test_evidence_starts_with_the_code_that_runs_soonest(config):
+    code = [
+        Observation("py.name", f"{name}.py", 1, "x", capability=Capability.PROCESS, **marks)
+        for name, marks in (("called", {}), ("imported", {"at_import": True}))
+    ]
+    start = replace(code[0], path="started.py", at_start=True)
+    found = python_findings(context(config), *code, start)["exec.child_process"]
+    assert [e.location for e in found.evidence] == ["started.py:1", "imported.py:1", "called.py:1"]
+    assert (found.in_script, found.at_start) == (False, True)
+
+
+def test_code_that_runs_by_itself_is_never_among_what_is_cut_off(config):
+    def runs_text(name, capability=Capability.DYNAMIC_CODE, **marks):
+        return Observation("py.name", f"{name}.py", 1, "x", capability=capability, **marks)
+
+    many = [runs_text(number) for number in range(60)]
+    needed_by_a_rule = [runs_text("rule"), runs_text("rule", Capability.ENCODED_PAYLOAD)]
+    many += [*needed_by_a_rule, runs_text("setup", in_script=True)]
+    ctx = context(config)
+    extraction = replace(ctx.extraction, observations=tuple(many))
+    findings = CodeBehaviourPlugin().analyse(replace(for_pip(ctx), extraction=extraction))
+    files = [f.evidence[0].location for f in findings if f.signal_id == "code.dynamic_eval"]
+    assert files[:2] == ["setup.py:1", "rule.py:1"]
+    assert len(files) < 60
+
+
+def test_code_can_run_both_at_the_installation_and_at_the_start(config):
+    ctx = context(config)
+    o = Observation(
+        "script.runs_unreadable", "a.py", 0, "x", True, "b", at_start=True, capability=None
+    )
+    extraction = replace(ctx.extraction, observations=(o,))
+    found = signals(InstallHooksPlugin().analyse(replace(for_pip(ctx), extraction=extraction)))
+    assert set(found) == {"hooks.runs_unreadable", "startup.runs_unreadable"}
+    hook, start = found["hooks.runs_unreadable"], found["startup.runs_unreadable"]
+    assert (hook.in_script, hook.at_start) == (True, False)
+    assert (start.in_script, start.at_start) == (False, True)
+
+
+def test_the_same_evidence_is_shown_once(config):
+    ctx = context(config)
+    o = Observation("script.runs_unreadable", "a.py", 0, "x", True, "b", capability=None)
+    extraction = replace(ctx.extraction, observations=(o, o, replace(o, path="c.py")))
+    (found,) = InstallHooksPlugin().analyse(replace(for_pip(ctx), extraction=extraction))
+    assert [e.location for e in found.evidence] == ["a.py", "c.py"]
+
+
 def test_obfuscation_findings_are_per_file(config):
     data = make_tgz(
         [

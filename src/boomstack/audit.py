@@ -122,6 +122,7 @@ def report_event(report: dict[str, Any], event_id: str) -> dict[str, Any]:
                 "severity": f["severity"],
                 "location": _text(f["evidence"][0]["location"]) if f["evidence"] else None,
                 "in_script": f["in_script"],
+                "at_start": f["at_start"],
                 "counted": f["counted"],
                 "suppressed_by": f["suppressed_by"],
             }

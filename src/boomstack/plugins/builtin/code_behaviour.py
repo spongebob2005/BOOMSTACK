@@ -1,11 +1,14 @@
 """Findings for what a package's code can do, from the capabilities its extractor recognised.
 
-Each signal has two placeholder severities: one for ordinary code and one for code an install hook
-runs. Capabilities that installers routinely need (spawning a build tool, a download, reading the
-platform) are raised little or not at all for install-time code, so a legitimate installer such
-as a native-binary download is warned about, not blocked; signs of hiding or of contacting a raw
-address are raised more. Signals that ordinary libraries show all the time (file system access,
-reading the environment) are info only outside install-time code.
+Each signal has two placeholder severities: one for ordinary code, and one for code that runs
+although nobody asked for it, when the package is installed or whenever Python starts. Capabilities
+that installers routinely need (spawning a build tool, a download, reading the platform) are raised
+little or not at all for such code, so a legitimate installer such as a native-binary download is
+warned about, not blocked; signs of hiding or of contacting a raw address are raised more. Signals
+that ordinary libraries show all the time (file system access, reading the environment) are info
+only elsewhere.
+
+Code that runs when a package is imported is not raised: that is true of about half of all code.
 
 For the obfuscation and dynamic-code signals there is one finding per file, so the deterministic
 rules can tell whether two signals sit in the same file.
@@ -15,11 +18,18 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from ...features.schema import Capability, Observation
+from ...features.schema import (
+    KIND_PY_ARCHIVED_CODE,
+    KIND_PY_COMPILED,
+    KIND_PY_COMPILED_COPY,
+    KIND_PY_UNREAD_CODE,
+    Capability,
+    Observation,
+)
 from ...models import Evidence, PluginFinding, Severity
 from ..base import AnalysisContext, evidence_of, make_finding
 
-# signal -> (capability, severity, severity in install-time code, explanation)
+# signal -> (capability, severity, severity in code that runs by itself, explanation)
 _SIGNALS: dict[str, tuple[Capability, Severity, Severity, str]] = {
     # Command-line tools and build tools start processes all the time; at install time it is
     # still what native-binary installers do, so it is raised one level, not more.
@@ -27,13 +37,13 @@ _SIGNALS: dict[str, tuple[Capability, Severity, Severity, str]] = {
         Capability.PROCESS,
         Severity.LOW,
         Severity.MEDIUM,
-        "The code can start other programs (child_process).",
+        "The code can start other programs.",
     ),
     "net.outbound": (
         Capability.NETWORK,
         Severity.LOW,
         Severity.MEDIUM,
-        "The code loads a network module.",
+        "The code can send or fetch data over the network.",
     ),
     # Large bundles carry addresses for ordinary reasons (DNS defaults, test data); a public
     # address in code that runs at install time is another matter.
@@ -53,7 +63,7 @@ _SIGNALS: dict[str, tuple[Capability, Severity, Severity, str]] = {
         Capability.FILE_SYSTEM,
         Severity.INFO,
         Severity.INFO,
-        "The code loads a file-system module.",
+        "The code can read or change files.",
     ),
     # Tools legitimately name config files such as ".npmrc"; naming one in install-time code is
     # the credential-theft pattern.
@@ -67,7 +77,7 @@ _SIGNALS: dict[str, tuple[Capability, Severity, Severity, str]] = {
         Capability.SYSTEM_INFO,
         Severity.LOW,
         Severity.LOW,
-        "The code queries the operating system (os module).",
+        "The code asks what machine or user it runs on.",
     ),
     # Bundlers, template engines and polyfills generate code at run time; eval combined with an
     # encoded payload is caught by a rule, and at install time it is raised to high.
@@ -75,7 +85,28 @@ _SIGNALS: dict[str, tuple[Capability, Severity, Severity, str]] = {
         Capability.DYNAMIC_CODE,
         Severity.LOW,
         Severity.HIGH,
-        "The code runs strings as code (eval, new Function or vm).",
+        "The code runs strings or stored data as code.",
+    ),
+    # Ordinary code looks things up by a changing name all the time, but it is also how code hides
+    # what it uses.
+    "code.dynamic_name": (
+        Capability.DYNAMIC_NAME,
+        Severity.INFO,
+        Severity.LOW,
+        "The code loads or looks up something by a name that only shows when it runs.",
+    ),
+    "code.remote_code": (
+        Capability.REMOTE_CODE,
+        Severity.HIGH,
+        Severity.CRITICAL,
+        "The code downloads something and runs it straight away.",
+    ),
+    # Texts that explain how to install a tool hold such commands too.
+    "exec.remote_command": (
+        Capability.REMOTE_COMMAND,
+        Severity.LOW,
+        Severity.HIGH,
+        "The code holds a shell command that downloads something and runs it.",
     ),
     # Minifiers shorten names but never produce _0x names, nor letters written as escapes;
     # obfuscators do, so this is high.
@@ -83,25 +114,58 @@ _SIGNALS: dict[str, tuple[Capability, Severity, Severity, str]] = {
         Capability.MANGLED_NAMES,
         Severity.HIGH,
         Severity.CRITICAL,
-        "The code uses names that obfuscators produce, such as _0x1a2b or \\u0065val.",
+        "The code hides the names it uses, or has names that only obfuscators produce.",
     ),
     "obf.byte_string": (
         Capability.ESCAPED_TEXT,
         Severity.LOW,
         Severity.MEDIUM,
-        "The code hides text as \\x byte escapes.",
+        "The code hides text as escapes, such as \\x68.",
     ),
     "obf.base64_payload": (
         Capability.ENCODED_PAYLOAD,
         Severity.LOW,
         Severity.HIGH,
-        "The code carries a base64-encoded block of text or code.",
+        "The code carries an encoded block of text or code.",
     ),
     "obf.crypto_or_compression": (
         Capability.CRYPTO,
         Severity.INFO,
         Severity.LOW,
         "The code loads crypto or compression modules.",
+    ),
+}
+# What Python code that runs by itself gets instead. Most builds of a source distribution run
+# another file of the package to read a version from it, and import the package, with all the
+# examples in its documentation. Code that really hides something is caught by rules.
+_PYTHON_SEVERITIES: dict[str, Severity] = {
+    "code.dynamic_eval": Severity.MEDIUM,
+    "obf.base64_payload": Severity.MEDIUM,
+    "obf.crypto_or_compression": Severity.INFO,
+}
+# Python runs these files, but nobody can read them.
+_UNREAD_SIGNALS: dict[str, tuple[str, Severity, str]] = {
+    KIND_PY_COMPILED: (
+        "code.compiled",
+        Severity.HIGH,
+        "Python runs this compiled file without looking at a source, so its code was not analysed.",
+    ),
+    KIND_PY_ARCHIVED_CODE: (
+        "code.archived",
+        Severity.HIGH,
+        "Python can load modules from an archive inside the package, and their code was not "
+        "analysed.",
+    ),
+    KIND_PY_COMPILED_COPY: (
+        "code.compiled_copy",
+        Severity.INFO,
+        "The package has compiled files that Python makes again or takes no notice of.",
+    ),
+    KIND_PY_UNREAD_CODE: (
+        "code.not_analysed",
+        Severity.LOW,
+        "The package has files that can hold code and were not analysed, such as an archive that "
+        "the code names or a command in another language.",
     ),
 }
 _PER_FILE_FAMILIES = ("code.", "obf.")
@@ -113,8 +177,8 @@ class CodeBehaviourPlugin:
     id = "code-behaviour"
     version = "0.1.0"
     mandatory = True
-    ecosystems = frozenset({"npm"})
-    summary = "JavaScript behaviour: processes, network, environment, dynamic code, obfuscation"
+    ecosystems = frozenset({"npm", "pypi"})
+    summary = "Code behaviour: processes, network, environment, dynamic code, obfuscation"
 
     def analyse(self, context: AnalysisContext) -> Iterable[PluginFinding]:
         observations = [o for o in context.extraction.observations if o.capability is not None]
@@ -123,32 +187,55 @@ class CodeBehaviourPlugin:
         encoded = {o.path for o in observations if o.capability == Capability.ENCODED_PAYLOAD}
         dynamic = {o.path for o in observations if o.capability == Capability.DYNAMIC_CODE}
         decisive = encoded & dynamic
-        for signal, (capability, severity, script_severity, explanation) in _SIGNALS.items():
+        special = _PYTHON_SEVERITIES if context.identity.ecosystem == "pypi" else {}
+        for signal, (capability, severity, own_severity, explanation) in _SIGNALS.items():
             matched = [o for o in observations if o.capability == capability]
             if not matched:
                 continue
-            # Install-time evidence first: it is what decides the severity.
-            matched.sort(key=lambda o: not o.in_script)
+            # What runs by itself first: it is what decides the severity.
+            matched.sort(key=lambda o: (not _runs_by_itself(o), not o.at_import))
             if signal.startswith(_PER_FILE_FAMILIES):
                 groups = _by_file(matched)
-                groups.sort(
-                    key=lambda g: (not any(o.in_script for o in g), g[0].path not in decisive)
-                )
+                groups.sort(key=lambda g: (not _runs_by_itself(g[0]), g[0].path not in decisive))
                 groups = groups[:_MAX_FILES_PER_SIGNAL]
             else:
                 groups = [matched]
             for group in groups:
                 in_script = any(o.in_script for o in group)
-                text = explanation + (" It runs at install time." if in_script else "")
+                at_start = any(o.at_start for o in group)
+                text = explanation
+                if in_script:
+                    text += " It runs at install time."
+                if at_start:
+                    text += " It runs whenever Python starts."
                 yield make_finding(
                     self,
                     signal,
-                    script_severity if in_script else severity,
+                    special.get(signal, own_severity) if in_script or at_start else severity,
                     1.0,
                     _evidence(group),
                     text,
+                    in_script=in_script,
+                    at_start=at_start,
                 )
+        yield from self._unread_findings(context)
         yield from self._parse_findings(context)
+
+    def _unread_findings(self, context: AnalysisContext) -> Iterable[PluginFinding]:
+        observations = context.extraction.observations
+        for kind, (signal, severity, explanation) in _UNREAD_SIGNALS.items():
+            if matched := [o for o in observations if o.kind == kind]:
+                yield make_finding(self, signal, severity, 1.0, _evidence(matched), explanation)
+        if unread := context.extraction.unread_encodings:
+            yield make_finding(
+                self,
+                "code.unread_encoding",
+                Severity.HIGH,
+                1.0,
+                [Evidence("file", p) for p in unread[:_MAX_EVIDENCE]],
+                f"{len(unread)} file(s) name an encoding that is not read here, so the code that "
+                "runs may not be the code that was analysed.",
+            )
 
     def _parse_findings(self, context: AnalysisContext) -> Iterable[PluginFinding]:
         extraction = context.extraction
@@ -172,6 +259,10 @@ class CodeBehaviourPlugin:
                 f"{len(extraction.parse_errors)} file(s) have syntax that the parser could not "
                 "follow; they got a pattern search as well, which is less precise.",
             )
+
+
+def _runs_by_itself(observation: Observation) -> bool:
+    return observation.in_script or observation.at_start
 
 
 def _by_file(observations: list[Observation]) -> list[list[Observation]]:

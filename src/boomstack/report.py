@@ -27,7 +27,6 @@ import click
 from . import __version__
 from .acquisition.integrity import parse_sri
 from .config import Config
-from .evaluate import analyses_code
 from .models import Action, Ecosystem, InstallExecution, PluginFinding, StageResult, StageStatus
 from .plugins.base import PluginOutcome
 from .policy.engine import Policy
@@ -77,7 +76,12 @@ ML_REASON = "no trained model in this build"
 _STATUS_ORDER: tuple[StageStatus, ...] = ("disabled", "skipped", "ok", "warn", "failed")
 _SHA1_HEX_RE = re.compile(r"^[0-9a-f]{40}\Z", re.IGNORECASE)
 _HOOKS_FAMILY = "hooks"
-NO_EXTRACTOR = "Python code is not analysed in this version"
+# What says how a package is installed, for one file and for more. An extractor lists those that it
+# could not read.
+_SETTINGS_FILES: dict[Ecosystem, tuple[str, str]] = {
+    "npm": ("package.json", "package.json files"),
+    "pypi": ("file with build settings", "files with build settings"),
+}
 SCAN_ONLY_NOTE = "Nothing was installed: scan only downloads and reads the package."
 
 
@@ -308,8 +312,6 @@ def _stages(run: ScanRun, config: Config) -> list[dict[str, Any]]:
     if extraction is None:
         if contents is None:
             stages.append(_stage("features", "skipped", 0, _NOT_RUN))
-        elif not analyses_code(evaluation.identity.ecosystem):
-            stages.append(_stage("features", "skipped", 0, NO_EXTRACTOR))
         else:
             detail = "the analysis was abandoned at the time limit"
             stages.append(_stage("features", "failed", durations.get("features", 0), detail))
@@ -321,17 +323,22 @@ def _stages(run: ScanRun, config: Config) -> list[dict[str, Any]]:
                 f"{extraction.language} file",
                 f"{extraction.language} files",
             )
-            + f" analysed, {len(extraction.features.values)} features"
+            + " analysed"
         )
+        if extraction.features.values:
+            detail += f", {len(extraction.features.values)} features"
         if unread:
             detail += f"; {unread} files only partly checked"
         if extraction.unread_manifests:
-            count = _plural(len(extraction.unread_manifests), "package.json", "package.json files")
-            detail += f"; {count} not read"
+            names = _SETTINGS_FILES[evaluation.identity.ecosystem]
+            detail += f"; {_plural(len(extraction.unread_manifests), *names)} not read"
+        if extraction.unread_encodings:
+            count = _plural(len(extraction.unread_encodings), "file", "files")
+            detail += f"; {count} in an encoding that is not read"
         cut_off = len(extraction.unfinished)
         if cut_off:
             detail += f"; {_plural(cut_off, 'file', 'files')} not finished in time"
-        partial = unread or extraction.unread_manifests or cut_off
+        partial = unread or not extraction.is_complete
         status: StageStatus = "warn" if partial else "ok"
         stages.append(_stage("features", status, durations.get("features", 0), detail))
 
@@ -389,8 +396,8 @@ def _stages(run: ScanRun, config: Config) -> list[dict[str, Any]]:
 
 def _features(run: ScanRun) -> dict[str, Any] | None:
     extraction = run.evaluation.extraction
-    if extraction is None:
-        return None
+    if extraction is None or not extraction.features.values:
+        return None  # features are only defined for JavaScript
     features = extraction.features
     return {
         "schema": features.schema_id,
@@ -428,8 +435,12 @@ def _location(finding: PluginFinding) -> str:
 
 
 def _in_script(finding: PluginFinding, script_files: frozenset[str]) -> bool:
-    """Install hooks run at install time by definition; other code when a hook reaches its file."""
-    return finding.family == _HOOKS_FAMILY or bool(evidence_files(finding) & script_files)
+    """Install hooks run at install time by definition; other code when a hook reaches it."""
+    if finding.family == _HOOKS_FAMILY:
+        return True
+    if finding.in_script is not None:
+        return finding.in_script
+    return bool(evidence_files(finding) & script_files)
 
 
 def _findings(run: ScanRun, config: Config) -> list[dict[str, Any]]:
@@ -468,6 +479,7 @@ def _findings(run: ScanRun, config: Config) -> list[dict[str, Any]]:
                 "weight": weight,
                 "contribution": _num(contribution(finding, settings)),
                 "in_script": _in_script(finding, script_files),
+                "at_start": finding.at_start,
                 "counted": counted,
                 "suppressed_by": suppressed_by,
                 "explanation": finding.explanation,
@@ -515,7 +527,7 @@ def _unread_contents(ecosystem: Ecosystem) -> dict[str, str]:
 
 
 def _analysis_ran_out_of_time(run: ScanRun) -> bool:
-    if run.acquisition.contents is None or not analyses_code(run.evaluation.identity.ecosystem):
+    if run.acquisition.contents is None:
         return False  # there was nothing to analyse
     extraction = run.evaluation.extraction
     return extraction is None or bool(extraction.unfinished)
@@ -533,14 +545,15 @@ def _incomplete_reasons(run: ScanRun) -> list[str]:
         signals = {f.signal_id for f in acquisition.findings}
         texts = _unread_contents(evaluation.identity.ecosystem)
         reasons.extend(text for signal, text in texts.items() if signal in signals)
-        if not analyses_code(evaluation.identity.ecosystem):
-            reasons.append(NO_EXTRACTOR)
     if _analysis_ran_out_of_time(run):
         reasons.append("the time limit was reached before all code was analysed")
     elif not reasons and evaluation.extraction and evaluation.extraction.files_without_text:
         reasons.append("a file that the package runs as code was too large to read")
     if evaluation.extraction and evaluation.extraction.unread_manifests:
-        reasons.append("a package.json inside the package could not be read")
+        name, _ = _SETTINGS_FILES[evaluation.identity.ecosystem]
+        reasons.append(f"a {name} inside the package could not be read")
+    if evaluation.extraction and evaluation.extraction.unread_encodings:
+        reasons.append("a file names an encoding that is not read")
     if evaluation.plugin_run is not None:
         reasons.extend(
             f"mandatory plugin {o.id} {'failed' if o.status == 'error' else 'did not run'}: "
@@ -614,11 +627,6 @@ def _limitations(run: ScanRun, config: Config) -> list[str]:
         "Only this package was checked; its dependencies were not scanned.",
         SCAN_ONLY_NOTE,
     ]
-    if run.acquisition.contents is not None and not analyses_code(evaluation.identity.ecosystem):
-        notes.append(
-            f"{NO_EXTRACTOR}: nothing here says what the package does when it is installed or "
-            "imported."
-        )
     notes.extend(run.acquisition.notes)
     if run.target.kind == "local":
         manifest = "metadata" if evaluation.identity.ecosystem == "pypi" else "package.json"
@@ -660,10 +668,19 @@ def _limitations(run: ScanRun, config: Config) -> list[str]:
             )
             notes.append(f"{count} not read because of size limits.")
         if extraction.unread_manifests:
-            count = _plural(len(extraction.unread_manifests), "package.json", "package.json files")
+            names = _SETTINGS_FILES[evaluation.identity.ecosystem]
+            count = _plural(len(extraction.unread_manifests), *names)
             notes.append(
                 f"{count} inside the package could not be read, so install scripts and files "
                 "that only they name were not checked."
+            )
+        if extraction.unread_encodings:
+            count = _plural(
+                len(extraction.unread_encodings), f"{language} file names", f"{language} files name"
+            )
+            notes.append(
+                f"{count} an encoding that is not read, so the code that runs may not be the code "
+                "that was analysed."
             )
     if evaluation.plugin_run is not None:
         notes.extend(
@@ -836,6 +853,8 @@ def render_text(report: dict[str, Any], *, color: bool = False) -> str:
         tags = []
         if finding["in_script"]:
             tags.append("runs at install")
+        if finding["at_start"]:
+            tags.append("runs whenever Python starts")
         if finding["suppressed_by"]:
             tags.append(f"waived by {finding['suppressed_by']}")
         elif not finding["counted"]:

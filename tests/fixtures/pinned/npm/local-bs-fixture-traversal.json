@@ -8,6 +8,7 @@
     },
     "command": "scan",
     "mode": "developer",
+    "package_manager": "npm",
     "target": {
       "kind": "local",
       "spec": null,
@@ -200,6 +201,7 @@
         "weight": 0.85,
         "contribution": 0.85,
         "in_script": false,
+        "at_start": false,
         "counted": true,
         "suppressed_by": null,
         "explanation": "An entry would be written outside the package folder.",
