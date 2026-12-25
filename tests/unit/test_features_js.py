@@ -272,6 +272,31 @@ def test_pattern_helpers():
         "192.0.2.1",
         "8.8.8.8",
     ]
+
+
+@pytest.mark.parametrize(
+    "text", ["types-setuptools==67.2.0.1", "lz4 >= 1.7.4.2", "a[b]~=192.0.2.1", "a===192.0.2.1"]
+)
+def test_the_version_in_a_requirement_is_no_address(text):
+    assert public_ipv4_literals(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ip=192.0.2.1",
+        '"$ip" == 192.0.2.1',
+        "== 192.0.2.1",
+        "a > 192.0.2.1",
+        "a >=\n192.0.2.1",
+        "a==b 192.0.2.1",
+    ],
+)
+def test_other_numbers_with_four_parts_are_addresses(text):
+    assert public_ipv4_literals(text) == ["192.0.2.1"]
+
+
+def test_letters_written_as_escapes_hide_a_text():
     assert hides_text_in_escapes("\\x61\\x62\\x63\\x64")
     assert not hides_text_in_escapes("\\x00\\x01\\x02\\x03\\x04")
 

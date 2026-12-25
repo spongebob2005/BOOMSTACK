@@ -14,6 +14,9 @@ import re
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
 # ASCII because \d also matches the digits of other scripts, which are not part of an address.
 _IPV4_RE = re.compile(rf"(?<![\d.])(?:{_OCTET}\.){{3}}{_OCTET}(?![\d.])", re.ASCII)
+# "types-setuptools==67.2.0.1" and "lz4 >= 1.7.4.2" ask for a version, which can have four numbers.
+_REQUIREMENT_RE = re.compile(r"[\w\])][ \t]*(?:[=!<>~]=|===)[ \t]*\Z")
+_MAX_OPERATOR_CHARS = 10
 _URL_RE = re.compile(r"\b(?:https?|wss?|ftp)://([A-Za-z0-9.-]{1,253})", re.IGNORECASE)
 
 # Addresses that say nothing about where data goes: unspecified, loopback, private (RFC 1918),
@@ -90,6 +93,9 @@ _MAX_BASE64_CHARS = 1_000_000
 def public_ipv4_literals(text: str) -> list[str]:
     found = []
     for match in _IPV4_RE.finditer(text):
+        before = text[max(0, match.start() - _MAX_OPERATOR_CHARS) : match.start()]
+        if _REQUIREMENT_RE.search(before):
+            continue
         address = ipaddress.ip_address(match.group(0))
         if not any(address in network for network in _UNREMARKABLE_NETWORKS):
             found.append(match.group(0))
