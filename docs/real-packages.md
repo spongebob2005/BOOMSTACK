@@ -26,14 +26,15 @@ statement about something harmless, and the scanner cannot tell which.
 
 | What is reported | Packages | What it is |
 |---|---|---|
-| Code that runs at the build uses the network (`build_or_startup_uses_network`) | `celery`, `coverage`, `django`, `future`, `gevent`, `ipython`, `mypy`, `poetry-core`, `psutil`, `setuptools`, `twisted` | `setup.py` or the build backend imports modules of the package, often to read the version, and some of those can use the network for the package's own work |
-| The same | `lxml`, `nose` | True: the build scripts can download libraries or `distribute` |
+| Code that runs at the build uses the network (`build_or_startup_uses_network`) | `celery`, `coverage`, `cython`, `django`, `future`, `gevent`, `ipython`, `mypy`, `poetry-core`, `psutil`, `setuptools`, `twisted` | `setup.py` or the build backend imports modules of the package, often to read the version, and some of those can use the network for the package's own work |
+| The same | `lxml`, `nose`, `pynacl` | True: the build scripts can download libraries, `distribute` or two files of GNU `config` |
+| Code that runs at the build names a file that Python runs whenever it starts (`build_names_startup_file`) | `coverage`, `nose`, `poetry-core` | `coverage` and `poetry-core` can write `.pth` files for the projects they are used on, and the build imports that code without using it for this. For `nose` it is true: its build script writes one if it installs `distribute` |
 | Code that runs whenever Python starts (`build_or_startup_uses_network`) | wheels of `coverage`, `setuptools` | True that they start with Python: both bring a `.pth` file. `coverage` measures other programs that way, and `setuptools` stands in for `distutils`. Modules that they lead to can use the network |
 | An encoded text in a file that also runs strings as code (`encoded_eval_same_file`) | `attrs`, `kombu`, `twisted` | Tests with stored data: pickled objects, a message, a certificate |
-| Several ordinary signs at the build that add up | `charset_normalizer`, `cython`, `fonttools`, `six`, `sympy` | The build starts a program such as `git` or imports the package, and that code also runs strings or loads modules, for reasons of its own |
+| Several ordinary signs at the build that add up | `charset_normalizer`, `fonttools`, `six`, `sympy` | The build starts a program such as `git` or imports the package, and that code also runs strings or loads modules, for reasons of its own |
 | Modules in an archive (`code.archived`) | `astroid`, `distlib`, `jinja2` | Small zip files that the tests load modules from |
 | An encoding that is not read (`code.unread_encoding`), and an incomplete scan | `astroid`, `pylint` | Files that are broken on purpose, to test how the tool handles them |
-| A build that runs something unreadable (`hooks.runs_unreadable`) | `pynacl`, `pyyaml` | A shell script of `libsodium`, and a compiled file that was packed along with its source |
+| A build that runs something unreadable (`hooks.runs_unreadable`) | `pynacl`, `pyyaml` | Shell scripts of `libsodium`, and a compiled file that was packed along with its source |
 | Addresses and paths of sensitive files (`net.ip_literal`, `fs.sensitive_path`) | `gevent`, `twisted` | Test addresses such as 8.8.8.8, and code that reads `/etc/hosts` or SSH keys because that is its task |
 
 The check for look-alike names has false alarms of its own: it reports 172 of the 15,000 most downloaded

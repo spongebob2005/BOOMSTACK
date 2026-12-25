@@ -144,17 +144,19 @@ names the same project and version. A new project or an unusual release history 
 What code can do matters most where it runs without anybody using the package, so the scan works out when
 each file runs:
 
-- **When pip builds the package:** `setup.py`, or a build backend that the package brings along.
+- **When pip builds the package:** `setup.py`, or a build backend that the package brings along, with the code
+  that settings hold for the build.
 - **Whenever Python starts:** `.pth` and `.start` files, `sitecustomize.py` and `usercustomize.py`.
 - **When the package is imported:** the code outside functions, and the functions that this code calls.
 
 Each of the three includes the files of the package that such code imports or runs by a constant name. Code
 that hides what it does, or that downloads something and runs it, is reported wherever it is.
 
-Some things are not analysed: compiled extension modules, code in other languages, and builds that CMake,
-Meson or Cargo run. A name that code puts together while it runs is reported but not followed. If a file
-that Python would run cannot be read, that is a finding, or the scan is incomplete, and never a clean
-result.
+Some things are not analysed: compiled extension modules, and code in other languages. If a build hands
+over to a tool such as CMake, Meson, Cargo or make, the report says so, and the files of that tool are only
+searched for commands that download something. A name that code puts together while it runs is reported but
+not followed. If a file that Python would run cannot be read, that is a finding, or the scan is incomplete,
+and never a clean result.
 
 One version often has many files, for different systems and Python versions. The scan covers the one for
 the Python that runs BOOM STACK, and the report names both. It follows pip's rules without options, so a

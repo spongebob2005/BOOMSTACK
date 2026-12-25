@@ -80,7 +80,7 @@ out when code runs and marks each observation:
 
 | Mark | The code runs | Starting from |
 |---|---|---|
-| `in_script` | when pip builds the package | `setup.py`, or a build backend inside the package |
+| `in_script` | when pip builds the package | `setup.py`, a build backend inside the package, or code in the settings of a build tool |
 | `at_start` | whenever Python starts | `.pth` and `.start` files, `sitecustomize` and `usercustomize` |
 | `at_import` | when the package is imported | code outside functions, and functions that this code calls |
 
@@ -88,8 +88,9 @@ From there it follows imports and files named by a constant (`features/python_fi
 find them. The first two marks raise the severity of a finding, because nobody has to use the package for
 that code to run. The third only decides which evidence is shown first: nearly all code runs on import.
 
-Only `setup.py` and backends inside the package are followed. A build that CMake, Meson or Cargo runs is
-not, and neither is machine code.
+Only Python is followed. If a build uses CMake, Meson, Cargo, make or a tool that is not known here, the
+report says so, and `features/other_builds.py` searches the files of that tool, and the scripts they name,
+for commands that download something. Machine code is reported, but not looked into.
 
 ## Adding an ecosystem
 
