@@ -176,8 +176,7 @@ def scan(target, package_manager, as_json, json_out, ci_flag, no_color, policy_p
     """Scan a package without installing it.
 
     TARGET is a package on npm (name[@version|@tag]) or a local .tgz. With --pm pip it is a
-    project on PyPI (name[==version]) or a local wheel or source distribution. Python code is not
-    analysed yet, so a scan of a Python package is always incomplete.
+    project on PyPI (name[==version]) or a local wheel or source distribution.
 
     Exit codes: 0 allow, 1 internal error, 2 usage error, 3 warn (not confirmed),
     4 block.

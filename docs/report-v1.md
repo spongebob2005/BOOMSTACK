@@ -24,7 +24,7 @@ section populated).
 | `target` | object | `{ kind: "registry" \| "local", spec: string \| null, path: string \| null }` |
 | `package` | object \| null | null only if resolution failed (6.2) |
 | `stages` | array | Ordered pipeline stages (6.3); always all ids, in order |
-| `features` | object \| null | `{ schema, extractor_version, values: { key: bool \| int } }` |
+| `features` | object \| null | `{ schema, extractor_version, values: { key: bool \| int } }`; null for Python packages, because the features are defined for JavaScript |
 | `plugins` | array | `{ id, version, mandatory, status, duration_ms, error: string \| null }`; status `"finding" \| "no_finding" \| "skipped" \| "error"`. A mandatory plugin that was skipped or failed leaves the scan incomplete |
 | `findings` | array | 6.4; ordered by contribution, descending, ties by signal_id then location |
 | `risk` | object | 6.5 |
@@ -62,6 +62,7 @@ before it do not have that stage.)
 | `weight` | number | severity weight used (placeholder) |
 | `contribution` | number | `weight * confidence` |
 | `in_script` | bool | the code runs at install time |
+| `at_start` | bool | the code runs whenever Python starts, whether or not the package is used. Always false for npm. Reports written before this field was added do not have it |
 | `counted` | bool | true if this is the strongest finding of its family (the one scored) |
 | `suppressed_by` | string \| null | exception id that removed it from scoring |
 | `explanation` | string | one plain sentence |
@@ -166,7 +167,8 @@ text above leaves a choice:
   family, except that `exec`, `net`, `env`, `fs` and `os` form one `capability` group.
   `counted` and the keys of `risk.family_scores` follow the group.
 - **`in_script`** is true for every `hooks.*` finding (a hook runs at install by definition), and for
-  other findings whose file is run by a hook or reached from one through local requires.
+  other findings about code that a hook contains, runs or reaches through local requires. For a Python
+  package, installing includes the build that pip does first.
 - **Stage labels** are Interception, Resolution, Advisory lookup, Acquisition, Integrity, Features,
   Plugins, Rule engine, ML model, Risk scoring, Policy, Install gate and Audit log.
 - **Advisory lookup.** After resolution, the exact name and version are looked up in OSV
@@ -197,12 +199,28 @@ text above leaves a choice:
 - **Python packages.** With `scan --pm pip`, `package.tarball_url` is the wheel or source distribution that
   was scanned, `integrity` is the sha256 digest from PyPI as an SRI string, and `target.spec` is written as
   for pip (`name==version`). The `resolution` stage's `detail` and `limitations` name the file and the
-  Python it was chosen for. Python code is not analysed yet: `features` is null, its stage is `skipped`,
-  `risk.complete` is false and `incomplete_reasons` says so. Additional findings, all info and not scored
-  unless noted: `release.yanked` (withdrawn from PyPI), `manifest.identity_mismatch` (high: the file names
-  another project or version), `manifest.python_unsupported` (the file asks for another Python than the
-  index says), `manifest.missing` (no metadata; high if pip could not install the file at all) and
-  `archive.unsupported` (a format that is not read). All but the first leave the scan incomplete.
+  Python it was chosen for. Additional findings, all info and not scored unless noted: `release.yanked`
+  (withdrawn from PyPI), `manifest.identity_mismatch` (high: the file names another project or version),
+  `manifest.python_unsupported` (the file asks for another Python than the index says), `manifest.missing`
+  (no metadata; high if pip could not install the file at all) and `archive.unsupported` (a format that is
+  not read). All but the first leave the scan incomplete.
+- **What runs in a Python package.** `hooks.*` findings are about the build: `hooks.runs_python` (info, since
+  nearly every source distribution has a `setup.py`), `hooks.runs_native` (medium) and
+  `hooks.downloads_requirement` (high: a build requirement with an address of its own). `startup.*` findings
+  are about code that runs whenever Python starts: `startup.runs_code` (medium), `startup.runs_unreadable`
+  (high), `startup.runs_native` (medium), and as info `startup.unused_file` and `startup.tool_plugin`.
+  `files.replaces_other` (high) is a file that takes the place of another package's or of Python's own, and
+  `files.hidden` (high) one that Windows attaches to another file.
+- **Rules for Python packages.** `build_runs_hidden_code` and `startup_runs_hidden_code` block by default,
+  and `build_or_startup_uses_network` warns.
+- **Python code that is not analysed.** `code.compiled` (high) is a compiled file that Python runs without
+  its source, `code.archived` (high) an archive that modules are loaded from, `code.compiled_copy` (info) a
+  compiled file that Python makes again or ignores, and `code.not_analysed` (low) another file that can hold
+  code. `code.unread_encoding` (high) is a file in an encoding that is not read, which also leaves the
+  scan incomplete.
+- **Signals for what code does.** Their ids are shared by all languages, so `exec.child_process` also covers
+  `subprocess` in Python, and `net.outbound` a command that downloads something with a tool such as `curl`.
+  `code.remote_code`, `exec.remote_command` and `code.dynamic_name` are only reported for Python.
 - **Which files are analysed.** For npm, every `.js`, `.cjs` and `.mjs` file, and under any name the files that
   `main`, `bin`, `exports` and `imports` point to and those that analysed code loads by a constant name.
   Such a name is looked up as Node does it, in every `package.json` that applies to the code. If a file is
