@@ -214,10 +214,14 @@ text above leaves a choice:
 - **Rules for Python packages.** `build_runs_hidden_code` and `startup_runs_hidden_code` block by default,
   and `build_or_startup_uses_network` warns.
 - **Python code that is not analysed.** `code.compiled` (high) is a compiled file that Python runs without
-  its source, `code.archived` (high) an archive that modules are loaded from, `code.compiled_copy` (info) a
+  its source, `code.archived` (high) a zip file with modules that can be loaded from it, `code.compiled_copy` (info) a
   compiled file that Python makes again or ignores, and `code.not_analysed` (low) another file that can hold
   code. `code.unread_encoding` (high) is a file in an encoding that is not read, which also leaves the
   scan incomplete.
+- **Pickles in Python code.** Loading a pickle calls the functions it names, so one in a string counts as an
+  encoded payload (`obf.base64_payload`), unless it only makes objects of the package's own classes and the
+  file has no other way to run a text as code. What it calls in the package is followed like any other call.
+  Pickles in files of their own are not read.
 - **Signals for what code does.** Their ids are shared by all languages, so `exec.child_process` also covers
   `subprocess` in Python, and `net.outbound` a command that downloads something with a tool such as `curl`.
   `code.remote_code` and `exec.remote_command` are only reported for Python.

@@ -53,7 +53,7 @@ dependencies. Treat a decision as a strong hint, not a guarantee.
 | Install gate for npm (scripts disabled, lockfile check) | Available |
 | Local audit log | Available |
 | [Fixture benchmark](docs/benchmark.md) (decision and scan time per handmade test package) | Available; a small fixture set, not an evaluation |
-| PyPI package scan (`--pm pip`) with Allow / Warn / Block | Available |
+| PyPI package scan (`--pm pip`) with Allow / Warn / Block | Available; [known false alarms](docs/real-packages.md) |
 | Install gate for pip | Planned |
 | Dependency (transitive) scanning | Planned |
 | Shadow AI audit and scorer plugins | Placeholder commands |
@@ -306,7 +306,7 @@ scan times it measured (`--offline` leaves out express and needs no network).
 │   ├── BOOM_STACK_The_Gatekeeper.mp4
 │   ├── BOOM_STACK_teaser.mp4
 │   └── boom-stack-walkthrough.gif
-├── docs/                   # Architecture, report format, fixture benchmark, demo script
+├── docs/                   # Architecture, report format, benchmark, real packages, demo script
 ├── pyproject.toml
 ├── tests/                  # Unit tests and the handmade fixture builder
 ├── tools/                  # Fixture benchmark and the popular-name list builders
