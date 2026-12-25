@@ -189,6 +189,10 @@ class PluginFinding:
     confidence: float | None = None  # the plugin's certainty that the signal is present
     evidence: tuple[Evidence, ...] = ()
     explanation: str = ""
+    # Whether it is about code that runs when the package is installed. None if the plugin does not
+    # say: it then counts if a file in the evidence has such code.
+    in_script: bool | None = None
+    at_start: bool = False  # about code that runs whenever Python starts
 
     def __post_init__(self) -> None:
         _check_unit_interval("confidence", self.confidence)

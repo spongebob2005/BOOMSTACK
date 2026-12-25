@@ -28,6 +28,9 @@ RULE_IDS: tuple[str, ...] = (
     "integrity_missing",
     "archive_path_traversal",
     "install_hook_runs_obfuscated_js",
+    "build_runs_hidden_code",
+    "startup_runs_hidden_code",
+    "build_or_startup_uses_network",
     "encoded_eval_same_file",
     "integrity_mismatch",
 )
