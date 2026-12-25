@@ -21,10 +21,11 @@ import re
 import textwrap
 import unicodedata
 import zlib
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from itertools import pairwise
+from types import MappingProxyType
 
 from tree_sitter import Node, Tree
 
@@ -58,6 +59,7 @@ _SIMPLE_ESCAPES = {
 }
 _WORD_RE = re.compile(r"\w++")
 _PERCENT_RE = re.compile(r"%(?:\((\w+)\))?([sdc%])|%")
+_NOTHING: Mapping[str, Constant] = MappingProxyType({})
 _BRACES_RE = re.compile(r"\{\{|\}\}|\{(\w*)\}|[{}]")
 # In a string with an "f" in front, a brace is written twice. "\N{...}" has single ones.
 _DOUBLED_RE = re.compile(r"(\\N\{[^{}\n]*\})|([{}])\2")
@@ -218,6 +220,12 @@ class StringFolder:
         if len(bindings) != 1 or is_open or bindings[0].is_each:
             return None
         return bindings[0].code, bindings[0].node
+
+    def bound(self) -> Iterator[tuple[str, PythonCode, Node]]:
+        """Every name with each expression it is given."""
+        for name, bindings in self._bindings.items():
+            for binding in bindings:
+                yield name, binding.code, binding.node
 
     def leave_all_open(self, *, in_text: bool = False) -> None:
         """Any name can be given any string, as by ``globals().update(...)``. With ``in_text``, only
@@ -554,7 +562,7 @@ class StringFolder:
         text = _text(template)
         if is_list and isinstance(given.value, tuple):
             raise TypeError  # a list is one value, and its text has brackets
-        arguments = list(given.value) if isinstance(given.value, tuple) else [given]
+        arguments = iter(given.value if isinstance(given.value, tuple) else (given,))
         pieces: list[Constant] = []
         end = 0
         for match in _PERCENT_RE.finditer(text):
@@ -565,7 +573,9 @@ class StringFolder:
             if match[2] == "%":
                 pieces.append(Constant("%"))
                 continue
-            value = arguments.pop(0)
+            value = next(arguments, None)
+            if value is None:
+                raise LookupError
             if match[2] == "c" and isinstance(value.value, int):
                 pieces.append(Constant(chr(value.value), was_encoded=True))
             else:
@@ -573,7 +583,9 @@ class StringFolder:
         pieces += [Constant(text[end:]), Constant("", template.written, template.was_encoded)]
         return self._joined(pieces)
 
-    def _format(self, template: Constant, given: list[Constant]) -> Constant:
+    def _format(
+        self, template: Constant, given: list[Constant], named: Mapping[str, Constant] = _NOTHING
+    ) -> Constant:
         text = _text(template)
         pieces: list[Constant] = []
         end = following = 0
@@ -583,8 +595,11 @@ class StringFolder:
             if match[0] in ("{{", "}}"):
                 pieces.append(Constant(match[0][0]))
                 continue
-            if match[1] is None or (match[1] and not match[1].isdecimal()):
+            if match[1] is None:
                 raise LookupError
+            if match[1] and not match[1].isdecimal():
+                pieces.append(_as_text([named[match[1]]]))
+                continue
             pieces.append(_as_text([given[int(match[1] or following)]]))
             following += 1
         pieces += [Constant(text[end:]), Constant("", template.written, template.was_encoded)]
@@ -676,6 +691,14 @@ class StringFolder:
     def _apply(
         self, work: Callable, name: str, values: list[Folded], named: dict[str, Folded]
     ) -> Folded:
+        if named and name == "format":
+            first = len(values)
+            return self._each(
+                [*values, *named.values()],
+                lambda given: self._format(
+                    given[0], given[1:first], dict(zip(named, given[first:], strict=True))
+                ),
+            )
         if named:
             encoding = [named["encoding"]] if "encoding" in named else []
             errors = [named["errors"]] if "errors" in named else []

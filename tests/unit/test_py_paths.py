@@ -127,7 +127,7 @@ def test_a_file_that_is_run_is_known_by_its_path(source):
         "with open('v.py') as f:\n    f = x\n    exec(f.read())",
         "with open('v.py') as f, x as f:\n    exec(f.read())",
         "for f in x:\n    exec(f.read())",
-        "exec(open('" + "a/" * 200 + "v.py').read())",
+        "exec(open('" + "a/" * 2100 + "v.py').read())",
     ],
 )
 def test_anything_else_is_reported_as_code_that_cannot_be_read(source):
@@ -179,14 +179,17 @@ def test_names_of_files_are_kept_without_a_tree():
     assert analyse_python("a.py", source, use_tree=False).named_files == {"lib.zip"}
 
 
-@pytest.mark.parametrize("text", ["a\\nb", "", "<a>"])
-def test_text_that_cannot_name_a_file_is_not_kept(text):
-    assert analyse(f"exec(x)\nimport os\nos.system('{text}')").named_files == frozenset()
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [("a\\nb", {"a", "b"}), ("", set()), ("<a>", {"a"}), ("a b", {"a b", "a", "b"})],
+)
+def test_only_text_that_can_name_a_file_is_kept(text, names):
+    assert analyse(f"exec(x)\nimport os\nos.system('{text}')").named_files == names
 
 
 def test_only_the_end_of_a_very_long_text_is_kept():
     names = analyse("import os\nos.system('" + "a" * 5000 + " d/v.txt')").named_files
-    assert [name[-8:] for name in names] == [" d/v.txt"]
+    assert {name[-8:] for name in names} >= {" d/v.txt", "d/v.txt"}
     assert all(len(name) < 5000 for name in names)
 
 

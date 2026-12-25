@@ -156,9 +156,10 @@ def test_hidden_python_code_that_runs_by_itself(config, mark, rule):
     assert fired(payload, dynamic, in_script=False) == set()
 
 
-def test_network_use_by_itself_is_never_only_logged_in_python(config):
+@pytest.mark.parametrize("built_by", ["hooks.runs_python", "hooks.runs_other_build"])
+def test_network_use_by_itself_is_never_only_logged_in_python(config, built_by):
     network = finding("net.outbound", Severity.MEDIUM, location="demo/a.py:3")
-    build = finding("hooks.runs_python", Severity.INFO, location="demo/setup.py")
+    build = finding(built_by, Severity.INFO, location="demo/setup.py")
     at_build, at_start = replace(network, in_script=True), replace(network, at_start=True)
     for findings in ([build, at_build], [at_start]):
         result = run(config, findings)
@@ -166,6 +167,16 @@ def test_network_use_by_itself_is_never_only_logged_in_python(config):
         assert result.band == "high"
     for findings in ([build, network], [at_build]):  # called by nobody, and npm
         assert run(config, findings).rules_fired == ()
+
+
+def test_a_build_that_names_a_startup_file_is_never_only_logged(config):
+    named = finding("fs.startup_file", Severity.MEDIUM, location="demo/setup.py:3")
+    build = finding("hooks.runs_python", Severity.INFO, location="demo/setup.py")
+    result = run(config, [build, replace(named, in_script=True)])
+    assert result.rules_fired == ("build_names_startup_file",)
+    assert result.band == "high"
+    for marks in ({}, {"at_start": True}):
+        assert run(config, [build, replace(named, **marks)]).rules_fired == ()
 
 
 def test_encoded_eval_rule_needs_the_same_file(config):

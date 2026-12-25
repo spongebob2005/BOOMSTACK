@@ -66,6 +66,11 @@ def found(report):
         ("broken", "allow", {"code.parse_errors"}),
         ("odd-encoding", "warn", {"code.unread_encoding"}),
         ("unread-settings", "warn", set()),
+        ("names-a-startup-file", "warn", {"fs.startup_file"}),
+        ("built-by-another-tool", "allow", {"hooks.runs_other_build"}),
+        ("fetches-in-another-tool", "warn", {"hooks.runs_other_build", "net.outbound"}),
+        ("downloads-in-another-tool", "block", {"hooks.runs_other_build", "code.remote_code"}),
+        ("brings-a-repository", "warn", {"hooks.repository_settings", "hooks.runs_python"}),
         ("capabilities", "allow", {"exec.remote_command", "fs.sensitive_path", "os.fingerprint"}),
     ],
 )

@@ -20,17 +20,18 @@ from tree_sitter import Node
 
 from .py_strings import PythonCode, StringFolder, operands_of
 
-MAX_PATH_CHARS = 200
+MAX_PATH_CHARS = 4096  # archives with a longer path are not read
 _MAX_DEPTH = 10
 _MAX_ABOVE = 100  # blocks in which a file may be open
 _MAX_NODES = 200  # of an expression that says where a path starts
 _OPENERS = frozenset({"builtins.open", "io.open", "codecs.open"})
-# Functions and methods that give back the path they are given, or the same in another form.
-_SAME_PATH = frozenset(
-    {"Path", "PurePath", "PosixPath", "str", "fspath", "abspath", "realpath", "normpath"}
+_PATH_TYPES = frozenset(
+    {"Path", "PurePath", "PosixPath", "PurePosixPath", "WindowsPath", "PureWindowsPath"}
 )
+# Functions and methods that give back the path they are given, or the same in another form.
+_SAME_PATH = _PATH_TYPES | {"str", "fspath", "abspath", "realpath", "normpath"}
 _SAME_PATH_METHODS = frozenset({"resolve", "absolute", "as_posix"})
-JOINING = frozenset({"join", "joinpath", "Path", "PurePath", "PosixPath"})
+JOINING = _PATH_TYPES | {"join", "joinpath"}
 # What an expression may consist of that gives a folder of the package.
 _FOLDERS = _SAME_PATH | _SAME_PATH_METHODS | {"join", "joinpath", "dirname", "getcwd", "cwd"}
 _FOLDER_PARTS = _FOLDERS | {"os", "path", "pathlib", "parent", "parents"}
@@ -83,6 +84,17 @@ class FilePaths:
         for name in (text, _PLACEHOLDER_RE.split(text[-MAX_PATH_CHARS:])[-1]):
             if 0 < len(name) <= MAX_PATH_CHARS and not _NO_PATH_RE.search(name):
                 self.named.add(name)
+
+    def word(self, word: str) -> str:
+        """A word of a command, which can be the path of a script. Gives what is known of it."""
+        end = _PLACEHOLDER_RE.split(word)[-1]
+        path = word if end == word else end.lstrip("/")
+        self.text(path)
+        return path
+
+    def end_of(self, code: PythonCode, node: Node) -> str:
+        """The last part of the path that an expression gives, as far as the code shows it."""
+        return self._end_of(code, node, 0)[0]
 
     def joined(self, code: PythonCode, node: Node) -> None:
         """An expression that can put a path together."""

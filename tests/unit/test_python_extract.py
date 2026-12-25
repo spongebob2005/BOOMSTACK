@@ -132,6 +132,20 @@ def test_a_file_of_any_name_that_setup_py_runs_is_analysed(setup):
     assert not any(o.path == "other.txt" for o in result.observations)
 
 
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "exec(open('{}').read())",
+        "import runpy\nrunpy.run_path('{}')",
+        "import os\nos.system('python {}')",
+    ],
+)
+def test_a_file_with_a_very_long_path_is_analysed(setup):
+    path = "/".join(["a" * 200] * 18) + "/b"
+    result = sdist({"setup.py": setup.format(path), path: RUN})
+    assert path in marked(result, "in_script")
+
+
 def test_a_file_that_is_run_but_not_in_the_package_is_reported():
     code = "exec(open('v.txt').read())"
     assert marked(sdist({"setup.py": code}), "in_script", "builtins.exec") == {"setup.py"}
@@ -315,9 +329,16 @@ def test_a_build_tool_that_is_missing_or_fetched_from_elsewhere_is_reported():
             {"setup.py": "import h", "h.py": "", "__pycache__/h.cpython-312.pyc": b"\0"},
             "__pycache__/h.cpython-312.pyc",
         ),
-        ({"setup.py": "import os\nos.system('sh ./x.sh')", "x.sh": "ls"}, None),
+        ({"setup.py": "import os\nos.system('sh ./x.sh')", "x.sh": "ls"}, "x.sh"),
+        ({"setup.py": "import os\nos.system('sh ./y.sh')", "x.sh": "ls"}, None),
         ({"setup.py": "import subprocess\nsubprocess.run(['./x.sh'])", "x.sh": "ls"}, "x.sh"),
+        # Its name says that it is for a shell, whatever is in it.
+        ({"setup.py": "import os\nos.system('sh ./x.sh')", "x.sh": RUN}, "x.sh"),
         ({"setup.py": "if (:\n"}, "setup.py"),
+        # Python code, a text, and something that nothing can start.
+        ({"setup.py": "import os\nos.system('./x')", "x": f"#!/usr/bin/env python\n{RUN}"}, None),
+        ({"setup.py": "import os\nos.system('x')\nopen('a.md')", "a.md": "text"}, None),
+        ({"setup.py": "import sys\nsys.path.append('x.sh')", "x.sh": "ls"}, None),
     ],
 )
 def test_what_an_installation_runs_and_nobody_can_read_is_reported(files, detail):
@@ -706,6 +727,17 @@ def test_a_text_that_is_run_twice_loads_its_modules_in_both_places():
     assert marked(result, "in_script") == {"b.py"}
 
 
+# Which kind of package it is
+
+
+def test_a_folder_that_looks_like_metadata_does_not_make_a_wheel_of_a_source_distribution():
+    files = {"setup.py": RUN, "x.dist-info/WHEEL": "Wheel-Version: 1.0"}
+    assert marked(sdist(files, root="demo-1"), "in_script") == {"setup.py"}
+    root = "demo-1.dist-info"
+    files = {f"{root}/setup.py": RUN, f"{root}/WHEEL": "Wheel-Version: 1.0"}
+    assert marked(sdist(files, root=root), "in_script") == {f"{root}/setup.py"}
+
+
 # What nobody can read
 
 
@@ -738,6 +770,22 @@ def test_a_compiled_file_that_is_used_instead_of_its_source_is_told_apart(header
     result = wheel({"a.py": "", path: header})
     assert kinds(result, KIND_PY_COMPILED) == [(path, "used instead of its source")] * is_used
     assert kinds(result, KIND_PY_COMPILED_COPY) == [(path, "beside its source")] * (not is_used)
+
+
+def test_many_harmless_files_do_not_keep_another_out_of_the_report():
+    many = range(60)
+    unused = {f"a{n:02}.py": "" for n in many} | {
+        f"__pycache__/a{n:02}.cpython-312.pyc": b"\xcb\r\r\n" + bytes(12) for n in many
+    }
+    result = wheel({**unused, "z.pyc": b"\0"})
+    assert kinds(result, KIND_PY_COMPILED) == [("z.pyc", "without its source")]
+    assert len(kinds(result, KIND_PY_COMPILED_COPY)) == 50
+
+    elsewhere = {f"a{n:02}/x.pth": "import os\n" for n in many}
+    result = sdist({"setup.py": "", **elsewhere, "z.pth": "import os\n"})
+    found = [o for o in result.observations if o.kind == KIND_PY_AT_START]
+    assert [o.path for o in found if o.at_start] == ["z.pth"]
+    assert len(found) == 51
 
 
 def test_a_compiled_file_that_was_not_kept_counts_as_used():
@@ -784,6 +832,28 @@ def test_a_pickle_can_make_objects_of_the_package(module, files, is_own):
     data = b"\x80\x02c" + module + b"\nA\n)\x81."
     result = wheel({"a.py": f"import pickle\npickle.loads({data!r})", **files})
     assert kinds(result, KIND_PY_PAYLOAD) == ([] if is_own else [("a.py", "pickle")])
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        "import pickle\npickle.load(open('data/x.bin', 'rb'))",
+        "import pickle as p\nwith open('data/x.bin', 'rb') as f:\n    p.Unpickler(f).load()",
+        "import joblib\njoblib.load('data/x.bin')",
+        "import pandas\npandas.read_pickle('data/x.bin')",
+    ],
+)
+def test_a_pickle_in_a_file_of_its_own_counts_if_it_starts_something(load):
+    harmful = b"cposix\nsystem\n(S'echo harmless'\ntR."
+    result = wheel({"a.py": load, "data/x.bin": harmful})
+    assert kinds(result, KIND_PY_PAYLOAD) == [("a.py", "data/x.bin calls posix.system")]
+    of_another = b"cnumpy.core.multiarray\n_reconstruct\n(I1\ntR."
+    assert kinds(wheel({"a.py": load, "data/x.bin": of_another}), KIND_PY_PAYLOAD) == []
+    # Without a call that loads pickles, it is only a file.
+    started = "import os\nos.system('data/x.bin')"
+    assert kinds(wheel({"a.py": started, "data/x.bin": harmful}), KIND_PY_PAYLOAD) == []
+    only_named = wheel({"a.py": "print('data/x.bin')", "data/x.bin": harmful})
+    assert kinds(only_named, KIND_PY_PAYLOAD) == []
 
 
 @pytest.mark.parametrize(

@@ -286,6 +286,43 @@ def test_code_that_runs_by_itself_is_never_among_what_is_cut_off(config):
     assert len(files) < 60
 
 
+@pytest.mark.parametrize("marks", [{"in_script": True}, {"at_start": True}])
+def test_a_file_that_decides_a_rule_is_shown_however_many_files_run_by_themselves(config, marks):
+    def runs_text(name, capability=Capability.DYNAMIC_CODE, **marks):
+        return Observation("py.name", f"{name}.py", 1, "x", capability=capability, **marks)
+
+    # In sixty files, only one of the two runs by itself.
+    signs = (Capability.DYNAMIC_CODE, Capability.ENCODED_PAYLOAD)
+    others = [
+        runs_text(f"{sign}{number}", capability, **(marks if capability is sign else {}))
+        for sign in signs
+        for number in range(30)
+        for capability in signs
+    ]
+    others += [runs_text("z", capability, **marks) for capability in signs]
+    ctx = context(config)
+    extraction = replace(ctx.extraction, observations=tuple(others))
+    findings = list(CodeBehaviourPlugin().analyse(replace(for_pip(ctx), extraction=extraction)))
+    for signal in ("code.dynamic_eval", "obf.base64_payload"):
+        shown = [f.evidence[0].location for f in findings if f.signal_id == signal]
+        assert "z.py:1" in shown
+        assert len(shown) <= 27
+
+
+def test_a_file_that_decides_a_rule_is_shown_after_all_that_run_by_themselves(config):
+    signs = (Capability.DYNAMIC_CODE, Capability.ENCODED_PAYLOAD)
+    found = [("z", sign, False) for sign in signs] + [(f"a{n}", signs[0], True) for n in range(60)]
+    observations = tuple(
+        Observation("py.name", f"{name}.py", 1, "x", capability=sign, in_script=runs)
+        for name, sign, runs in found
+    )
+    ctx = context(config)
+    extraction = replace(ctx.extraction, observations=observations)
+    findings = list(CodeBehaviourPlugin().analyse(replace(for_pip(ctx), extraction=extraction)))
+    shown = {(f.signal_id, f.evidence[0].location) for f in findings}
+    assert {("code.dynamic_eval", "z.py:1"), ("obf.base64_payload", "z.py:1")} <= shown
+
+
 def test_code_can_run_both_at_the_installation_and_at_the_start(config):
     ctx = context(config)
     o = Observation(

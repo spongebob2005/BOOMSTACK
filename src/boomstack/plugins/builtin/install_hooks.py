@@ -18,7 +18,9 @@ from ...features.schema import (
     KIND_PY_BUILD_DOWNLOAD,
     KIND_PY_HIDDEN_FILE,
     KIND_PY_LOADED_BY,
+    KIND_PY_OTHER_BUILD,
     KIND_PY_REPLACES,
+    KIND_PY_REPOSITORY,
     KIND_SCRIPT_ENCODED,
     KIND_SCRIPT_INLINE,
     KIND_SCRIPT_IP,
@@ -97,12 +99,27 @@ _SIGNALS: dict[str, tuple[str, Severity, float, str]] = {
         "An install script runs a file that is not in the package (another package's file or a "
         "system path), so its code was not analysed here.",
     ),
+    # Every package with parts in C or Rust has one, as with node-gyp for npm.
+    KIND_PY_OTHER_BUILD: (
+        "hooks.runs_other_build",
+        Severity.LOW,
+        _STRUCTURAL,
+        "Building the package uses a tool that runs files of its own kind, such as CMake, Meson "
+        "or Cargo, or a tool that is not known here. What these files do was not analysed.",
+    ),
     KIND_PY_BUILD_DOWNLOAD: (
         "hooks.downloads_requirement",
         Severity.HIGH,
         _STRUCTURAL,
         "Building the package installs something from an address of its own instead of the package "
         "index, and runs it. That code was not analysed here.",
+    ),
+    KIND_PY_REPOSITORY: (
+        "hooks.repository_settings",
+        Severity.HIGH,
+        _STRUCTURAL,
+        "The package brings the settings of a repository. Tools that build packages call git and "
+        "similar programs, which then run any command that such settings name.",
     ),
     KIND_SCRIPT_NETWORK: (
         "hooks.network_fetch",

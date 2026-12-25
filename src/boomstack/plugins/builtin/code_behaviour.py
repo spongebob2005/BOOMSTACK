@@ -73,6 +73,13 @@ _SIGNALS: dict[str, tuple[Capability, Severity, Severity, str]] = {
         Severity.HIGH,
         "The code names a credential or shell start-up file.",
     ),
+    # Tools that measure or patch programs write such a file. At a build, a rule decides.
+    "fs.startup_file": (
+        Capability.STARTUP_FILE,
+        Severity.LOW,
+        Severity.MEDIUM,
+        "The code names a file that Python runs whenever it starts.",
+    ),
     "os.fingerprint": (
         Capability.SYSTEM_INFO,
         Severity.LOW,
@@ -182,11 +189,7 @@ class CodeBehaviourPlugin:
 
     def analyse(self, context: AnalysisContext) -> Iterable[PluginFinding]:
         observations = [o for o in context.extraction.observations if o.capability is not None]
-        # Files where an encoded payload and dynamic code meet decide a deterministic rule, so
-        # they are never among the files dropped by the per-signal cap.
-        encoded = {o.path for o in observations if o.capability == Capability.ENCODED_PAYLOAD}
-        dynamic = {o.path for o in observations if o.capability == Capability.DYNAMIC_CODE}
-        decisive = encoded & dynamic
+        always_shown = _always_shown(observations)
         special = _PYTHON_SEVERITIES if context.identity.ecosystem == "pypi" else {}
         for signal, (capability, severity, own_severity, explanation) in _SIGNALS.items():
             matched = [o for o in observations if o.capability == capability]
@@ -196,8 +199,14 @@ class CodeBehaviourPlugin:
             matched.sort(key=lambda o: (not _runs_by_itself(o), not o.at_import))
             if signal.startswith(_PER_FILE_FAMILIES):
                 groups = _by_file(matched)
-                groups.sort(key=lambda g: (not _runs_by_itself(g[0]), g[0].path not in decisive))
-                groups = groups[:_MAX_FILES_PER_SIGNAL]
+                groups.sort(
+                    key=lambda g: (not _runs_by_itself(g[0]), g[0].path not in always_shown)
+                )
+                groups = [
+                    group
+                    for at, group in enumerate(groups)
+                    if at < _MAX_FILES_PER_SIGNAL or group[0].path in always_shown
+                ]
             else:
                 groups = [matched]
             for group in groups:
@@ -259,6 +268,35 @@ class CodeBehaviourPlugin:
                 f"{len(extraction.parse_errors)} file(s) have syntax that the parser could not "
                 "follow; they got a pattern search as well, which is less precise.",
             )
+
+
+def _always_shown(observations: list[Observation]) -> set[str]:
+    """Files where an encoded payload meets code that runs strings, one for each way it can run.
+
+    That decides a deterministic rule, which has to get the same file for both signals however many
+    others show one of them.
+    """
+    shown = set()
+    for runs in (_is_any, _is_in_script, _is_at_start):
+        files = [
+            {o.path for o in observations if o.capability is capability and runs(o)}
+            for capability in (Capability.ENCODED_PAYLOAD, Capability.DYNAMIC_CODE)
+        ]
+        if both := files[0] & files[1]:
+            shown.add(min(both))
+    return shown
+
+
+def _is_any(observation: Observation) -> bool:
+    return True
+
+
+def _is_in_script(observation: Observation) -> bool:
+    return observation.in_script
+
+
+def _is_at_start(observation: Observation) -> bool:
+    return observation.at_start
 
 
 def _runs_by_itself(observation: Observation) -> bool:

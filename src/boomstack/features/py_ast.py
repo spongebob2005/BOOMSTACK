@@ -44,6 +44,7 @@ from .schema import (
     KIND_PY_NAME,
     KIND_PY_PAYLOAD,
     KIND_PY_REMOTE_CODE,
+    KIND_PY_STARTUP_NAME,
     Capability,
     Observation,
 )
@@ -164,6 +165,10 @@ _CHANGES_PATH_RE = re.compile(
     r"\bsys\s*+\.\s*+path\s*+[.\[=+]|\bfrom\s++sys\s++import\b[^\n]*\bpath\b"
     r"|\baddsitedir\b|\baddpackage\b|\bzipimport\b|\bpath_hooks\b|\bmeta_path\b|\b__path__\b"
 )
+_MODULE_FOLDER_RE = re.compile(
+    r"site[-_]packages|getsitepackages|getusersitepackages|USER_SITE|dist-packages|purelib|platlib"
+    r"|install_lib|install_dir"
+)
 _QUOTED_RE = re.compile(r"'([^'\n]*+)'|\"([^\"\n]*+)\"")
 _CONSTANTS = frozenset({"concatenated_string", "integer", "float", "true", "false", "none"})
 _KINDS_WITH_NAMES = frozenset(
@@ -190,7 +195,11 @@ class PythonAnalysis:
     file_runs: list[FileRun] = field(default_factory=list)
     can_run_files: bool = False
     changes_path: bool = False  # it can add folders or archives to those modules are loaded from
+    knows_module_folder: bool = False  # it can find out where packages are installed
     named_files: frozenset[str] = frozenset()  # strings that can name a file, if either is true
+    build_tools: Mapping[str, set[int]] = field(default_factory=dict)  # started, with the rows
+    shell_scripts: frozenset[str] = frozenset()  # paths that are given to a shell
+    started_files: frozenset[str] = frozenset()  # paths that are started like a program
     _unread_runs: int = 0
     _found: dict[tuple[str, int, str], tuple[str, Capability]] = field(default_factory=dict)
 
@@ -236,6 +245,9 @@ class PythonAnalysis:
         """
         self._find_remote_code()
         self._drop_own_pickles()
+        if not self.knows_module_folder:
+            for key in [key for key in self._found if key[0] == KIND_PY_STARTUP_NAME]:
+                del self._found[key]
         counts: dict[tuple[str, str, bool], int] = {}
         shown: set[tuple[int, Capability]] = set()
         capabilities: set[Capability] = set()
@@ -303,11 +315,13 @@ def analyse_python(
     source = read_source(raw)
     code = source.text
     excerpts = Excerpts(code)
-    changes_path = _CHANGES_PATH_RE.search(code) is not None
+    signs = {
+        "unread_encoding": source.unread_encoding,
+        "changes_path": _CHANGES_PATH_RE.search(code) is not None,
+        "knows_module_folder": _MODULE_FOLDER_RE.search(code) is not None,
+    }
     if use_tree and _parses_in_time(code):
-        result = PythonAnalysis(
-            path, "ast", unread_encoding=source.unread_encoding, changes_path=changes_path
-        )
+        result = PythonAnalysis(path, "ast", **signs)
         try:
             with suppress(OutOfTime):  # what was found before is kept
                 _analyse_tree(result, code, excerpts, deadline, has_module)
@@ -317,9 +331,7 @@ def analyse_python(
             return result
         except (RecursionError, MemoryError, ValueError):
             pass
-    result = PythonAnalysis(
-        path, "regex", unread_encoding=source.unread_encoding, changes_path=changes_path
-    )
+    result = PythonAnalysis(path, "regex", **signs)
     with suppress(OutOfTime):
         _analyse_patterns(result, code, excerpts, deadline)
     result.close()
@@ -340,7 +352,7 @@ def _add_names(
 ) -> None:
     if deadline.expired:
         deadline = Deadline(_LAST_STEP_S)
-    known = {(row, detail) for _, row, detail in result._found}
+    known = {(row, detail) for kind, row, detail in result._found if kind != KIND_PY_REMOTE_CODE}
     for name, row, imported in names.sightings(deadline, result.outline.block_of):
         if (row, name) not in known:
             known.add((row, name))
@@ -418,6 +430,9 @@ def _analyse_tree(
         result.outline.uses_itself = walk.lookups.uses_own_module
         result.outline.close(walk.names.loads, is_whole=result.had_errors)
         result.named_files = frozenset(walk.lookups.paths.named)
+        result.build_tools = walk.lookups.build_tools
+        result.shell_scripts = frozenset(walk.lookups.shell_scripts)
+        result.started_files = frozenset(walk.lookups.started_files)
         for function, path, row in walk.lookups.file_runs.values():
             result.file_runs.append(FileRun(function, path, row + 1, excerpts[row]))
         _add_names(result, walk.names, excerpts, deadline)
@@ -477,9 +492,11 @@ class _Walk:
         self._inner_chars = 0
         self._repeats: dict[int, set[int]] = {}
         self._has_backticks = False
+        self._functions: list[tuple[int, str]] = []  # around a node: where each ends, its name
 
     def run(self, code: PythonCode) -> None:
         self.code = code
+        self._functions.clear()
         self._codes.append(code)
         stack = [code.tree.root_node]
         visited = 0
@@ -598,7 +615,9 @@ class _Walk:
                     self._not_run.add(base.id)
                     bases.append(self._chain_in(self.code, base))
             self.outline.class_(name, node.start_point[0], node.end_point[0], bases)
-        elif rows := _rows_below(node, node.child_by_field_name("body")):
+            return
+        self._functions.append((node.end_byte, name))
+        if rows := _rows_below(node, node.child_by_field_name("body")):
             self.outline.function(name, *rows, self._parameter_names(node))
 
     def _parameter_names(self, function: Node) -> Iterator[str]:
@@ -664,6 +683,7 @@ class _Walk:
                 self._opened.add(target.id)
                 name = self.code.name(target.named_children[0])
                 self.lookups.paths.opened(self.code, name, opened, node)
+                self.lookups.made_from(name, self.code, opened)
         return node.named_children
 
     def _set_outside(self, node: Node) -> list[Node]:
@@ -684,6 +704,17 @@ class _Walk:
         left = node.child_by_field_name("left")
         self._leave_open(left)
         self.lookups.updated(self.code, left)
+        name = left and (left.child_by_field_name("attribute") or left)
+        if name is not None and name.type == "identifier":
+            value = node.child_by_field_name("right")
+            self.lookups.made_from(self.code.name(name), self.code, value)
+        return node.named_children
+
+    def _return(self, node: Node) -> list[Node]:
+        while self._functions and self._functions[-1][0] <= node.start_byte:
+            self._functions.pop()
+        if self._functions and node.named_children:
+            self.lookups.made_from(self._functions[-1][1], self.code, node.named_children[0])
         return node.named_children
 
     def _exec(self, node: Node) -> list[Node]:
@@ -1107,6 +1138,7 @@ _VISITS: Mapping[str, Callable[[_Walk, Node], list[Node]]] = {
     ),
     **dict.fromkeys(("for_statement", "for_in_clause"), _Walk._loop),
     "augmented_assignment": _Walk._augmented,
+    **dict.fromkeys(("return_statement", "yield"), _Walk._return),
     "binary_operator": _Walk._operation,
     "comparison_operator": _Walk._comparison,
     "expression_statement": _Walk._statement,

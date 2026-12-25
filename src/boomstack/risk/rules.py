@@ -12,7 +12,8 @@ configuration (``[risk.rules]``).
 | install_hook_runs_obfuscated_js | install-time JavaScript is obfuscated or runs strings as code |
 | build_runs_hidden_code | Python code that building the package runs is hidden |
 | startup_runs_hidden_code | Python code that runs at every start of Python is hidden |
-| build_or_startup_uses_network | Python code that nobody asked to run uses the network |
+| build_or_startup_uses_network | code that the build or any start of Python runs uses the network |
+| build_names_startup_file | code that the build runs names a file that Python runs at its start |
 | encoded_eval_same_file | one file carries a base64 payload and runs strings as code |
 | integrity_mismatch | the downloaded bytes differ from the registry's record |
 
@@ -30,6 +31,9 @@ from dataclasses import dataclass
 from ..models import PluginFinding
 
 _LINE_SUFFIX_RE = re.compile(r":\d+$")
+
+# What else runs at the installation is an install script of npm, which has rules of its own.
+_BUILDS_PYTHON_PACKAGE = frozenset({"hooks.runs_python", "hooks.runs_other_build"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,7 +104,8 @@ def fired_rules(
             + _some(hidden_code & install_time_files),
         )
 
-    built = [f for f in findings if f.in_script] if "hooks.runs_python" in signals else []
+    is_built = not _BUILDS_PYTHON_PACKAGE.isdisjoint(signals)
+    built = [f for f in findings if f.in_script] if is_built else []
     started = [f for f in findings if f.at_start]
     if files := _hidden_python(built):
         fire("build_runs_hidden_code", "building the package runs hidden code: " + _some(files))
@@ -114,6 +119,12 @@ def fired_rules(
         fire(
             "build_or_startup_uses_network",
             "code that runs at the build or whenever Python starts uses the network: "
+            + _some(files),
+        )
+    if files := _files_with(built, lambda s: s == "fs.startup_file"):
+        fire(
+            "build_names_startup_file",
+            "code that runs at the build names a file that Python runs whenever it starts: "
             + _some(files),
         )
 

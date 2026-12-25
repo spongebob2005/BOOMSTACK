@@ -9,6 +9,10 @@ whatever the order, the function or the branch, and attributes count by name wha
 Not followed are values that pass through functions. If ``os`` is given to one, every
 ``x.system`` in the file counts as os.system.
 
+What a function gives is not known either, except that it came over the network: whatever is read
+from that did, too. So ``data = urlopen(address).read()`` can be told from other data where a later
+line runs it.
+
 What a name stands for is kept as a number with one bit for each known name. A file can give all of
 them to a hundred thousand variables, for which sets would take gigabytes of memory.
 """
@@ -52,7 +56,9 @@ RELATIVE = "."
 CALLED = "(...)"
 CALLED_EMPTY = "()"
 ITEM = "[]"
-_RESULTS = frozenset({CALLED, CALLED_EMPTY, ITEM})
+# Something that was made from the part before it, and is only the same as to where it came from.
+MADE_FROM = "<-"
+_RESULTS = frozenset({CALLED, CALLED_EMPTY, ITEM, MADE_FROM})
 # In place of a name: an object that can be any module.
 ANY_MODULE = "*"
 # In place of the name that is taken from a module: every one it has.
@@ -70,6 +76,12 @@ _ATTRIBUTES = frozenset(part for name in KNOWN for part in name.split(".")[1:])
 _FOREIGN = 1 << len(_ORDER)  # something from another file, of which nothing is known here
 _CHOSEN = _FOREIGN << 1  # a module that is only chosen when the program runs
 _UNKNOWN = _FOREIGN | _CHOSEN
+# What has to do with the network, and stays with everything that is read from it.
+_FETCHER = _CHOSEN << 1  # something that gets data when it is called
+_CONNECTION = _FETCHER << 1  # something that only gets data through some of its methods
+_FETCHED = _CONNECTION << 1
+_ORIGINS = _FETCHER | _CONNECTION | _FETCHED
+_NOT_NAMES = _UNKNOWN | _ORIGINS
 
 _OS = _BIT["os"] | _BIT["posix"] | _BIT["nt"]
 _BUILTINS = _BIT["builtins"]
@@ -78,6 +90,18 @@ _OBJECT = _BIT["builtins.object"]
 _NAMESPACE = _BIT["sys.modules"]
 _GIVES_NAMESPACE = _BIT["builtins.globals"] | _BIT["builtins.locals"] | _BIT["builtins.vars"]
 _REPORTED = sum(_BIT[name] for name in CAPABILITIES)
+_CONNECTIONS = frozenset(
+    {
+        *("socket", "socket.socket", "socket.create_connection", "_socket", "ssl", "_ssl"),
+        *("socketserver", "SocketServer", "http.server", "xmlrpc", "asyncio.start_server"),
+        *("asyncio.open_connection", "multiprocessing.connection", "paramiko"),
+        *("websocket", "websockets", "smtplib", "poplib", "imaplib", "ftplib", "telnetlib"),
+    }
+)
+_ON_NETWORK = {name for name, found in CAPABILITIES.items() if found is Capability.NETWORK}
+_GIVE_CONNECTION = sum(_BIT[name] for name in _ON_NETWORK & _CONNECTIONS)
+_FETCH = sum(_BIT[name] for name in _ON_NETWORK - _CONNECTIONS)
+_RECEIVES = frozenset({"recv", "recvfrom", "recvmsg", "recv_bytes", "makefile", "read", "readline"})
 _LOOSE_CAPABILITIES = frozenset(
     {Capability.PROCESS, Capability.ENVIRONMENT, Capability.SYSTEM_INFO}
 )
@@ -100,7 +124,7 @@ JUDGED_BY_CALL = frozenset({*CODE_RUNNERS, *IMPORTERS, *GETTERS})
 
 
 def _names(values: int) -> Iterator[str]:
-    values &= ~_UNKNOWN
+    values &= ~_NOT_NAMES
     while values:
         lowest = values & -values
         yield _ORDER[lowest.bit_length() - 1]
@@ -110,7 +134,9 @@ def _names(values: int) -> Iterator[str]:
 @lru_cache(maxsize=4096)
 def _step(values: int, part: str) -> int:
     """What one attribute of ``values`` stands for."""
-    result = values & _UNKNOWN
+    if part == MADE_FROM:
+        return _origin(values, part)
+    result = values & _UNKNOWN | _origin(values, part)
     if part == ITEM:
         # What is reported where it goes into a container is not reported again.
         return result | values & ~(_REPORTED | _NAMESPACE)
@@ -124,6 +150,20 @@ def _step(values: int, part: str) -> int:
         for value in _names(values):
             result |= _BIT.get(f"{value}.{part}", 0)
     return result
+
+
+def _origin(values: int, part: str) -> int:
+    """What is known of the network about one attribute of ``values``, or a call of them."""
+    origin = values & _ORIGINS
+    if values & _FETCH:
+        origin |= _FETCHER
+    if values & _GIVE_CONNECTION:
+        origin |= _CONNECTION
+    if origin & _FETCHER and part in (CALLED, CALLED_EMPTY):
+        origin |= _FETCHED
+    if origin & _CONNECTION and part in _RECEIVES:
+        origin |= _FETCHED
+    return origin
 
 
 @lru_cache(maxsize=4096)
@@ -254,6 +294,8 @@ class NameFlow:
             values |= _BIT.get(".".join(parts), 0)
         if known := TELLING.get(chain[-1]):
             values |= _BIT[known]
+        elif chain[-1] in _RESULTS and (known := TELLING.get(chain[-2])):
+            values |= _origin(_BIT[known], chain[-1])  # x.urlopen(...)
         return values
 
     def stands_for(self, chain: Chain) -> set[str]:
@@ -267,6 +309,19 @@ class NameFlow:
             if standing := self._values.get(chain[at]):
                 values |= _read(standing, chain[at + 1 :])
         return values
+
+    def uses_network(self, deadline: Deadline) -> bool:
+        self.spread(deadline)
+        values = _FETCH | _GIVE_CONNECTION | _ORIGINS
+        return any(found & values for found in self._values.values())
+
+    def is_fetched(self, chain: Chain) -> bool:
+        """Whether it can be data that came over the network."""
+        return bool(self._stands_for(chain) & _FETCHED)
+
+    def called(self, chain: Chain) -> set[str]:
+        """The names from ``CAPABILITIES`` that a call can be reported under."""
+        return set(self._leads_to(chain, Use.CALLED, 0))
 
     def is_certain(self, chain: Chain) -> bool:
         """Whether nothing from another file, of which nothing is known here, can be behind it."""
@@ -330,10 +385,13 @@ class NameFlow:
         self.loads.setdefault(Load(level, written, name), set()).add(row)
         self._builds_packages |= module[0] in ("setuptools", "distutils")
         for parts in spellings(module):
-            if known := known_name(parts):
+            known = known_name(parts)
+            if known:
                 self._import(known, row)
             if name:
                 self._add(name, _BIT.get(".".join(parts), 0))
+                if known and known != ".".join(parts):  # from requests import get
+                    self._add(name, _origin(_BIT[known], parts[-1]))
         if known := TELLING.get(module[-1]):
             self._import(known, row)
             if name:
@@ -453,7 +511,7 @@ class NameFlow:
                     ):
                         yield known
             # The object can always be something else as well, unless a module explains the name.
-            if at and not _step(before, part) & ~_UNKNOWN:
+            if at and not _step(before, part) & ~_NOT_NAMES:
                 known = self._of_unknown(chain, at, how, unknown, given_away)
                 if known and (
                     # Nobody has looked at what this one is given, as it is only known by its name.

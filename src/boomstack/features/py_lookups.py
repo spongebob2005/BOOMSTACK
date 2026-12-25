@@ -13,24 +13,47 @@ only to be hard to follow, and is reported for that.
 
 from __future__ import annotations
 
+import re
 from bisect import bisect_left
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from itertools import pairwise
+from typing import NamedTuple
 
 from tree_sitter import Node
 
 from ..deadline import Deadline
 from .encoded import binary_payload, encoded_payload
+from .other_builds import (
+    awaits_script,
+    given_to_shell,
+    is_interpreter,
+    script_path,
+    started_by_path,
+    tool_called,
+)
 from .patterns import (
     download_commands,
     has_fetch_command,
+    installs_packages,
     public_ipv4_literals,
     sensitive_paths,
+    startup_name,
 )
 from .pickles import HasModule, read_pickle
-from .py_flow import ANY_MODULE, JUDGED_BY_CALL, RELATIVE, TELLING_PARTS, Chain, NameFlow, Use
+from .py_flow import (
+    ANY_MODULE,
+    JUDGED_BY_CALL,
+    MADE_FROM,
+    RELATIVE,
+    TELLING_PARTS,
+    Chain,
+    NameFlow,
+    Use,
+)
 from .py_names import (
     ATTRIBUTE_METHODS,
+    CAPABILITIES,
     CODE_RUNNERS,
     GETTERS,
     IMPORTERS,
@@ -39,6 +62,7 @@ from .py_names import (
     KNOWN,
     SETTER_METHODS,
     SETTERS,
+    STRING_MAKERS,
     TELLING_WORDS,
     UNREPORTED_MODULES,
     UPDATE_METHODS,
@@ -51,8 +75,10 @@ from .py_strings import (
     Constant,
     PythonCode,
     StringFolder,
+    decode_escapes,
     is_sum,
     operands_of,
+    sum_operands,
     telling_words,
 )
 from .schema import (
@@ -60,8 +86,10 @@ from .schema import (
     KIND_PY_HIDDEN_NAME,
     KIND_PY_IP,
     KIND_PY_PAYLOAD,
+    KIND_PY_REMOTE_CODE,
     KIND_PY_REMOTE_COMMAND,
     KIND_PY_SENSITIVE_PATH,
+    KIND_PY_STARTUP_NAME,
     Capability,
 )
 from .syntax_tree import in_time
@@ -80,10 +108,53 @@ _LOOKUP_METHODS = KEY_METHODS | ATTRIBUTE_METHODS | SETTER_METHODS | UPDATE_METH
 _GIVES_DICTIONARY = frozenset({"builtins.vars", "inspect.getmembers"})
 # Modules that some unknown function may load, if it is given their name.
 _LOADABLE = UNREPORTED_MODULES | {"subprocess", "_posixsubprocess", "ctypes"}
+# Modules whose functions start a program that they are given as text or as a list. Others can be
+# given an address or a number that came over the network, which is not run.
+_START_PROGRAMS = frozenset(
+    {
+        *("os", "posix", "nt", "subprocess", "asyncio", "pty", "pexpect", "commands", "popen2"),
+        *("distutils", "setuptools"),
+    }
+)
+# After one of these, a program takes code.
+_TAKES_CODE_RE = re.compile(r"-[a-z]*c|-e|--eval|-p|-(?:enc|command|encodedcommand)|/c", re.I)
+# Functions and methods that give the same data in another form.
+_DECODES = frozenset(name.rpartition(".")[2] for name in STRING_MAKERS) | {
+    *("load", "loads", "read", "strip", "format", "replace", "BytesIO", "StringIO")
+}
+_COMMAND_NAMES = ("args", "cmd", "command")  # of parameters that take one
+_HOLD_WORDS = frozenset(
+    {"list", "tuple", "set", "list_splat", "parenthesized_expression", "argument_list"}
+)
+_GIVE_THEIR_PARTS = frozenset(
+    {
+        *("string", "concatenated_string", "interpolation", "binary_operator"),
+        *("conditional_expression", "boolean_operator", "named_expression", "await"),
+    }
+)
+_ADDING_METHODS = ("append", "extend", "insert")
+_GAP = "{}"  # for what is not known of a command
+_GAP_RE = re.compile(r"%(?:\(\w+\))?[a-z]|\{[^{}]*+\}")
+_MAX_DEPTH_OF_TEXT = 10
+_MAX_DEPTH_OF_NAMES = 5
+_WORDS_OF_OPTIONS = frozenset({"pipefail"})  # that do not start with "-"
+# For all commands of a file together. Only text that is used again and again needs more.
+_MAX_COMMAND_CHARS = 20_000_000
+_WORD_RE = re.compile(r"[^\s;&|()<>'\"`]+")
 
 Report = Callable[[str, int, str, Capability], None]
 UseName = Callable[[Chain, int], None]
 Sign = tuple[str, str, Capability]  # kind, detail and what it says about the code
+_Made = tuple[str, PythonCode, Node]  # a name with something that it is made from
+_Part = tuple[PythonCode, Node]
+
+
+class _Command(NamedTuple):
+    """What a command does, or the part of one that a name stands for."""
+
+    gets_something: bool = False  # from elsewhere
+    tools: frozenset[str] = frozenset()  # that build something
+    is_given: bool = False  # whether a shell or the like gets the words that come next
 
 
 @dataclass(slots=True)
@@ -181,6 +252,14 @@ class Lookups:
         self._last_row = 0  # of what was handled
         self._dictionaries = {"__dict__"}  # what stands for the attributes of an object
         self.uses_own_module = False  # whose attributes are the variables of the file
+        self.build_tools: dict[str, set[int]] = {}  # that commands start, with their rows
+        self.shell_scripts: set[str] = set()  # paths that commands give to a shell
+        self.started_files: set[str] = set()  # paths that commands start like a program
+        self._texts_read: dict[str, _Command] = {}
+        self._texts_given: set[str] = set()  # to a shell
+        self._names_read: dict[tuple[str, bool, bool, int], _Command] = {}
+        self._command_chars = _MAX_COMMAND_CHARS
+        self._program_calls: set[int] = set()
         # What was looked up by a string that is not, or not only, one of the constants found.
         self._open: dict[tuple[int, str], Callable[[], None]] = {}
         self._inner_code: dict[Constant, _InnerCode] = {}
@@ -191,6 +270,8 @@ class Lookups:
         self._updates: list[tuple[PythonCode, Node]] = []
         # Calls that give back what they are given, or its dictionary, with the row.
         self.passed_on: list[tuple[str, Chain, int]] = []
+        self._made: list[_Made] = []
+        self._parts: dict[str, list[_Part]] = {}  # of commands, by the name they are given to
 
     # What the walk tells
 
@@ -211,6 +292,11 @@ class Lookups:
     def built(self, code: PythonCode, node: Node) -> None:
         """An expression that can put a string together."""
         self._built.append((code, node))
+
+    def made_from(self, name: str, code: PythonCode, value: Node | None) -> None:
+        """``name`` is something that is given ``value`` and more, or a function that returns it."""
+        if value is not None:
+            self._made.append((name, code, value))
 
     def text(self, text: str, row: int, is_code: bool = True) -> None:
         """Text in the file that something may run as code."""
@@ -238,6 +324,7 @@ class Lookups:
             else:
                 self._hidden(self._last_row, "nested lookups")
             self._check_built(self._deadline)
+            self._find_fetched_code(self._deadline)
             self.paths.close()
         finally:
             for report in self._open.values():
@@ -395,9 +482,8 @@ class Lookups:
     def _run(self, site: _Site, function: str, arguments: _Arguments) -> None:
         if function in _TAKE_NAMESPACE and (arguments.positional[1:] or arguments.named):
             self.strings.leave_all_open(in_text=True)
-        is_compile = function == "builtins.compile"
-        if is_compile and not (len(arguments.positional) > 2 or arguments.named.keys() & {"mode"}):
-            return  # re.compile, which files import under this name
+        if function == "builtins.compile" and not _is_compile(arguments):
+            return
         is_open = arguments.has_more
         path = None
         for parameter in CODE_RUNNERS[function]:
@@ -567,6 +653,223 @@ class Lookups:
         if is_namespace and looked_in[-1] != "modules":
             self._leave_to_package(site, looked_in, is_open)
 
+    # Code from the network
+
+    def _find_fetched_code(self, deadline: Deadline) -> None:
+        """Calls that run what came over the network, on whichever line it was fetched.
+
+        Names are not told apart by function, so a path can seem to be made from anything that a
+        file downloads. A program therefore only counts if what it is given was at most decoded.
+        """
+        programs: list[tuple[_Site, str, list[Node]]] = []
+        runners: list[tuple[_Site, str, list[Node]]] = []
+        for chain, sites in in_time(self._calls.items(), deadline):
+            functions = sorted(self.names.stands_for(chain) & CODE_RUNNERS.keys())
+            started = [] if functions else sorted(filter(_is_program, self.names.called(chain)))
+            for site in in_time(sites, deadline) if functions or started else ():
+                given = _Arguments.of(site)
+                if started:
+                    programs.append((site, started[0], _commands_in(site.code, given)))
+                elif functions != ["builtins.compile"] or _is_compile(given):
+                    nodes = [given.get(p) for name in functions for p in CODE_RUNNERS[name]]
+                    runners.append((site, functions[0], [node for node in nodes if node]))
+        self._check_commands([site for site, _, _ in programs], deadline)
+        if not (programs or runners) or not self.names.uses_network(deadline):
+            return
+        self._pass_on_origin([*self._made, *self.strings.bound()], deadline)
+        self._pass_on_origin(self._arguments(_DECODES.__contains__), deadline)
+        self._report_fetched(programs, deadline)
+        if runners:
+            self._pass_on_origin(self._arguments(lambda name: name not in _DECODES), deadline)
+            self._report_fetched(runners, deadline)
+
+    def _check_commands(self, sites: list[_Site], deadline: Deadline) -> None:
+        """Commands that get something from elsewhere or start a build tool or a script."""
+        if not sites:
+            return
+        self._program_calls = {site.node.id for site in sites}
+        for name, code, node in self.strings.bound():
+            self._parts.setdefault(name, []).append((code, node))
+        for name, code, node in self._made:
+            for key in (name, f".{name}"):
+                self._parts.setdefault(key, []).append((code, node))
+        for chain, calls in self._calls.items():
+            if len(chain) > 1 and chain[-1] in _ADDING_METHODS:
+                name = chain[0] if len(chain) == 2 else f".{chain[-2]}"
+                self._parts.setdefault(name, []).extend(
+                    (call.code, node) for call in calls for node in _Arguments.of(call).positional
+                )
+        for site in in_time(sites, deadline):
+            self._last_row = site.row
+            given = _Arguments.of(site)
+            nodes = [*given.positional, *(given.named.get(name) for name in _COMMAND_NAMES)]
+            command = self._read_words([(site.code, node) for node in nodes if node])
+            if command.gets_something:
+                self._report(KIND_PY_FETCH_COMMAND, site.row, "", Capability.NETWORK)
+            for tool in command.tools:
+                self.build_tools.setdefault(tool, set()).add(site.row)
+
+    def _read_words(
+        self, parts: list[_Part], is_first: bool = True, is_given: bool = False, depth: int = 0
+    ) -> _Command:
+        """Read a command, whether it is text or a list of words.
+
+        An expression of which only a part is known is followed by what it is made of, so that no
+        text in it is missed. ``is_first`` says that no word is in front of these.
+        """
+        found: list[_Command] = []
+        words: list[str] = []
+        # With whether a part can hold words of the command, or is only used to work them out.
+        pending = [(code, node, True) for code, node in reversed(parts)]
+        while pending:
+            code, node, holds = pending.pop()
+            if node.type in _HOLD_WORDS:
+                pending += ((code, part, holds) for part in reversed(operands_of(node)))
+                continue
+            if node.id in self._program_calls:  # looked at on its own
+                words.append(_GAP)
+                continue
+            known = self.strings.fold(code, node)
+            texts = [
+                item.text
+                for constant in known.values
+                for item in (constant.value if isinstance(constant.value, tuple) else (constant,))
+            ]
+            name = _name_in(code, node) if holds and not known.is_complete else ""
+            is_start = is_first and not words
+            if not known.is_complete:
+                pending += ((code, *part) for part in reversed(_made_of(code, node, holds)))
+            texts = texts or [self._text_of(code, node)]
+            for text in texts:
+                if is_given and text not in ("", _GAP):
+                    self._add_given(text)
+                    if not text.startswith("-"):
+                        is_given = text in _WORDS_OF_OPTIONS or not holds
+                if text not in self._texts_read and any(map(str.isspace, text)):
+                    self._add_scripts(text, True)  # a single word can be anything
+                found.append(self._read_text(text))
+                is_given |= found[-1].is_given
+            words += texts
+            if name and depth < _MAX_DEPTH_OF_NAMES:  # what was added to it later comes last
+                found.append(self._read_name(name, is_start, is_given, depth + 1))
+                is_given = found[-1].is_given
+        if is_first or len(words) > 1:
+            together = " ".join(words)
+            if self._has_room(together):
+                self._add_scripts(together, is_first)
+                found.append(self._read_text(together))
+        return _Command(
+            any(command.gets_something for command in found),
+            frozenset().union(*(command.tools for command in found)),
+            is_given,
+        )
+
+    def _read_name(self, name: str, is_first: bool, is_given: bool, depth: int) -> _Command:
+        """Everything that a name is given, or that is added to a list with this name."""
+        key = (name, is_first, is_given, depth)
+        if key not in self._names_read:
+            parts = self._parts.get(name)
+            self._names_read[key] = (
+                self._read_words(parts, is_first, is_given, depth)
+                if parts
+                else _Command(is_given=is_given)
+            )
+        return self._names_read[key]
+
+    def _read_text(self, text: str) -> _Command:
+        if text not in self._texts_read:
+            tools = set()
+            for word in set(_WORD_RE.findall(text)):
+                if tool := tool_called(word):
+                    tools.add(tool)
+                else:
+                    self.paths.word(word)
+            gets_something = has_fetch_command(text) or installs_packages(text)
+            is_open = is_interpreter(text) or (" " in text.strip() and awaits_script(text))
+            self._texts_read[text] = _Command(gets_something, frozenset(tools), is_open)
+        return self._texts_read[text]
+
+    def _add_scripts(self, command: str, has_start: bool) -> None:
+        self.shell_scripts.update(filter(None, map(self.paths.word, given_to_shell(command))))
+        if has_start:
+            self.started_files.update(map(self.paths.word, started_by_path(command)))
+
+    def _add_given(self, text: str) -> None:
+        """What follows a shell in a list: one word, or a text that is split into some later."""
+        if text not in self._texts_given:
+            self._texts_given.add(text)
+            self._add_scripts(f"sh {text}", False)
+            if not text.startswith("-"):
+                self.shell_scripts.add(self.paths.word(script_path(text)))
+
+    def _text_of(self, code: PythonCode, node: Node | None, depth: int = 0) -> str:
+        """A text with a gap for each part of it that is not known."""
+        if node is None or depth > _MAX_DEPTH_OF_TEXT:
+            return _GAP
+
+        def texts(nodes: Iterable[Node]) -> list[str]:
+            return [self._text_of(code, inner, depth + 1) for inner in nodes]
+
+        constant = self.strings.fold(code, node).only
+        if constant is not None:
+            return constant.text if self._has_room(constant.text) else _GAP
+        if is_sum(code, node):
+            return "".join(texts(sum_operands(code, node)))
+        if node.type == "string_content":
+            return decode_escapes(code.text(node))
+        if node.type == "interpolation":
+            return self._text_of(code, node.child_by_field_name("expression"), depth + 1)
+        if node.type in ("string", "concatenated_string"):
+            inner = ("string", "string_content", "interpolation")
+            return "".join(texts(c for c in node.named_children if c.type in inner))
+        template, given = _filled_in(code, node)
+        if template is not None:
+            values = iter(texts(given))
+            text = self._text_of(code, template, depth + 1)
+            return _GAP_RE.sub(lambda _: next(values, _GAP), text)
+        path = self.paths.end_of(code, node)
+        return f"{_GAP}/{path}" if path else _GAP
+
+    def _has_room(self, text: str) -> bool:
+        """The same text can be part of any number of commands."""
+        if 0 <= self._command_chars < len(text):
+            self._hidden(self._last_row, "nested commands")
+        self._command_chars -= len(text)
+        return self._command_chars >= 0
+
+    def _arguments(self, is_wanted: Callable[[str], bool]) -> Iterator[_Made]:
+        """The result of each call of the functions with what it is given."""
+        for chain, sites in self._calls.items():
+            for site in sites if is_wanted(chain[-1]) else ():
+                for node in _Arguments.of(site).positional:
+                    yield name_of(site.node), site.code, node
+
+    def _pass_on_origin(self, made: Iterable[_Made], deadline: Deadline) -> None:
+        for name, code, value in in_time(made, deadline):
+            for chain in self._chains_in(code, value):
+                self.names.bind(name, (*chain, MADE_FROM))
+        self.names.spread(deadline)
+
+    def _report_fetched(
+        self, runs: list[tuple[_Site, str, list[Node]]], deadline: Deadline
+    ) -> None:
+        for site, function, nodes in in_time(runs, deadline):
+            chains = (chain for node in nodes for chain in self._chains_in(site.code, node))
+            if any(map(self.names.is_fetched, chains)):
+                self._report(KIND_PY_REMOTE_CODE, site.row, function, Capability.REMOTE_CODE)
+
+    def _chains_in(self, code: PythonCode, node: Node) -> list[Chain]:
+        """The names and calls that a value is made of."""
+        chains = []
+        pending = [node]
+        while pending:
+            node = pending.pop()
+            if node.type in ("identifier", "attribute", "call", "subscript"):
+                chains.append(self._chain_of(code, node))
+            else:
+                pending += node.named_children
+        return chains
+
     # Strings that hide something
 
     def _check_built(self, deadline: Deadline) -> None:
@@ -611,12 +914,91 @@ class Lookups:
         self._report(KIND_PY_HIDDEN_NAME, row, name[:_DETAIL_CHARS], Capability.MANGLED_NAMES)
 
 
+def _is_compile(given: _Arguments) -> bool:
+    """Files also import ``re.compile`` under this name, which takes less."""
+    return len(given.positional) > 2 or "mode" in given.named
+
+
+def _is_program(function: str) -> bool:
+    return (
+        CAPABILITIES[function] is Capability.PROCESS
+        and function.partition(".")[0] in _START_PROGRAMS
+    )
+
+
+def _filled_in(code: PythonCode, node: Node) -> tuple[Node | None, list[Node]]:
+    """The template of ``template % values`` or ``template.format(values)``, and the values."""
+    if node.type == "binary_operator" and code.text(node.child_by_field_name("operator")) == "%":
+        right = node.child_by_field_name("right")
+        return node.child_by_field_name("left"), (
+            operands_of(right) if right.type == "tuple" else [right]
+        )
+    function = node.child_by_field_name("function") if node.type == "call" else None
+    if function is None or function.type != "attribute":
+        return None, []
+    if code.name(function.child_by_field_name("attribute")) != "format":
+        return None, []
+    arguments = operands_of(node.child_by_field_name("arguments"))
+    return function.child_by_field_name("object"), [
+        a.child_by_field_name("value") if a.type == "keyword_argument" else a for a in arguments
+    ]
+
+
+def _made_of(code: PythonCode, node: Node, holds: bool) -> list[tuple[Node, bool]]:
+    """What an expression is made of, with whether that can hold words of a command as well.
+
+    A sum, a template and a choice give what is in them. What another function makes of the things
+    it is given is not known, and neither is what they are.
+    """
+    if is_sum(code, node):
+        return [(part, holds) for part in sum_operands(code, node)]
+    if node.type == "attribute":
+        return [(node.child_by_field_name("object"), False)]
+    if node.type == "keyword_argument":
+        return [(node.child_by_field_name("value"), holds)]
+    if node.type == "call":
+        function = node.child_by_field_name("function")
+        arguments = node.child_by_field_name("arguments")
+        return [(function, holds), (arguments, False)]
+    holds &= node.type in _GIVE_THEIR_PARTS
+    return [(part, holds) for part in operands_of(node)]
+
+
+def _name_in(code: PythonCode, node: Node) -> str:
+    """The name of a variable, or of an attribute with a dot in front."""
+    if node.type == "identifier":
+        return code.name(node)
+    is_attribute = node.type == "attribute"
+    return f".{code.name(node.child_by_field_name('attribute'))}" if is_attribute else ""
+
+
+def _commands_in(code: PythonCode, given: _Arguments) -> list[Node]:
+    """What a call that starts a program runs: the program itself, code for it, or its input."""
+    found = [given.named[name] for name in ("args", "input", "cmd") if name in given.named]
+    found += given.positional[:1]
+    commands = []
+    for node in found:
+        if node.type not in ("list", "tuple"):
+            commands.append(node)
+            continue
+        items = operands_of(node)
+        commands += items[:1]
+        commands += (
+            item
+            for before, item in pairwise(items)
+            if before.type == "string" and _TAKES_CODE_RE.fullmatch(code.text(before)[1:-1])
+        )
+    return commands
+
+
 def signs_in_text(text: str) -> Iterator[Sign]:
     """What a text shows whatever it is used for."""
     for address in public_ipv4_literals(text):
         yield KIND_PY_IP, address, Capability.IP_LITERAL
     for path in sensitive_paths(text):
         yield KIND_PY_SENSITIVE_PATH, path, Capability.SENSITIVE_PATH
+    if name := startup_name(text):
+        yield KIND_PY_STARTUP_NAME, name, Capability.STARTUP_FILE
     if download_commands(text):
         yield KIND_PY_REMOTE_COMMAND, "", Capability.REMOTE_COMMAND
     if has_fetch_command(text):

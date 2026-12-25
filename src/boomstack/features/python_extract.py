@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import posixpath
 import re
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
-from itertools import islice
+from itertools import chain, islice
 
 from ..config import Limits
 from ..deadline import NO_DEADLINE, Deadline, OutOfTime
@@ -28,6 +29,8 @@ from ..ecosystems.pypi.unpack import STARTUP_EXTENSIONS
 from ..ecosystems.pypi.wheel import installed_path
 from ..models import ArchiveContents, ArchiveFile, FeatureSet
 from .extraction import Extraction
+from .other_builds import BUILD_TOOLS, OTHER_SCRIPTS, downloads_in, tool_called, used_files
+from .pickles import harmful_call
 from .py_ast import PythonAnalysis, analyse_python
 from .py_build import BuildPlan, BuildStep, build_plan
 from .py_placement import command_files, placements
@@ -41,10 +44,14 @@ from .schema import (
     KIND_PY_BUILD_DOWNLOAD,
     KIND_PY_COMPILED,
     KIND_PY_COMPILED_COPY,
+    KIND_PY_OTHER_BUILD,
+    KIND_PY_PAYLOAD,
+    KIND_PY_REPOSITORY,
     KIND_PY_UNREAD_CODE,
     KIND_SCRIPT_RUNS_NATIVE,
     KIND_SCRIPT_RUNS_PYTHON,
     KIND_SCRIPT_RUNS_UNREADABLE,
+    Capability,
     Observation,
 )
 
@@ -53,15 +60,16 @@ _BUILD_FILES = ("setup.py", "setup.cfg", "pyproject.toml", "hatch.toml", "MANIFE
 _STARTUP_MODULES = ("sitecustomize", "usercustomize")
 _ARCHIVE_MAGIC = b"PK\x03\x04"
 _PYTHON_LINE_RE = re.compile(rb"#![^\n]*python")
-# Programs in other languages, which code of the package can start.
-_OTHER_SCRIPTS = (".sh", ".bash", ".bat", ".cmd", ".ps1", ".js", ".cjs", ".mjs", ".pl", ".rb")
 # From Python 3.7 on, the first two bytes of a compiled file are a number in this range, and bit 0
 # of the fifth says that the file does not depend on when its source was changed.
 _COMPILED_VERSIONS = range(3390, 20000)
 _NATIVE_SUFFIXES = (".so", ".pyd")
 _MAX_STARTUP_LINES = 1000
+_MAX_SETTINGS_WITH_CODE = 1000
 _MAX_FOLDERS = 50  # that modules are loaded from
 _MANY_LINES = "more lines of code than are read"
+_WORD_RE = re.compile(r"[\w-]+")
+_LOADS_RE = re.compile(r"pickle|dill|shelve|\bload")
 _MAX_OBSERVATIONS_PER_KIND = 50
 _MAX_EXCERPT = 160
 
@@ -69,7 +77,8 @@ _MAX_EXCERPT = 160
 def extract(
     contents: ArchiveContents, limits: Limits, deadline: Deadline = NO_DEADLINE
 ) -> Extraction:
-    is_wheel = any(
+    # The folder of a source distribution can have any name, but a wheel has no such folder.
+    is_wheel = not contents.root and any(
         file.path.partition("/")[0].endswith(".dist-info") and file.path.endswith("/WHEEL")
         for file in contents.files
     )
@@ -135,12 +144,18 @@ class _Package:
         self._loaded: list[Start] = []  # the same, by a tool that does not use what is in there
         self._startup: list[Start] = []
         self._lines: list[Source] = []  # of ".pth" files
+        # Tools with files of their own that the build starts, with where it does.
+        self._tools = [(tool, path, 0) for path, tool in plan.other_tools]
+        self._named_tools: set[str] = set()  # by such code, which may start them
+        # Files that such code may give to other programs, by the mark of the code.
+        self._scripts: dict[str, list[str]] = {}
         # Whether code that runs by itself changes where modules are looked for.
         self._is_moved = False
         self._folders: list[str] = []
         self._add_folders(plan.folders or [""])
         self._build_words: set[str] | None = None  # in the files that say how to build
         self._python: dict[str, bool] = {}  # what is known about files with other names
+        self._first_lines: dict[str, dict[str, int]] = {}  # of the words in files with settings
 
     def _all(self) -> Iterator[Source]:
         yield from self._lines
@@ -253,6 +268,7 @@ class _Package:
 
     def add_build(self) -> None:
         """What runs when pip builds the package, which the startup files also do."""
+        self._add_settings()
         self._follow(path for step in self.plan.steps for path in step.files)
         self._is_moved |= any(source.analysis.changes_path for source in self._all())
         for path, needed in self.plan.external:
@@ -271,6 +287,55 @@ class _Package:
             if step.constant and self._is_readable(step):
                 continue
             self._add_step(step)
+
+    def _add_settings(self) -> None:
+        """Code in files with settings, and folders that hold the settings of a repository."""
+        for found in self.plan.code[:_MAX_SETTINGS_WITH_CODE]:
+            if self.deadline.expired:
+                self.unfinished.add(found.source)
+                break
+            analysis = analyse_python(
+                found.source,
+                found.code.encode("utf-8", "replace"),
+                deadline=self.deadline,
+                has_module=self._has_module,
+            )
+            line = self._line_of(found.source, found.key)
+            source = Source(f"\0{len(self._lines)}", analysis, line)
+            self._lines.append(source)
+            self._install.append(Start(source.path, is_whole=True))
+            self._extra.append(
+                Observation(
+                    KIND_SCRIPT_RUNS_PYTHON,
+                    found.source,
+                    line,
+                    found.code[:_MAX_EXCERPT],
+                    True,
+                    found.what,
+                    capability=None,
+                )
+            )
+            self._follow(self._leads_to(source))
+        if len(self.plan.code) > _MAX_SETTINGS_WITH_CODE:
+            source = self.plan.code[-1].source
+            self._extra.append(replace(_unread(source, _MANY_LINES), in_script=True))
+        for folder in self.plan.repositories:
+            settings = (posixpath.join(folder, name) for name in ("config", "HEAD", "hgrc"))
+            start = f"{folder}/".casefold() if folder else ""
+            inside = (p for p in self.files.paths() if p.casefold().startswith(start))
+            path = next(chain(filter(None, map(self.files.spelled, settings)), inside), folder)
+            path = self.files.in_archive(path)
+            self._extra.append(Observation(KIND_PY_REPOSITORY, path, 0, "", True, capability=None))
+
+    def _line_of(self, path: str, key: str) -> int:
+        """Where a setting is, for a reader who looks for it."""
+        if path not in self._first_lines:
+            first = self._first_lines[path] = {}
+            for copy in self.files.archived(path):
+                for number, line in enumerate((copy.text or "").splitlines(), 1):
+                    for word in _WORD_RE.findall(line):
+                        first.setdefault(word, number)
+        return self._first_lines[path].get(key, 1)
 
     def _is_readable(self, step: BuildStep) -> bool:
         """Whether the build finds what it looks for without running the file."""
@@ -434,7 +499,7 @@ class _Package:
         return self._python[path]
 
     def _parses(self, path: str, raw: bytes) -> bool:
-        if len(raw) > self.max_tree_bytes or path.lower().endswith(_OTHER_SCRIPTS):
+        if len(raw) > self.max_tree_bytes or path.lower().endswith(OTHER_SCRIPTS):
             return False
         if _PYTHON_LINE_RE.match(raw):
             return True
@@ -454,6 +519,7 @@ class _Package:
         for source in sources:
             source.loaded = self._loaded_by(source)
             self._check_file_runs(source)
+            self._check_pickles(source)
         marks: dict[int, dict[str, set[int]]] = {}
         try:
             reach = Reach(sources, self.deadline)
@@ -471,6 +537,33 @@ class _Package:
                 marks.setdefault(id(source), {}).setdefault(mark, set()).update(blocks)
         for source in sources:
             self._mark(source, marks.get(id(source), {}))
+        try:
+            self._add_other_languages()
+        except OutOfTime:
+            self.unfinished |= {path for _, path, _ in self._tools}
+
+    def _add_other_languages(self) -> None:
+        """What the build or the start of Python hands over to other programs than Python."""
+        for tool, path, line in dict.fromkeys(self._tools):
+            self._extra.append(
+                Observation(
+                    KIND_PY_OTHER_BUILD,
+                    path,
+                    line,
+                    tool[:_MAX_EXCERPT],
+                    True,
+                    tool,
+                    capability=None,
+                )
+            )
+        tools = {tool.partition(".")[0] for tool, _, _ in self._tools} | self._named_tools
+        for mark in ("in_script", "at_start"):
+            of_tools = tools if mark == "in_script" else ()
+            used = used_files(self.files, of_tools, self._scripts.get(mark, ()), self.deadline)
+            copies = [copy for path in used for copy in self.files.copies(path)]
+            self.unread += [c.path for c in copies if c.may_be_code and file_bytes(c) is None]
+            for found in downloads_in(self.files, used, self.deadline):
+                self._extra.append(replace(found, **{mark: True}))
 
     def _check_file_runs(self, source: Source) -> None:
         analysis = source.analysis
@@ -480,6 +573,21 @@ class _Package:
             if not found or not all(self._sources.get(path) for path in found):
                 analysis.leave_unread(run)
 
+    def _check_pickles(self, source: Source) -> None:
+        """Pickles in files of their own. Those of a library name its classes, so one only counts
+        if it calls something that no data needs."""
+        analysis = source.analysis
+        loads = next((o for o in analysis.observations if _LOADS_RE.search(o.detail)), None)
+        for path in source.names_files if loads else ():
+            for raw in self._bytes_of(path):
+                if called := harmful_call(raw):
+                    detail = f"{path} calls {called}"[:_MAX_EXCERPT]
+                    capability = Capability.ENCODED_PAYLOAD
+                    analysis.observations.append(
+                        replace(loads, kind=KIND_PY_PAYLOAD, detail=detail, capability=capability)
+                    )
+                    break
+
     def _mark(self, source: Source, marks: dict[str, set[int]]) -> None:
         analysis = source.analysis
         outline = analysis.outline
@@ -487,6 +595,8 @@ class _Package:
             if mark in marks:
                 files.add(analysis.path)
                 self._extra += self._unread_from(source, mark)
+        if "in_script" in marks:
+            self._tools += self._tools_started_by(source, marks["in_script"])
         marked = []
         for found in analysis.observations:
             block = outline.block_of(max(found.line - 1, 0))
@@ -497,6 +607,18 @@ class _Package:
             }
             marked.append(replace(found, line=source.line or found.line, **runs))
         analysis.observations = marked
+
+    def _tools_started_by(self, source: Source, blocks: set[int]) -> Iterator[tuple[str, str, int]]:
+        path = source.analysis.path
+        outline = source.analysis.outline
+        for tool, rows in sorted(source.analysis.build_tools.items()):
+            row = min((row for row in rows if outline.block_of(row) in blocks), default=None)
+            if row is not None:
+                yield tool, path, source.line or row + 1
+        for load, places in outline.loads:
+            module = "" if load.level else ".".join(load.module[:1])
+            if module in BUILD_TOOLS and not places.isdisjoint(blocks):
+                yield module, path, 0
 
     def _unread_from(self, source: Source, mark: str) -> list[Observation]:
         """What code that runs by itself leads to, but nobody can read."""
@@ -510,11 +632,29 @@ class _Package:
             for path in loaded.runs:
                 if not self.files.is_source(path):
                     targets.setdefault(path, f"loads {path}")
+        folder = posixpath.dirname(source.path)
+        given, started = (
+            {found for path in paths for found in self.files.named(path, folder)}
+            for paths in (analysis.shell_scripts, analysis.started_files)
+        )
         for path in source.names_files:
-            is_archive = any(raw.startswith(_ARCHIVE_MAGIC) for raw in self._bytes_of(path))
-            is_script = path not in self._sources and path.lower().endswith(_OTHER_SCRIPTS)
+            copies = self._bytes_of(path)
+            is_archive = any(raw.startswith(_ARCHIVE_MAGIC) for raw in copies)
+            is_script = path in given or (
+                path not in self._sources
+                and (
+                    path in started
+                    or path.lower().endswith(OTHER_SCRIPTS)
+                    or any(raw.startswith(b"#!") for raw in copies)
+                )
+            )
             if is_archive or (is_script and analysis.can_run_files):
                 targets.setdefault(path, f"names {path}")
+        if analysis.can_run_files:
+            # There are more ways to give a file to a program than can be followed.
+            self._scripts.setdefault(mark, []).extend(source.names_files)
+            if mark == "in_script":
+                self._named_tools |= {*map(tool_called, analysis.named_files)} - {""}
         return [
             replace(
                 Observation(
@@ -535,13 +675,7 @@ class _Package:
     # Results
 
     def observations(self) -> list[Observation]:
-        found = []
-        counts: dict[str, int] = {}
-        for observation in self._extra:
-            counts[observation.kind] = counts.get(observation.kind, 0) + 1
-            if counts[observation.kind] <= _MAX_OBSERVATIONS_PER_KIND:
-                found.append(observation)
-        found += self._unread_code()
+        found = _some_of_each([*self._extra, *self._unread_code()])
         for analysis in self.analyses():
             found += analysis.observations
         return found
@@ -549,7 +683,7 @@ class _Package:
     def _unread_code(self) -> list[Observation]:
         """Code in a form that Python runs and nobody can read, wherever it is used."""
         found = []
-        for compiled in self.files.compiled[:_MAX_OBSERVATIONS_PER_KIND]:
+        for compiled in self.files.compiled:
             what = "beside its source" if compiled.source else "without its source"
             for copy in self.files.copies(compiled.path):
                 kind = KIND_PY_COMPILED_COPY
@@ -569,10 +703,22 @@ class _Package:
                         if analysis.changes_path and _can_hold_modules(copy.data):
                             kind = KIND_PY_ARCHIVED_CODE
                         archives.setdefault((kind, copy.path), analysis.path)
-        # Those that modules can come from first.
-        for (kind, path), user in sorted(archives.items())[:_MAX_OBSERVATIONS_PER_KIND]:
+        for (kind, path), user in sorted(archives.items()):
             found.append(replace(_unread(user, f"names the archive {path}", path), kind=kind))
         return found
+
+
+def _some_of_each(observations: Iterable[Observation]) -> list[Observation]:
+    """Leave out what only repeats. Whatever makes a difference to the findings is counted apart, or
+    fifty harmless files could keep the one that matters out of the report."""
+    counts: Counter[tuple[str, bool, bool]] = Counter()
+    kept = []
+    for found in observations:
+        key = (found.kind, found.in_script, found.at_start)
+        counts[key] += 1
+        if counts[key] <= _MAX_OBSERVATIONS_PER_KIND:
+            kept.append(found)
+    return kept
 
 
 def _can_hold_modules(archive: bytes) -> bool:
