@@ -36,10 +36,13 @@ from .py_source import file_bytes
 from .py_startup import read_pth, read_start
 from .python_files import COMPILED_SUFFIXES, SOURCE_SUFFIXES, Module, PythonFiles
 from .schema import (
+    KIND_PY_ARCHIVED_CODE,
     KIND_PY_AT_START,
+    KIND_PY_BUILD_DOWNLOAD,
     KIND_PY_COMPILED,
+    KIND_PY_COMPILED_COPY,
     KIND_PY_UNREAD_CODE,
-    KIND_SCRIPT_RUNS_EXTERNAL,
+    KIND_SCRIPT_RUNS_NATIVE,
     KIND_SCRIPT_RUNS_PYTHON,
     KIND_SCRIPT_RUNS_UNREADABLE,
     Observation,
@@ -52,6 +55,10 @@ _ARCHIVE_MAGIC = b"PK\x03\x04"
 _PYTHON_LINE_RE = re.compile(rb"#![^\n]*python")
 # Programs in other languages, which code of the package can start.
 _OTHER_SCRIPTS = (".sh", ".bash", ".bat", ".cmd", ".ps1", ".js", ".cjs", ".mjs", ".pl", ".rb")
+# From Python 3.7 on, the first two bytes of a compiled file are a number in this range, and bit 0
+# of the fifth says that the file does not depend on when its source was changed.
+_COMPILED_VERSIONS = range(3390, 20000)
+_NATIVE_SUFFIXES = (".so", ".pyd")
 _MAX_STARTUP_LINES = 1000
 _MAX_FOLDERS = 50  # that modules are loaded from
 _MANY_LINES = "more lines of code than are read"
@@ -91,6 +98,7 @@ def extract(
         regex_only=_paths(a for a in analyses if a.method == "regex"),
         files_analysed=len(set(_paths(analyses)) - package.unfinished),
         files_without_text=tuple(dict.fromkeys(package.unread)),
+        unread_encodings=_paths(a for a in analyses if a.unread_encoding),
         unread_manifests=tuple(sorted(set(plan.unread))),
         unfinished=tuple(sorted(package.unfinished)),
         startup_files=frozenset(package.startup_files),
@@ -250,7 +258,7 @@ class _Package:
         for path, needed in self.plan.external:
             self._extra.append(
                 Observation(
-                    KIND_SCRIPT_RUNS_EXTERNAL,
+                    KIND_PY_BUILD_DOWNLOAD,
                     path,
                     0,
                     needed[:_MAX_EXCERPT],
@@ -421,6 +429,8 @@ class _Package:
         if _PYTHON_LINE_RE.match(raw):
             return True
         analysis = analyse_python(path, raw, deadline=self.deadline)
+        if analysis.unread_encoding:
+            return True  # what looks like nonsense can be code in that encoding
         if analysis.uncertain:
             return False
         # A list of names or a sentence without punctuation is valid Python, too.
@@ -498,7 +508,9 @@ class _Package:
         return [
             replace(
                 Observation(
-                    KIND_SCRIPT_RUNS_UNREADABLE,
+                    KIND_SCRIPT_RUNS_NATIVE
+                    if path.lower().endswith(_NATIVE_SUFFIXES)
+                    else KIND_SCRIPT_RUNS_UNREADABLE,
                     analysis.path,
                     0,
                     text[:_MAX_EXCERPT],
@@ -528,20 +540,40 @@ class _Package:
         """Code in a form that Python runs and nobody can read, wherever it is used."""
         found = []
         for compiled in self.files.compiled[:_MAX_OBSERVATIONS_PER_KIND]:
-            what = "beside its source" if compiled.has_source else "without its source"
+            what = "beside its source" if compiled.source else "without its source"
             for copy in self.files.copies(compiled.path):
-                found.append(
-                    Observation(KIND_PY_COMPILED, copy.path, 0, "", detail=what, capability=None)
-                )
-        archives: dict[str, str] = {}
+                kind = KIND_PY_COMPILED_COPY
+                if compiled.in_cache:
+                    if compiled.source and _ignores_source(file_bytes(copy)):
+                        kind, what = KIND_PY_COMPILED, "used instead of its source"
+                elif not compiled.source and compiled.path.lower().endswith(".pyc"):
+                    kind = KIND_PY_COMPILED  # Python 3 takes no notice of ".pyo" files
+                found.append(Observation(kind, copy.path, 0, "", detail=what, capability=None))
+        archives: dict[tuple[str, str], str] = {}
         for source in self._all():
             for path in source.names_files:
                 for copy in self.files.copies(path):
                     if (copy.data or b"").startswith(_ARCHIVE_MAGIC):
-                        archives.setdefault(copy.path, source.analysis.path)
-        for path, user in list(archives.items())[:_MAX_OBSERVATIONS_PER_KIND]:
-            found.append(_unread(user, f"names the archive {path}", path))
+                        analysis = source.analysis
+                        kind = KIND_PY_UNREAD_CODE
+                        if analysis.changes_path:
+                            kind = KIND_PY_ARCHIVED_CODE
+                        archives.setdefault((kind, copy.path), analysis.path)
+        # Those that modules can come from first.
+        for (kind, path), user in sorted(archives.items())[:_MAX_OBSERVATIONS_PER_KIND]:
+            found.append(replace(_unread(user, f"names the archive {path}", path), kind=kind))
         return found
+
+
+def _ignores_source(raw: bytes | None) -> bool:
+    """Whether Python uses this file without asking if it is older than the source.
+
+    If the file has a hash of the source instead of a time, nothing shows that it does the same as
+    that source. pip makes compiled files again after an installation, but not every tool does.
+    """
+    if raw is None or len(raw) < 8:
+        return raw is None  # it is not known what is in a file that was too large to keep
+    return int.from_bytes(raw[:2], "little") in _COMPILED_VERSIONS and bool(raw[4] & 1)
 
 
 def _unread(path: str, excerpt: str, detail: str = "") -> Observation:

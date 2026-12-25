@@ -8,10 +8,13 @@ from boomstack.config import load_config
 from boomstack.features.py_ast import MAX_OBSERVATIONS_PER_FILE
 from boomstack.features.python_extract import extract
 from boomstack.features.schema import (
+    KIND_PY_ARCHIVED_CODE,
     KIND_PY_AT_START,
+    KIND_PY_BUILD_DOWNLOAD,
     KIND_PY_COMPILED,
+    KIND_PY_COMPILED_COPY,
     KIND_PY_UNREAD_CODE,
-    KIND_SCRIPT_RUNS_EXTERNAL,
+    KIND_SCRIPT_RUNS_NATIVE,
     KIND_SCRIPT_RUNS_PYTHON,
     KIND_SCRIPT_RUNS_UNREADABLE,
 )
@@ -296,7 +299,7 @@ def test_a_build_tool_that_is_missing_or_fetched_from_elsewhere_is_reported():
     settings += 'requires = ["x @ https://192.0.2.1/x.zip"]'
     result = sdist({"pyproject.toml": settings})
     assert kinds(result, KIND_SCRIPT_RUNS_UNREADABLE) == [("pyproject.toml", "build-backend")]
-    assert kinds(result, KIND_SCRIPT_RUNS_EXTERNAL) == [
+    assert kinds(result, KIND_PY_BUILD_DOWNLOAD) == [
         ("pyproject.toml", "x @ https://192.0.2.1/x.zip")
     ]
 
@@ -304,7 +307,6 @@ def test_a_build_tool_that_is_missing_or_fetched_from_elsewhere_is_reported():
 @pytest.mark.parametrize(
     ("files", "detail"),
     [
-        ({"setup.py": "import native", "native.so": b"\x7fELF"}, "native.so"),
         ({"setup.py": "import old", "old.pyc": b"\0"}, "old.pyc"),
         # Python can prefer this one to the source.
         (
@@ -319,6 +321,13 @@ def test_a_build_tool_that_is_missing_or_fetched_from_elsewhere_is_reported():
 def test_what_an_installation_runs_and_nobody_can_read_is_reported(files, detail):
     found = [name for _, name in kinds(sdist(files), KIND_SCRIPT_RUNS_UNREADABLE)]
     assert found == ([detail] if detail else [])
+
+
+@pytest.mark.parametrize("name", ["native.so", "native.cp312-win_amd64.pyd", "native.PYD"])
+def test_machine_code_that_an_installation_loads_is_told_apart(name):
+    result = sdist({"setup.py": "import native", name: b"\x7fELF"})
+    assert kinds(result, KIND_SCRIPT_RUNS_NATIVE) == [("setup.py", name)]
+    assert kinds(result, KIND_SCRIPT_RUNS_UNREADABLE) == []
 
 
 # Whenever Python starts
@@ -699,12 +708,41 @@ def test_a_text_that_is_run_twice_loads_its_modules_in_both_places():
 
 
 def test_compiled_files_are_reported():
-    files = {"a.pyc": b"\0", "b.py": "", "b.pyc": b"\0", "__pycache__/b.cpython-312.pyc": b"\0"}
-    assert kinds(wheel(files), KIND_PY_COMPILED) == [
-        ("a.pyc", "without its source"),
+    names = ("a.pyc", "b.py", "b.pyc", "c.pyo", "__pycache__/b.cpython-312.pyc")
+    result = wheel({**dict.fromkeys(names, b"\0"), "__pycache__/d.cpython-312.pyc": b"\0"})
+    # Only the first is ever used: Python prefers the source to a compiled file beside it.
+    assert kinds(result, KIND_PY_COMPILED) == [("a.pyc", "without its source")]
+    assert kinds(result, KIND_PY_COMPILED_COPY) == [
         ("b.pyc", "beside its source"),
+        ("c.pyo", "without its source"),
         ("__pycache__/b.cpython-312.pyc", "beside its source"),
+        ("__pycache__/d.cpython-312.pyc", "without its source"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("header", "is_used"),
+    [
+        (b"\xcb\r\r\n\1\0\0\0", True),  # Python 3.12, never compared with the source
+        (b"\xcb\r\r\n\3\0\0\0", True),  # compared, by a hash the package itself supplies
+        (b"\xcb\r\r\n\0\0\0\0", False),  # by time
+        (b"\x33\r\r\n\1\0\0\0", False),  # Python 3.6, where these four bytes are the time
+        (b"\x03\xf3\r\n\1\0\0\0", False),  # Python 2.7
+        (b"\xcb\r\r\n", False),  # damaged
+    ],
+)
+def test_a_compiled_file_that_is_used_instead_of_its_source_is_told_apart(header, is_used):
+    path = "__pycache__/a.cpython-312.pyc"
+    result = wheel({"a.py": "", path: header})
+    assert kinds(result, KIND_PY_COMPILED) == [(path, "used instead of its source")] * is_used
+    assert kinds(result, KIND_PY_COMPILED_COPY) == [(path, "beside its source")] * (not is_used)
+
+
+def test_a_compiled_file_that_was_not_kept_counts_as_used():
+    contents = package({**WHEEL, "a.py": ""})
+    large = ArchiveFile("__pycache__/a.cpython-312.pyc", 9_000_000, "file")
+    result = extract(dataclasses.replace(contents, files=(*contents.files, large)), LIMITS)
+    assert kinds(result, KIND_PY_COMPILED) == [(large.path, "used instead of its source")]
 
 
 def test_modules_in_an_archive_are_reported_if_the_code_uses_it():
@@ -713,9 +751,17 @@ def test_modules_in_an_archive_are_reported_if_the_code_uses_it():
     build = sdist({"setup.py": code, "x.dat": archive})
     assert kinds(build, KIND_SCRIPT_RUNS_UNREADABLE) == [("setup.py", "x.dat")]
     used = wheel({"a.py": code, "x.dat": archive})
-    assert kinds(used, KIND_PY_UNREAD_CODE) == [("a.py", "x.dat")]
-    assert kinds(wheel({"a.py": "print('x.dat')", "x.dat": archive}), KIND_PY_UNREAD_CODE) == []
-    assert kinds(wheel({"a.py": code, "x.dat": b"\0data"}), KIND_PY_UNREAD_CODE) == []
+    assert kinds(used, KIND_PY_ARCHIVED_CODE) == [("a.py", "x.dat")]
+    # An archive that is only named can be a document.
+    named = wheel({"a.py": "import os\nos.system('unzip x.dat')\nn = 'x.dat'", "x.dat": archive})
+    assert kinds(named, KIND_PY_UNREAD_CODE) == [("a.py", "x.dat")]
+    for files in (
+        {"a.py": "print('x.dat')", "x.dat": archive},
+        {"a.py": code, "x.dat": b"\0data"},
+    ):
+        assert not {KIND_PY_ARCHIVED_CODE, KIND_PY_UNREAD_CODE} & {
+            o.kind for o in wheel(files).observations
+        }
     assert kinds(sdist({"setup.py": code, "x.dat": b"\0"}), KIND_SCRIPT_RUNS_UNREADABLE) == []
 
 

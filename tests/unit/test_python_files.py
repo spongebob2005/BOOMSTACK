@@ -179,18 +179,18 @@ def test_where_a_module_is_looked_for():
     assert paths("json", "lib") == ["lib/json.py"]
 
 
-def test_compiled_files_are_listed_with_whether_their_source_is_there():
+def test_compiled_files_are_listed_with_their_source():
     found = files(
         *("a.py", "a.pyc", "b.pyc", "__pycache__/a.cpython-312.pyc"),
         *("__pycache__/c.cpython-312.pyc", "d.pyo", "e/f.pyc"),
     )
     assert found.compiled == [
-        Compiled("a.pyc", True),
-        Compiled("b.pyc", False),
-        Compiled("__pycache__/a.cpython-312.pyc", True),
-        Compiled("__pycache__/c.cpython-312.pyc", False),
-        Compiled("d.pyo", False),
-        Compiled("e/f.pyc", False),
+        Compiled("a.pyc", "a.py", False),
+        Compiled("b.pyc", "", False),
+        Compiled("__pycache__/a.cpython-312.pyc", "a.py", True),
+        Compiled("__pycache__/c.cpython-312.pyc", "", True),
+        Compiled("d.pyo", "", False),
+        Compiled("e/f.pyc", "", False),
     ]
     assert found.module("e", ["f"]).files == ("e/f.pyc",)
     assert found.module("", ["b"]).files == ("b.pyc",)

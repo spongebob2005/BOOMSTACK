@@ -43,7 +43,8 @@ class Compiled:
     """A file of compiled Python, which nobody can read."""
 
     path: str
-    has_source: bool
+    source: str  # the file it was made from, if the package has it
+    in_cache: bool  # the folder where Python looks for the compiled form of a source
 
 
 class PythonFiles:
@@ -103,12 +104,13 @@ class PythonFiles:
         if suffix in COMPILED_SUFFIXES:
             in_cache = posixpath.basename(folder) == _CACHE_FOLDER
             folder = posixpath.dirname(folder) if in_cache else folder
-            has_source = any(
-                posixpath.join(folder, f"{module}{source}") in self._spelling
+            sources = (
+                self._spelling.get(posixpath.join(folder, f"{module}{source}"), "")
                 for source in SOURCE_SUFFIXES
             )
-            self.compiled.append(Compiled(path, has_source))
-            if in_cache and not has_source:
+            source = next(filter(None, sources), "")
+            self.compiled.append(Compiled(path, source, in_cache))
+            if in_cache and not source:
                 return  # Python only looks there for a module of which it has found the source
         if suffix in (*SOURCE_SUFFIXES, *_LOADED_SUFFIXES):
             self._modules.setdefault((folder, module), []).append(path)
