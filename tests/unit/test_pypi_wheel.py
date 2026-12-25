@@ -126,9 +126,11 @@ def test_a_damaged_archive_is_unreadable(config):
 def test_metadata_and_startup_files_are_read_after_the_budget_runs_out(config):
     limits = dataclasses.replace(config.limits, max_code_files=1)
     startup = ZipMember("demo-1.0.data/purelib/demo.pth", b"import demo\n")
-    contents = read_wheel(wheel(ZipMember("demo/a.py", b"1"), startup), limits)
+    named = ZipMember("demo.start", b"demo:f\n")
+    contents = read_wheel(wheel(ZipMember("demo/a.py", b"1"), startup, named), limits)
     assert contents.get("demo/a.py").text is None
     assert contents.get(startup.name).text == "import demo\n"
+    assert contents.get(named.name).text == "demo:f\n"
     assert contents.get(f"{INFO}/METADATA").text
     assert signals(contents) == ["analysis.truncated"]
 

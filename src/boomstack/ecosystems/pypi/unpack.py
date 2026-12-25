@@ -15,8 +15,10 @@ from ...acquisition.archive import (
 )
 from ...models import ArchiveContents, Severity
 
-# Python runs the lines of a ".pth" file that start with "import" every time it starts.
-_CODE = frozenset({".py", ".pyw", ".pth"})
+# Python acts on these files in the folder for modules every time it starts: it runs the lines of a
+# ".pth" file that start with "import" and, from version 3.15, the functions a ".start" file names.
+STARTUP_EXTENSIONS = (".pth", ".start")
+_CODE = frozenset({".py", ".pyw", *STARTUP_EXTENSIONS})
 
 
 def _normalise(name: str) -> str:
