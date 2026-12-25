@@ -16,7 +16,7 @@ them to a hundred thousand variables, for which sets would take gigabytes of mem
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import lru_cache
@@ -55,7 +55,9 @@ ITEM = "[]"
 _RESULTS = frozenset({CALLED, CALLED_EMPTY, ITEM})
 # In place of a name: an object that can be any module.
 ANY_MODULE = "*"
-# Where a chain is used, enough of them to show.
+# In place of the name that is taken from a module: every one it has.
+ALL = "*"
+# Where a chain is used, enough of them to show in addition to one for each block of code.
 _MAX_ROWS = 5
 # The same for a known name. It is more than a file is reported for, as some can be known already.
 _MAX_ROWS_PER_NAME = 20
@@ -161,6 +163,15 @@ def _is_whole_dictionary(chain: Chain) -> bool:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class Load:
+    """An import, as the file writes it."""
+
+    level: int  # the number of dots in front: 0 looks in all folders, 1 in that of the file
+    module: Chain  # with the name that is taken from it, if any; the last part can be ALL
+    name: str | None  # what the file calls it
+
+
 class Use(Enum):
     NAMED = "named"
     CALLED = "called"
@@ -173,10 +184,17 @@ class Use(Enum):
 _CALLS = (Use.CALLED, Use.CALLED_EMPTY)
 
 
+@lru_cache(maxsize=4096)
+def _one_of_each(names: frozenset[str]) -> tuple[tuple[Capability, str], ...]:
+    return tuple({CAPABILITIES[name]: name for name in sorted(names, reverse=True)}.items())
+
+
 @dataclass(slots=True)
 class NameFlow:
     # Off if nobody looks at the arguments of calls: a call then counts like any other use.
     judges_calls: bool = True
+    # Off if it makes no difference in which part of the file something is.
+    keeps_rows: bool = True
     _values: dict[str, int] = field(
         default_factory=lambda: {module: _BIT[module] for module in UNREPORTED_MODULES}
     )
@@ -187,7 +205,10 @@ class NameFlow:
     _uses: dict[tuple[Chain, Use], dict[int, None]] = field(default_factory=dict)
     _imported: dict[str, dict[int, None]] = field(default_factory=dict)
     _reported: dict[str, dict[int, None]] = field(default_factory=dict)
+    # Every import with the rows it is on, to follow it to the other files of the package.
+    loads: dict[Load, set[int]] = field(default_factory=dict)
     _unresolved: dict[tuple[Chain, str, bool], dict[int, None]] = field(default_factory=dict)
+    _open: dict[Chain, dict[int, None]] = field(default_factory=dict)
     # Names that an import from another file gives directly.
     _foreign: set[str] = field(default_factory=set)
     _all_foreign: bool = False
@@ -265,23 +286,48 @@ class NameFlow:
 
     def use(self, chain: Chain, row: int, how: Use = Use.NAMED) -> None:
         if len(chain) > 1 and _is_whole_dictionary(chain):
-            _note(self._uses, (chain, how), row)
-        _note(self._uses, (_plain(chain), how), row)
+            self._note(self._uses, (chain, how), row)
+        self._note(self._uses, (_plain(chain), how), row)
+
+    def chains(self) -> Iterator[Chain]:
+        """Everything that is used."""
+        return (chain for chain, _ in self._uses)
 
     def report(self, known: str, row: int) -> None:
         """A name from ``CAPABILITIES`` that is used for certain."""
-        _note(self._reported, known, row)
+        self._note(self._reported, known, row)
 
     def unresolved(self, looked_in: Chain, row: int, function: str, is_key: bool = False) -> None:
         """``function`` looks up a name in an object, and which one is only known at run time."""
-        _note(self._unresolved, (_plain(looked_in), function, is_key), row)
+        self._note(self._unresolved, (_plain(looked_in), function, is_key), row)
+
+    def leads_anywhere(self, looked_in: Chain, row: int) -> None:
+        """The same, also if the name cannot be a known one: it can be that of a function in the
+        package."""
+        self._note(self._open, _plain(looked_in), row)
+
+    def open_lookups(self) -> Iterator[tuple[Chain, int]]:
+        """In what a function or class of the package can be looked up without its name, and on
+        which row. For the variables of this file, the chain is ("",)."""
+        for chain, rows in self._open.items():
+            values = self._stands_for(chain)
+            if values & _NAMESPACE:
+                yield from ((("",), row) for row in rows)
+            elif chain == ("",) or values & _UNKNOWN:
+                chain = chain if chain[0] else ("=",)  # an object of which nothing is known
+                yield from ((chain, row) for row in rows)
 
     def chosen_at_run_time(self, name: str) -> None:
         """``name`` can stand for any module."""
         self._add(name, _CHOSEN)
 
-    def imports(self, module: Chain, row: int, name: str | None = None) -> None:
-        """A module, or something from one, is loaded, and called ``name`` if given."""
+    def imports(self, module: Chain, row: int, name: str | None = None, level: int = 0) -> None:
+        """A module, or something from one, is loaded, and called ``name`` if given.
+
+        A relative one starts with ``RELATIVE``, and ``level`` says how many folders to go up.
+        """
+        written = module[1:] if level else module
+        self.loads.setdefault(Load(level, written, name), set()).add(row)
         self._builds_packages |= module[0] in ("setuptools", "distutils")
         for parts in spellings(module):
             if known := known_name(parts):
@@ -300,9 +346,10 @@ class NameFlow:
         if known not in JUDGED_BY_CALL and known not in ONLY_IF_CALLED:
             self._imported.setdefault(known, {})[row] = None
 
-    def imports_all(self, module: Chain, row: int) -> None:
+    def imports_all(self, module: Chain, row: int, level: int = 0) -> None:
         """``from module import *``"""
-        self.imports(module, row)
+        self.imports((*module, ALL), row, level=level)
+        self.imports(module, row, level=level)
         self._all_foreign |= ".".join(module) not in KNOWN
         for parts in spellings(module):
             shown = set()
@@ -328,13 +375,19 @@ class NameFlow:
                     deadline.check()
                 self._add(target, _read(values, attributes))
 
-    def sightings(self, deadline: Deadline) -> Iterator[tuple[str, int, bool]]:
-        """Each known name, the row it is on and whether that is an import."""
+    def sightings(
+        self, deadline: Deadline, block_of: Callable[[int], int] = lambda row: 0
+    ) -> Iterator[tuple[str, int, bool]]:
+        """Each known name, the row it is on and whether that is an import.
+
+        A name that is used very often is not given for every row, but each block of code has at
+        least one for everything it is capable of.
+        """
         for known, rows in self._imported.items():
             for row in rows:
                 yield known, row, True
         for known, rows in self._reported.items():
-            for row in rows:
+            for row in _to_show(rows, block_of):
                 yield known, row, False
         self.spread(deadline)
         given_away = 0
@@ -346,6 +399,7 @@ class NameFlow:
         leads: dict[tuple[int, Use], frozenset[str]] = {}
         shown: dict[str, set[int]] = {}
         done: set[str] = set()  # names of which enough rows are known
+        covered: set[tuple[int, Capability]] = set()
         for (chain, how), rows in in_time(self._uses.items(), deadline):
             # Thousands of variables can stand for the same hundreds of names.
             key = (self._stands_for(chain), how)
@@ -353,13 +407,23 @@ class NameFlow:
                 known_names = frozenset(self._leads_to(chain, how, given_away))
             elif (known_names := leads.get(key)) is None:
                 known_names = leads[key] = frozenset(self._leads_to(chain, how, given_away))
-            for known in sorted(known_names - done):
-                for row in rows:
+            if not known_names:
+                continue
+            few = list(islice(rows, _MAX_ROWS))
+            not_done = known_names - done
+            for known in sorted(not_done):
+                for row in few:
                     yield known, row, False
                 found = shown.setdefault(known, set())
-                found.update(rows)
+                found.update(few)
                 if len(found) >= _MAX_ROWS_PER_NAME:
                     done.add(known)
+            for row in _to_show(rows, block_of):
+                for capability, known in _one_of_each(known_names):
+                    if (at := (block_of(row), capability)) not in covered:
+                        covered.add(at)
+                        if row not in few or known not in not_done:
+                            yield known, row, False
         for (chain, function, is_key), rows in in_time(self._unresolved.items(), deadline):
             values = self._stands_for(chain)
             if not is_key:
@@ -367,7 +431,7 @@ class NameFlow:
             # Looking up a name that is chosen at run time in a module chosen at run time, too,
             # can give anything. Any key of a dictionary is ordinary.
             if values & (_OS | _BUILTINS | (0 if is_key else _CHOSEN)):
-                for row in rows:
+                for row in _to_show(rows, block_of):
                     yield function, row, False
 
     def _leads_to(self, chain: Chain, how: Use, given_away: int) -> Iterable[str]:
@@ -451,8 +515,15 @@ class NameFlow:
             return f"builtins.{part}"
         return None
 
+    def _note(self, where: dict, what: object, row: int) -> None:
+        rows = where.setdefault(what, {})
+        if self.keeps_rows or len(rows) < _MAX_ROWS:
+            rows[row] = None
 
-def _note(where: dict, what: object, row: int) -> None:
-    rows = where.setdefault(what, {})
-    if len(rows) < _MAX_ROWS:
-        rows[row] = None
+
+def _to_show(rows: Mapping[int, None], block_of: Callable[[int], int]) -> dict[int, None]:
+    """The first rows, and the first one of every block."""
+    first: dict[int, int] = {}
+    for row in rows:
+        first.setdefault(block_of(row), row)
+    return dict.fromkeys((*islice(rows, _MAX_ROWS), *first.values()))

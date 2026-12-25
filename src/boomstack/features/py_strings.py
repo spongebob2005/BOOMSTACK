@@ -185,6 +185,7 @@ class StringFolder:
         self._open: set[str] = set()  # names that something else than a constant can be bound to
         self._imported: set[str] = set()  # the same, but only by an import
         self.is_all_open = False
+        self._is_changed = False  # the same, for names outside of code that is a string
         # By node and, for what is bound to it, by name.
         self._complete: dict[int | str, Folded] = {}
         self._partial: dict[int | str, Folded] = {}
@@ -207,8 +208,21 @@ class StringFolder:
             self._complete.clear()
             self._called.clear()
 
-    def leave_all_open(self) -> None:
-        """Any name can be given any string, as by ``globals().update(...)``."""
+    def is_bound(self, name: str) -> bool:
+        return self._is_changed or name in self._bindings
+
+    def bound_to(self, name: str) -> tuple[PythonCode, Node] | None:
+        """The one expression that the name can stand for."""
+        bindings = self._bindings.get(name, ())
+        is_open = self._is_changed or name in self._open or name in self._imported
+        if len(bindings) != 1 or is_open or bindings[0].is_each:
+            return None
+        return bindings[0].code, bindings[0].node
+
+    def leave_all_open(self, *, in_text: bool = False) -> None:
+        """Any name can be given any string, as by ``globals().update(...)``. With ``in_text``, only
+        those in code that is itself a string can, as it runs with variables of its own."""
+        self._is_changed |= not in_text
         if self.is_all_open:
             return
         self.is_all_open = True

@@ -108,7 +108,8 @@ def _follow(lookup: _Lookup, function: str, names: NameFlow) -> None:
             if lookup.target:
                 names.chosen_at_run_time(lookup.target)
         elif parts := _parts(name.replace(":", ".")):
-            names.imports((RELATIVE, *parts) if name.startswith(".") else parts, row, lookup.target)
+            level = len(name) - len(name.lstrip("."))
+            names.imports((RELATIVE, *parts) if level else parts, row, lookup.target, level)
     elif function in VIEWS:
         if lookup.target:
             names.bind(lookup.target, looked_in)
@@ -207,14 +208,16 @@ def _imports(match: re.Match[str], names: NameFlow, row: int) -> None:
                 names.imports(module[:1], row, module[0])
         return
     written = match["module"]
-    module = _parts(written.lstrip(". \t\n\f"))
-    if written.startswith("."):
+    after_dots = written.lstrip(". \t\n\f")
+    module = _parts(after_dots)
+    level = written[: len(written) - len(after_dots)].count(".")
+    if level:
         module = (RELATIVE, *module)
     if match["all"]:
-        names.imports_all(module, row)
+        names.imports_all(module, row, level)
         return
     for name, alias in _imported(match["names"]):
-        names.imports((*module, *name), row, alias or name[-1])
+        names.imports((*module, *name), row, alias or name[-1], level)
 
 
 def _imported(listed: str) -> list[tuple[Chain, str | None]]:

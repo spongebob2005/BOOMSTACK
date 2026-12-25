@@ -38,6 +38,7 @@ from .py_names import (
     VIEWS,
     plain_name,
 )
+from .py_paths import FilePaths
 from .py_source import as_python_reads, read_source
 from .py_strings import (
     Constant,
@@ -63,12 +64,14 @@ _SORTED_PARTS = sorted(TELLING_PARTS)
 _JUDGED = JUDGED_BY_CALL | KEY_GETTERS.keys() | VIEWS | SETTERS
 # Code runners that can be given the variables of the code.
 _TAKE_NAMESPACE = CODE_RUNNERS.keys() - {"builtins.compile", "typing.ForwardRef"}
+_RUN_A_FILE = frozenset({"builtins.exec", "builtins.eval", "builtins.compile"})
 _LOOKUP_METHODS = KEY_METHODS | ATTRIBUTE_METHODS | SETTER_METHODS | UPDATE_METHODS
 _GIVES_DICTIONARY = frozenset({"builtins.vars", "inspect.getmembers"})
 # Modules that some unknown function may load, if it is given their name.
 _LOADABLE = UNREPORTED_MODULES | {"subprocess", "_posixsubprocess", "ctypes"}
 
 Report = Callable[[str, int, str, Capability], None]
+UseName = Callable[[Chain, int], None]
 
 
 @dataclass(slots=True)
@@ -139,10 +142,16 @@ class Lookups:
         report: Report,
         chain_of: Callable[[PythonCode, Node], Chain],
         read_inner: Callable[[str, int], bool | None],
+        use_name: UseName,
+        repeat: Callable[[int, int], None],
         deadline: Deadline,
     ) -> None:
         self.names = names
         self.strings = StringFolder(self._functions, deadline)
+        self.paths = FilePaths(self.strings, self._functions)
+        self.file_runs: dict[tuple[int, str], tuple[str, str, int]] = {}
+        self._use_name = use_name
+        self._repeat = repeat  # told the first row that runs a text, and any other one that does
         self._report = report
         self._chain_of = chain_of
         # Walks a text as part of the file. False if it has errors, None if it is not read.
@@ -155,14 +164,18 @@ class Lookups:
         self._checked: set[Constant] = set()
         self._handled: set[tuple[int, str, object]] = set()
         self._last_row = 0  # of what was handled
-        self._uses_own_module = False  # whose attributes are the variables of the file
+        self._dictionaries = {"__dict__"}  # what stands for the attributes of an object
+        self.uses_own_module = False  # whose attributes are the variables of the file
         # What was looked up by a string that is not, or not only, one of the constants found.
         self._open: dict[tuple[int, str], Callable[[], None]] = {}
         self._inner_code: dict[Constant, _InnerCode] = {}
         self._inner_texts: dict[str, bool | None] = {}  # and how reading them went
+        self._first_rows: dict[str, int] = {}
         self._texts: list[tuple[str, int, bool]] = []
         self._stores: list[tuple[_Site, Node, bool]] = []
         self._updates: list[tuple[PythonCode, Node]] = []
+        # Calls that give back what they are given, or its dictionary, with the row.
+        self.passed_on: list[tuple[str, Chain, int]] = []
 
     # What the walk tells
 
@@ -202,6 +215,7 @@ class Lookups:
             else:
                 self._hidden(self._last_row, "nested lookups")
             self._check_built(self._deadline)
+            self.paths.close()
         finally:
             for report in self._open.values():
                 report()
@@ -289,7 +303,10 @@ class Lookups:
                     given = self._chain_of(site.code, argument)
                     self.names.bind(site.result, given)
                     if function in _GIVES_DICTIONARY:
-                        self.names.bind(site.result, (*given, "__dict__"))
+                        self._dictionaries.add(site.result)
+                        given = (*given, "__dict__")
+                        self.names.bind(site.result, given)
+                    self.passed_on.append((site.result, given, site.row))
         if len(chain) > 1 and (arguments.positional or chain[-1] in UPDATE_METHODS):
             method = chain[-1]
             if method in KEY_METHODS:
@@ -329,7 +346,7 @@ class Lookups:
             if name and self._is_new(site, "=", constant):
                 self.strings.bind(name, site.code, value, is_each)
                 self.names.bind(name, self._chain_of(site.code, value))
-        if is_open and (self.names.is_namespace(base) or self._uses_own_module):
+        if is_open and (self.names.is_namespace(base) or self.uses_own_module):
             self.strings.leave_all_open()
 
     def _unknown_call(self, site: _Site) -> None:
@@ -354,22 +371,29 @@ class Lookups:
 
     def _run(self, site: _Site, function: str, arguments: _Arguments) -> None:
         if function in _TAKE_NAMESPACE and (arguments.positional[1:] or arguments.named):
-            self.strings.leave_all_open()  # its variables can have other values there
+            self.strings.leave_all_open(in_text=True)
         is_compile = function == "builtins.compile"
         if is_compile and not (len(arguments.positional) > 2 or arguments.named.keys() & {"mode"}):
             return  # re.compile, which files import under this name
         is_open = arguments.has_more
+        path = None
         for parameter in CODE_RUNNERS[function]:
             node = arguments.get(parameter)
             if node is None or node.type == "lambda":  # timeit also takes a function
                 continue
             folded = self.strings.fold(site.code, node)
-            is_open |= not folded.is_complete
+            if not (folded.values or is_open) and function in _RUN_A_FILE:
+                path = self.paths.read_by(site.code, node)
+            is_open |= not folded.is_complete and path is None
             for constant in folded.values:
                 if not isinstance(constant.value, str | bytes):
                     is_open = True
                 elif self._is_new(site, function, constant):
                     self._run_constant(site.row, function, constant)
+        if path is not None and not is_open:
+            self.file_runs[site.node.id, function] = (function, path, site.row)
+        else:
+            self.file_runs.pop((site.node.id, function), None)
         self._leave(site, function, is_open, lambda: self.names.report(function, site.row))
 
     def _run_constant(self, row: int, function: str, constant: Constant) -> None:
@@ -391,7 +415,10 @@ class Lookups:
     def _read(self, text: str, row: int) -> bool | None:
         """Read a text as part of the file, once, wherever it is used."""
         if text not in self._inner_texts:
+            self._first_rows[text] = row
             self._inner_texts[text] = self._read_inner(text.lstrip(" \t"), row)
+        elif row != self._first_rows[text]:
+            self._repeat(self._first_rows[text], row)
         return self._inner_texts[text]
 
     def _import(self, site: _Site, function: str, arguments: _Arguments) -> None:
@@ -428,11 +455,13 @@ class Lookups:
     def _load(self, site: _Site, written: str) -> None:
         # An entry point is written "name = module:function".
         written = written.rpartition("=")[2].strip()
+        level = len(written) - len(written.lstrip("."))
         parts = tuple(plain_name(p) for p in written.replace(":", ".").split(".") if p)
-        if written.startswith(".") or not parts:
+        if level or not parts:
+            level = max(level, 1)
             parts = (RELATIVE, *parts)
         for module in (parts, parts[:1]):  # __import__("a.b") gives "a"
-            self.names.imports(module, site.row, site.result)
+            self.names.imports(module, site.row, site.result, level)
         self.names.use((site.result,), site.row, site.how)
 
     def _get(self, site: _Site, function: str, arguments: _Arguments) -> None:
@@ -450,6 +479,7 @@ class Lookups:
         names, is_open = self._names_in(site, key)
         for constant in names:
             parts = tuple(plain_name(p) for p in constant.text.split("."))
+            self._use_name(("", *parts), site.row)
             if self.names.can_matter(parts) and self._is_new(site, function, constant):
                 self.names.bind(site.result, (*looked_in, *parts))
                 self.names.use((*looked_in, *parts), site.row, site.how)
@@ -458,6 +488,14 @@ class Lookups:
             function,
             is_open and not self._is_harmless(site, key),
             lambda: self.names.unresolved(looked_in, site.row, function),
+        )
+        # "attrgetter" only gets the object later.
+        if looked_in[0] or GETTERS.get(function, (0, 0))[0] is None:
+            self._leave_to_package(site, looked_in, is_open)
+
+    def _leave_to_package(self, site: _Site, looked_in: Chain, is_open: bool) -> None:
+        self._leave(
+            site, "own names", is_open, lambda: self.names.leads_anywhere(looked_in, site.row)
         )
 
     def _is_harmless(self, site: _Site, key: Node | None) -> bool:
@@ -477,13 +515,15 @@ class Lookups:
         how = Use.KEY if site.how is Use.NAMED else site.how
         for constant in names:
             name = plain_name(constant.text)
+            if is_namespace or looked_in[-1] in self._dictionaries:
+                self._use_name((name,) if is_namespace else ("", name), site.row)
             if not is_namespace and not self.names.can_matter((name,)):
                 continue
             if not self._is_new(site, "[]", (constant, is_namespace, is_known)):
                 continue
             if is_namespace:
                 if name == ".":
-                    self._uses_own_module = True
+                    self.uses_own_module = True
                     continue
                 self._load(site, name)
                 self.names.bind(site.result, (name,))
@@ -500,6 +540,9 @@ class Lookups:
             is_open,
             lambda: self.names.unresolved(looked_in, site.row, "builtins.getattr", is_key=True),
         )
+        # Any other dictionary only holds data, and "sys.modules" has no functions.
+        if is_namespace and looked_in[-1] != "modules":
+            self._leave_to_package(site, looked_in, is_open)
 
     # Strings that hide something
 
@@ -515,6 +558,7 @@ class Lookups:
                     self._check_constant(code.row_of(node), constant)
 
     def _check_constant(self, row: int, constant: Constant) -> None:
+        self.paths.text(constant.text)
         text = constant.text.strip()
         if len(text) <= _MAX_NAME_CHARS:
             words = text.lower().replace(":", ".").split(".")

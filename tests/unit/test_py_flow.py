@@ -107,6 +107,20 @@ def test_a_name_from_another_file_can_be_a_module():
     assert sightings(names) == [("os.system", 1, False)]
 
 
+def test_every_block_of_code_shows_what_it_is_capable_of():
+    names = NameFlow()
+    names.imports(("os",), 0, "os")
+    for row in range(1, 200):
+        names.use(("os", "popen"), row, Use.CALLED)
+        names.use(("os", "system"), row, Use.CALLED)
+        names.use(("os", "uname"), row, Use.CALLED)
+    found = list(names.sightings(NO_DEADLINE, lambda row: row // 10))
+    assert len(found) == len(set(found)) < 100
+    for capability in (Capability.PROCESS, Capability.SYSTEM_INFO):
+        rows = {row // 10 for name, row, _ in found if CAPABILITIES[name] is capability}
+        assert rows == set(range(20))
+
+
 def test_a_value_reaches_very_many_names_in_linear_time():
     names = NameFlow()
     names.bind("z", ("os",))

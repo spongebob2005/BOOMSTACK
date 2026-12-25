@@ -4,6 +4,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from boomstack.features import py_ast
 from boomstack.features.py_ast import (
     MAX_OBSERVATIONS_PER_DETAIL,
     MAX_OBSERVATIONS_PER_FILE,
@@ -11,6 +12,7 @@ from boomstack.features.py_ast import (
     analyse_python,
     decode_escapes,
 )
+from boomstack.features.py_flow import Load
 from boomstack.features.py_names import CAPABILITIES
 from boomstack.features.schema import (
     KIND_PY_IMPORT,
@@ -276,6 +278,35 @@ def test_lines_that_cost_the_parser_quadratic_time_are_kept_from_it(line):
     assert analyse("a\n" + line * 500).method == "ast"
 
 
+def test_backticks_are_only_code_outside_of_strings():
+    assert analyse("a = `f()`").had_errors
+    source = "def f(a: 'b(``c``)'):\n    'See ``d`` and `e`.'\nf.__annotations__\nf.__doc__\n"
+    assert not analyse(source).had_errors
+
+
+# Imports, to follow them to other files
+
+
+@both_passes
+@pytest.mark.parametrize(
+    ("source", "level", "module", "name"),
+    [
+        ("import a", 0, ("a",), "a"),
+        ("import a.b as c", 0, ("a", "b"), "c"),
+        ("from a.b import c", 0, ("a", "b", "c"), "c"),
+        ("from a import b as c", 0, ("a", "b"), "c"),
+        ("from a import *", 0, ("a", "*"), None),
+        ("from . import a", 1, ("a",), "a"),
+        ("from .a import b", 1, ("a", "b"), "b"),
+        ("from ... a import b", 3, ("a", "b"), "b"),
+        ("from .. import *", 2, ("*",), None),
+    ],
+)
+def test_what_an_import_loads_and_from_where(source, level, module, name, use_tree):
+    loads = [load for load, _ in analyse(source, use_tree).outline.loads]
+    assert Load(level, module, name) in loads
+
+
 # Limits
 
 
@@ -289,10 +320,60 @@ def test_the_limit_for_a_file_never_hides_a_capability():
     for name in CAPABILITIES:
         for row in range(MAX_OBSERVATIONS_PER_DETAIL):
             result.add(KIND_PY_NAME, row, "", name, Capability.PROCESS)
-    assert len(result.observations) == MAX_OBSERVATIONS_PER_FILE
     for capability in Capability:
-        result.add(KIND_PY_NAME, 0, "", capability.value, capability)
+        result.add(KIND_PY_NAME, 1000, "", capability.value, capability)
+    result.close()
     assert {o.capability for o in result.observations} == set(Capability)
+    assert len(result.observations) < MAX_OBSERVATIONS_PER_FILE + len(Capability)
+    assert not result.is_cut
+
+
+def test_code_that_runs_is_shown_however_much_is_in_functions_that_do_not():
+    unused = "".join(f"def f{n}():\n    os.system('a')\n" for n in range(20))
+    result = analyse(f"import os\n{unused}os.system('b')\n")
+    rows = [o.line for o in result.observations if o.detail == "os.system"]
+    assert len(rows) == 21
+    assert rows[-1] == 42
+
+
+@pytest.mark.parametrize(
+    ("text", "detail"),
+    [
+        ("{}{}a('x')\n", "os.system"),
+        ("{}exec(\"import os; os.system('x')\")\n", "os.system"),
+        ("{}getattr(os, x)()\n", "builtins.getattr"),
+        ("{}exec(x)\n", "builtins.exec"),
+    ],
+)
+def test_the_code_that_runs_is_shown_whatever_repeats_it(text, detail):
+    line = text.rpartition("}")[2]
+    unused = "".join(f"def f{n}():\n    {line}" for n in range(30))
+    more = "".join(f"def g{n}():\n    global a\n    a = os.system\n" for n in range(30))
+    result = analyse("import os\n" + text.format(unused, more))
+    rows = [o.line - 1 for o in result.observations if o.detail == detail]
+    assert 0 in map(result.outline.block_of, rows)
+
+
+def test_rows_that_repeat_a_text_too_often_to_be_followed_are_known_to_do_more(monkeypatch):
+    source = "import os\n" + "exec(\"os.system('a')\")\n" * 5
+    assert not analyse(source).is_cut
+    monkeypatch.setattr(py_ast, "_MAX_REPEATS", 2)
+    assert analyse(source).is_cut
+
+
+@pytest.mark.parametrize("name", ["__call__", "__dict__", "__func__", "__class__"])
+def test_a_variable_can_be_called_like_an_attribute_of_functions(name):
+    result = analyse(f"import os\nx = {name}\nx()\n{name} = os.system\n{name}('a')\n")
+    assert result.method == "ast"
+    assert "os.system" in {o.detail for o in result.observations}
+
+
+def test_functions_that_are_not_shown_are_known_to_do_more():
+    many = "".join(f"def f{n}():\n    os.system('a')\n" for n in range(MAX_OBSERVATIONS_PER_FILE))
+    assert not analyse(f"import os\n{many[: len(many) // 2]}").is_cut
+    result = analyse(f"import os\n{many}{many}")
+    assert result.is_cut
+    assert len(result.observations) == MAX_OBSERVATIONS_PER_FILE
 
 
 # Hostile source must not be able to hold up a scan
@@ -308,6 +389,8 @@ def test_the_limit_for_a_file_never_hides_a_capability():
         "(a:=" * 10_000 + "os" + ").b" * 10_000,
         "a = b.a\nb = a.b\n" * 5_000,
         "from . " * 10_000,
+        "x: " + "a + " * 10_000 + "b",
+        "x: " + "'a' + " * 10_000 + "'b'",
         "import a as " * 5_000,
         "a" + " " * 200_000 + "b",
         "'" * 50_001,

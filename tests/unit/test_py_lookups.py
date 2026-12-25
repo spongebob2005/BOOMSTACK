@@ -481,12 +481,14 @@ def test_code_in_a_string_is_read_like_the_rest(source):
     [
         ("exec(x)", "builtins.exec"),
         ("eval(f(x))", "builtins.eval"),
-        ("exec(open('a').read())", "builtins.exec"),
+        ("exec(open('a').read() + b)", "builtins.exec"),
         ("exec(*x)", "builtins.exec"),
         ("exec(**x)", "builtins.exec"),
         ("a: 'exec(b c' = 1", "builtins.eval"),
         ("exec('if :')", "builtins.exec"),  # cannot be read
         ("exec(5)", "builtins.exec"),
+        ("exec('`f()`')", "builtins.exec"),
+        ("exec('exec(\"`f()`\");f()')", "builtins.exec"),
         ("list(map(exec, x))", "builtins.exec"),
         ("import threading\nthreading.Thread(target=exec, args=x)", "builtins.exec"),
         ("@exec\n@f\nclass A: pass", "builtins.exec"),
@@ -506,6 +508,9 @@ def test_code_in_a_string_is_read_like_the_rest(source):
         ("a['PYTHONBREAKPOINT'] = x\nbreakpoint()", "sys.breakpointhook"),
         ("import timeit\ntimeit.timeit(x)", "timeit.timeit"),
         ("import typing\ntyping.ForwardRef(x)", "typing.ForwardRef"),
+        ("import site\nsite.addsitedir('x')", "site.addsitedir"),
+        ("import sys\nsys.meta_path.insert(0, x)", "sys.meta_path"),
+        ("from sys import path_hooks\npath_hooks.append(x)", "sys.path_hooks"),
         ("x.loader.exec_module(y)", "importlib.abc.Loader.exec_module"),
         ("f('os').load_module()", "importlib.abc.Loader.load_module"),
         (

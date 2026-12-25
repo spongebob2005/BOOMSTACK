@@ -16,7 +16,7 @@ At the deadline of the scan the analysis of a file stops and gives what it has f
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 
@@ -29,6 +29,8 @@ from .patterns import public_ipv4_literals, sensitive_paths
 from .py_flow import CALLED, CALLED_EMPTY, ITEM, RELATIVE, Chain, NameFlow, Use
 from .py_lookups import Lookups, name_of
 from .py_names import CAPABILITIES, plain_name
+from .py_outline import TOP, Decorated, Outline
+from .py_paths import JOINING, MAX_PATH_CHARS, FileRun
 from .py_patterns import find_names
 from .py_source import read_source
 from .py_strings import PythonCode, decode_escapes, is_sum, operands_of, telling_words
@@ -49,7 +51,7 @@ from .syntax_tree import STEPS_PER_CHECK, Excerpts, SourceParser, in_time
 
 # Enough to show a behaviour without storing every use of a name.
 MAX_OBSERVATIONS_PER_DETAIL = 5
-# Beyond this, only the first sighting of a capability is still added.
+# Beyond this, only the first sighting of a capability is still given.
 MAX_OBSERVATIONS_PER_FILE = 200
 # Names are resolved once a file has been read, also if the time ran out while reading it.
 _LAST_STEP_S = 5.0
@@ -117,6 +119,7 @@ _MIN_COMMENT_CHARS = 64
 # source can ask for any amount: exec("a;" * 10**6).
 _MAX_INNER_TEXTS = 1000
 _MAX_INNER_CHARS = 500_000
+_MAX_REPEATS = 10_000  # rows that run a text which another one has run before
 
 # Names that no one can tell apart: hexadecimal numbers, and long rows of similar letters.
 _MANGLED_RE = re.compile(
@@ -128,6 +131,8 @@ _RUNS_EXAMPLES_RE = re.compile(
 )
 _EXAMPLE_RE = re.compile(r"^[ \t]*+(?:>>>|\.\.\.) ?(.*+)$", re.MULTILINE)
 # Hardly any text but code says this, whoever runs it.
+_IS_MAIN_RE = re.compile(r"""__name__==(["'])__main__\1|(["'])__main__\2==__name__""")
+_MAX_CONDITION_CHARS = 100
 _IMPORT_CALL_RE = re.compile(r"\b__import__\s*+\(")
 # Written in a string, one of these is there to be looked up: "os.system" or "os:system".
 _DOTTED_NAMES = {
@@ -141,6 +146,15 @@ _NAME_KINDS = {
     Capability.DYNAMIC_CODE: KIND_PY_DYNAMIC_CODE,
     Capability.DYNAMIC_NAME: KIND_PY_DYNAMIC_NAME,
 }
+# A program that does one of these can run a file that it names.
+_CAN_RUN = frozenset({Capability.PROCESS, Capability.DYNAMIC_CODE})
+_DYNAMIC = frozenset({Capability.DYNAMIC_NAME, Capability.DYNAMIC_CODE})
+_CHANGES_PATH_RE = re.compile(
+    r"\bsys\s*+\.\s*+path\s*+[.\[=+]|\bfrom\s++sys\s++import\b[^\n]*\bpath\b"
+    r"|\baddsitedir\b|\baddpackage\b|\bzipimport\b|\bpath_hooks\b|\bmeta_path\b|\b__path__\b"
+)
+_QUOTED_RE = re.compile(r"'([^'\n]*+)'|\"([^\"\n]*+)\"")
+_CONSTANTS = frozenset({"concatenated_string", "integer", "float", "true", "false", "none"})
 _KINDS_WITH_NAMES = frozenset(
     {KIND_PY_IMPORT, KIND_PY_NAME, KIND_PY_HIDDEN_NAME, *_NAME_KINDS.values()}
 )
@@ -155,8 +169,19 @@ class PythonAnalysis:
     # then not be the code that runs.
     unread_encoding: str = ""
     observations: list[Observation] = field(default_factory=list)
-    _counts: dict[tuple[str, str], int] = field(default_factory=dict)
-    _capabilities: set[Capability] = field(default_factory=set)
+    # Some of its blocks do more than the observations show, as those are limited in number.
+    is_cut: bool = False
+    outline: Outline = field(default_factory=Outline)
+    # Blocks that look something up, or run something, that only shows at run time.
+    open_blocks: frozenset[int] = frozenset()
+    # Calls that run a file of the package. Whoever has the package checks that the file is there
+    # and what it does; if not, ``leave_unread`` reports the call.
+    file_runs: list[FileRun] = field(default_factory=list)
+    can_run_files: bool = False
+    changes_path: bool = False  # it can add folders or archives to those modules are loaded from
+    named_files: frozenset[str] = frozenset()  # strings that can name a file, if either is true
+    _unread_runs: int = 0
+    _found: dict[tuple[str, int, str], tuple[str, Capability]] = field(default_factory=dict)
 
     @property
     def uncertain(self) -> bool:
@@ -164,17 +189,66 @@ class PythonAnalysis:
         return self.had_errors or self.method == "regex" or bool(self.unread_encoding)
 
     def add(self, kind: str, row: int, excerpt: str, detail: str, capability: Capability) -> None:
-        key = (kind, detail if kind in _KINDS_WITH_NAMES else "")
-        count = self._counts.get(key, 0)
-        if count >= MAX_OBSERVATIONS_PER_DETAIL:
+        self._found.setdefault((kind, row, detail), (excerpt, capability))
+
+    def found_at(self) -> set[tuple[str, int]]:
+        return {(kind, row) for kind, row, _ in self._found}
+
+    def leave_unread(self, run: FileRun) -> None:
+        """The file that ``run`` names is not one that was analysed."""
+        capability = Capability.DYNAMIC_CODE
+        block = self.outline.block_of(run.line - 1)
+        self._unread_runs += 1
+        if self._unread_runs > MAX_OBSERVATIONS_PER_DETAIL and block in self.open_blocks:
             return
-        if len(self.observations) >= MAX_OBSERVATIONS_PER_FILE and capability in self._capabilities:
+        self.open_blocks |= {block}
+        if self._unread_runs > MAX_OBSERVATIONS_PER_FILE:
+            self.is_cut = True
             return
-        self._counts[key] = count + 1
-        self._capabilities.add(capability)
         self.observations.append(
-            Observation(kind, self.path, row + 1, excerpt, detail=detail, capability=capability)
+            Observation(
+                _NAME_KINDS[capability],
+                self.path,
+                run.line,
+                run.excerpt,
+                detail=run.function,
+                capability=capability,
+            )
         )
+
+    def close(self) -> None:
+        """Turn what was found into observations.
+
+        Those in code that runs when the file is loaded are counted apart from the others, and every
+        block shows each of its capabilities at least once. If not, ways to run a command in
+        functions that nobody calls could keep the one that matters out of the report.
+        """
+        counts: dict[tuple[str, str, bool], int] = {}
+        shown: set[tuple[int, Capability]] = set()
+        capabilities: set[Capability] = set()
+        for (kind, row, detail), (excerpt, capability) in sorted(
+            self._found.items(), key=lambda item: item[0][1]
+        ):
+            block = self.outline.block_of(row)
+            key = (kind, detail if kind in _KINDS_WITH_NAMES else "", block == TOP)
+            count = counts.get(key, 0)
+            is_first = (block, capability) not in shown
+            if count >= MAX_OBSERVATIONS_PER_DETAIL and not is_first:
+                continue
+            if len(self.observations) >= MAX_OBSERVATIONS_PER_FILE and capability in capabilities:
+                self.is_cut |= is_first
+                continue
+            counts[key] = count + 1
+            shown.add((block, capability))
+            capabilities.add(capability)
+            self.observations.append(
+                Observation(kind, self.path, row + 1, excerpt, detail=detail, capability=capability)
+            )
+        self.open_blocks = frozenset(block for block, found in shown if found in _DYNAMIC)
+        self.can_run_files = bool(self.file_runs) or not _CAN_RUN.isdisjoint(capabilities)
+        if not (self.can_run_files or self.changes_path):
+            self.named_files = frozenset()
+        self._found.clear()
 
 
 def analyse_python(
@@ -184,24 +258,26 @@ def analyse_python(
     source = read_source(raw)
     code = source.text
     excerpts = Excerpts(code)
+    changes_path = _CHANGES_PATH_RE.search(code) is not None
     if use_tree and _parses_in_time(code):
-        result = PythonAnalysis(path, "ast", unread_encoding=source.unread_encoding)
+        result = PythonAnalysis(
+            path, "ast", unread_encoding=source.unread_encoding, changes_path=changes_path
+        )
         try:
             with suppress(OutOfTime):  # what was found before is kept
                 _analyse_tree(result, code, excerpts, deadline)
                 if result.had_errors:
                     _analyse_patterns(result, code, excerpts, deadline)
-            return _in_line_order(result)
+            result.close()
+            return result
         except (RecursionError, MemoryError, ValueError):
             pass
-    result = PythonAnalysis(path, "regex", unread_encoding=source.unread_encoding)
+    result = PythonAnalysis(
+        path, "regex", unread_encoding=source.unread_encoding, changes_path=changes_path
+    )
     with suppress(OutOfTime):
         _analyse_patterns(result, code, excerpts, deadline)
-    return _in_line_order(result)
-
-
-def _in_line_order(result: PythonAnalysis) -> PythonAnalysis:
-    result.observations.sort(key=lambda o: o.line)
+    result.close()
     return result
 
 
@@ -219,10 +295,10 @@ def _add_names(
 ) -> None:
     if deadline.expired:
         deadline = Deadline(_LAST_STEP_S)
-    known = {(o.line, o.detail) for o in result.observations}
-    for name, row, imported in names.sightings(deadline):
-        if (row + 1, name) not in known:
-            known.add((row + 1, name))
+    known = {(row, detail) for _, row, detail in result._found}
+    for name, row, imported in names.sightings(deadline, result.outline.block_of):
+        if (row, name) not in known:
+            known.add((row, name))
             capability = CAPABILITIES[name]
             kind = KIND_PY_IMPORT if imported else _NAME_KINDS.get(capability, KIND_PY_NAME)
             result.add(kind, row, excerpts[row], name, capability)
@@ -246,8 +322,8 @@ def _check_hiding(result: PythonAnalysis, written: str, row: int, excerpts: Exce
 def _analyse_patterns(
     result: PythonAnalysis, code: str, excerpts: Excerpts, deadline: Deadline
 ) -> None:
-    known = {(o.kind, o.line) for o in result.observations}
-    names = NameFlow(judges_calls=False)
+    known = result.found_at()
+    names = NameFlow(judges_calls=False, keeps_rows=False)
     try:
         find_names(code, names, deadline)
         for row, line in enumerate(in_time(code.split("\n"), deadline)):
@@ -256,10 +332,16 @@ def _analyse_patterns(
             _check_hiding(found, line, row, excerpts)
             if "\\" in line:
                 _check_text(found, decode_escapes(line), row, excerpts)
-            for o in found.observations:
-                if (o.kind, o.line) not in known:
-                    result.add(o.kind, row, o.excerpt, o.detail, o.capability)
+            for (kind, _, detail), (excerpt, capability) in found._found.items():
+                if (kind, row) not in known:
+                    result.add(kind, row, excerpt, detail, capability)
+        quoted = {match[1] or match[2] for match in in_time(_QUOTED_RE.finditer(code), deadline)}
+        result.named_files |= {text for text in quoted if text and len(text) <= MAX_PATH_CHARS}
     finally:
+        if result.method == "regex":
+            for chain in names.chains():
+                result.outline.use(chain, 0)
+            result.outline.close(names.loads, is_whole=True)
         _add_names(result, names, excerpts, deadline)
 
 
@@ -271,10 +353,26 @@ def _analyse_tree(
     result.had_errors = tree.root_node.has_error
     walk = _Walk(result, code, excerpts, deadline)
     try:
-        walk.run(PythonCode(source, tree))
+        whole = PythonCode(source, tree)
+        _read_top(result.outline, whole)
+        walk.run(whole)
         walk.lookups.resolve()
     finally:
+        for chain, row in walk.names.open_lookups():
+            result.outline.use_any_of(chain, row)
+        for name, value, row in walk.lookups.passed_on:
+            result.outline.bind(name, value, row)
+        repeats = walk.finish()
+        # A tree with errors can have functions in the wrong place, and Python loads no such file.
+        result.outline.uses_itself = walk.lookups.uses_own_module
+        result.outline.close(walk.names.loads, is_whole=result.had_errors)
+        result.named_files = frozenset(walk.lookups.paths.named)
+        for function, path, row in walk.lookups.file_runs.values():
+            result.file_runs.append(FileRun(function, path, row + 1, excerpts[row]))
         _add_names(result, walk.names, excerpts, deadline)
+        for (kind, first, detail), (_, capability) in list(result._found.items()):
+            for row in repeats.get(first, ()):
+                result.add(kind, row, excerpts[row], detail, capability)
 
 
 class _Walk:
@@ -295,7 +393,20 @@ class _Walk:
         self.sets_annotations = "__annotations__" in text
         self.runs_documentation = _RUNS_EXAMPLES_RE.search(text) is not None
         self.names = NameFlow()
-        self.lookups = Lookups(self.names, self._report, self._chain_in, self._read_inner, deadline)
+        self.outline = result.outline
+        self.lookups = Lookups(
+            self.names,
+            self._report,
+            self._chain_in,
+            self._read_inner,
+            self.outline.use,
+            self._repeat,
+            deadline,
+        )
+        # Nodes that only say what something is: types, base classes and keys.
+        self._not_run: set[int] = set()
+        self._opened: set[int] = set()  # what "with" gives a name to
+        self._can_be_main = re.search(r"\b__name__\s*+=[^=]", text) is None
         self.strings = self.lookups.strings
         self.code: PythonCode  # the one that is being walked
         # The id of a node is its address, so no tree may be freed: the nodes of the next one could
@@ -306,6 +417,8 @@ class _Walk:
         self._in_sum: set[int] = set()  # sums that are part of a longer one
         self._inner_texts = 0
         self._inner_chars = 0
+        self._repeats: dict[int, set[int]] = {}
+        self._has_backticks = False
 
     def run(self, code: PythonCode) -> None:
         self.code = code
@@ -320,6 +433,29 @@ class _Walk:
             visit = _VISITS.get(node.type)
             stack.extend(reversed(node.named_children if visit is None else visit(self, node)))
 
+    def _repeat(self, first: int, row: int) -> None:
+        self._repeats.setdefault(first, set()).add(row)
+
+    def finish(self) -> dict[int, set[int]]:
+        """Give what was found in a text to every row that runs it, and not only to the first."""
+        repeats: dict[int, set[int]] = {}
+        count = 0
+        for first in self._repeats:
+            pending, rows = [first], {first}
+            while pending and count < _MAX_REPEATS:
+                for row in self._repeats.get(pending.pop(), ()):
+                    if row not in rows:
+                        rows.add(row)
+                        pending.append(row)
+                        count += 1
+            repeats[first] = rows - {first}
+        self.result.is_cut |= count >= _MAX_REPEATS
+        self.outline.repeat(repeats)
+        for loads in self.names.loads.values():
+            for first in loads & repeats.keys():
+                loads |= repeats[first]
+        return repeats
+
     def _read_inner(self, text: str, row: int) -> bool | None:
         """Read a string as code of this file: whether it has no errors, None if it is not read."""
         self._inner_texts += 1
@@ -330,8 +466,11 @@ class _Walk:
             return None
         source = text.encode("utf-8", "replace")
         tree = _PARSER.parse(source, self.deadline)
+        before, self._has_backticks = self._has_backticks, False
         self.run(PythonCode(source, tree, row))
-        return not tree.root_node.has_error
+        is_read = not (tree.root_node.has_error or self._has_backticks)
+        self._has_backticks = before
+        return is_read
 
     def _report(self, kind: str, row: int, detail: str, capability: Capability) -> None:
         self.result.add(kind, row, self.excerpts[row], detail, capability)
@@ -356,6 +495,8 @@ class _Walk:
         """A default value, or an argument given by name."""
         name = node.child_by_field_name("name")
         self._bind(node, name, _value_of(node))
+        if name is not None:  # what is behind the name can be called there
+            self.outline.use((f"={node.id}",), self.code.row_of(node))
         return [child for child in node.named_children if child != name]
 
     def _loop(self, node: Node) -> list[Node]:
@@ -372,6 +513,9 @@ class _Walk:
         only = node.named_children
         if len(only) == 1:
             self._how[only[0].id] = Use.BOUND  # nor does a line of its own
+            if self.code.row is not None and only[0].type in ("identifier", "attribute"):
+                # But "eval" gives back what its text names.
+                self.outline.use(self._chain_in(self.code, only[0]), self.code.row_of(node))
             if only[0].type == "string":
                 return self._string(only[0], is_read=self.reads_documentation)
         return only
@@ -379,7 +523,94 @@ class _Walk:
     def _definition(self, node: Node) -> list[Node]:
         name = node.child_by_field_name("name")
         self._leave_open(name)
+        if name is not None:
+            self.outline.defined.add(self.code.name(name))
+            if self.code.row is None:
+                self._outline_definition(node, self.code.name(name))
         return [child for child in node.named_children if child != name]
+
+    def _outline_definition(self, node: Node, name: str) -> None:
+        if node.type == "class_definition":
+            bases = []
+            given = node.child_by_field_name("superclasses")
+            for base in given.named_children if given is not None else ():
+                if base.type == "subscript":  # Cache[K, V]
+                    base = base.child_by_field_name("value")
+                if base.type in ("identifier", "attribute"):
+                    self._not_run.add(base.id)
+                    bases.append(self._chain_in(self.code, base))
+            self.outline.class_(name, node.start_point[0], node.end_point[0], bases)
+        elif rows := _rows_below(node, node.child_by_field_name("body")):
+            self.outline.function(name, *rows, self._parameter_names(node))
+
+    def _parameter_names(self, function: Node) -> Iterator[str]:
+        parameters = function.child_by_field_name("parameters")
+        pending = parameters.named_children if parameters is not None else []
+        while pending:
+            node = pending.pop()
+            if node.type == "identifier":
+                yield self.code.name(node)
+            elif node.type in ("default_parameter", "typed_default_parameter"):
+                pending.append(node.child_by_field_name("name"))
+            elif node.type != "type":
+                pending += node.named_children
+
+    def _give(self, name: str, value: Chain, node: Node) -> None:
+        self.names.bind(name, value)
+        self.outline.bind(name, value, self.code.row_of(node))
+
+    def _decorated(self, node: Node) -> list[Node]:
+        definition = node.child_by_field_name("definition")
+        name = definition and definition.child_by_field_name("name")
+        if name is not None:
+            decorators = []
+            for child in node.named_children:
+                if child.type == "decorator" and child.named_children:
+                    decorator = child.named_children[0]
+                    if decorator.type == "call":
+                        decorator = decorator.child_by_field_name("function")
+                    is_named = decorator.type in ("identifier", "attribute")
+                    chain = self._chain_in(self.code, decorator) if is_named else ("",)
+                    decorators.append(chain[-1])
+            row = self.code.row_of(definition)
+            rows = None
+            if definition.type == "function_definition" and self.code.row is None:
+                rows = _rows_below(definition, definition.child_by_field_name("body"))
+            if decorators:  # what comes out can be an object of a class
+                self.outline.bind(self._name(name), (decorators[0], CALLED), row)
+            self.outline.decorated.append(
+                Decorated(self._name(name), tuple(decorators), row, rows and rows[0])
+            )
+        return node.named_children
+
+    def _if(self, node: Node) -> list[Node]:
+        condition = node.child_by_field_name("condition")
+        written = re.sub(r"[\s()]", "", self.code.text(condition)[:_MAX_CONDITION_CHARS])
+        if (
+            self._can_be_main
+            and self.code.row is None
+            and _IS_MAIN_RE.fullmatch(written)
+            and (rows := _rows_below(node, node.child_by_field_name("consequence")))
+        ):
+            self.outline.main(*rows)
+        return node.named_children
+
+    def _with(self, node: Node) -> list[Node]:
+        clause = next((c for c in node.named_children if c.type == "with_clause"), None)
+        for item in clause.named_children if clause is not None else ():
+            value = item.child_by_field_name("value")
+            if value is None or value.type != "as_pattern" or value.named_child_count != 2:
+                continue
+            opened, target = value.named_children
+            if target.named_child_count == 1 and target.named_children[0].type == "identifier":
+                self._opened.add(target.id)
+                name = self.code.name(target.named_children[0])
+                self.lookups.paths.opened(self.code, name, opened, node)
+        return node.named_children
+
+    def _set_outside(self, node: Node) -> list[Node]:
+        self.outline.set_outside.update(self._name(name) for name in node.named_children)
+        return []
 
     def _parameters(self, node: Node) -> list[Node]:
         for child in node.named_children:
@@ -388,7 +619,7 @@ class _Walk:
 
     def _open_target(self, node: Node) -> list[Node]:
         """Where a name is given something that is not in the code: "with", "except", "case"."""
-        self._leave_open(node)
+        self._leave_open(node, is_opened=node.id in self._opened)
         return node.named_children
 
     def _augmented(self, node: Node) -> list[Node]:
@@ -418,7 +649,12 @@ class _Walk:
         return name
 
     def _use(self, chain: Chain, node: Node) -> None:
-        self.names.use(chain, self.code.row_of(node), self._how.pop(node.id, Use.NAMED))
+        row, how = self.code.row_of(node), self._how.pop(node.id, Use.NAMED)
+        if how in (Use.BOUND, Use.ASKED):
+            self.outline.read(chain[1:], row)
+        elif node.id not in self._not_run:
+            self.outline.use(chain, row)
+        self.names.use(chain, row, how)
 
     def _chain(self, node: Node) -> tuple[Chain, Node | None]:
         """The chain of an attribute, and what it starts with if that is not just a name."""
@@ -462,7 +698,7 @@ class _Walk:
             name, node = pending.pop()
             kind = node.type
             if kind == "identifier":
-                self.names.bind(name, (self.code.name(node),))
+                self._give(name, (self.code.name(node),), node)
                 self._how.setdefault(node.id, Use.BOUND)
             elif kind == "attribute":
                 parts = []
@@ -471,19 +707,19 @@ class _Walk:
                     parts.append(self.code.name(node.child_by_field_name("attribute")))
                     node = node.child_by_field_name("object")
                 if node.type == "identifier":
-                    self.names.bind(name, (self.code.name(node), *reversed(parts)))
+                    self._give(name, (self.code.name(node), *reversed(parts)), node)
                     continue
                 inner = name_of(node)
-                self.names.bind(name, (inner, *reversed(parts)))
+                self._give(name, (inner, *reversed(parts)), node)
                 if inner not in self._named and node.type not in _RESULTS:
                     self._named.add(inner)
                     pending.append((inner, node))
             elif kind in _RESULTS:
                 self._how.setdefault(node.id, Use.BOUND)
-                self.names.bind(name, (name_of(node),))
+                self._give(name, (name_of(node),), node)
             elif kind in _ASSIGNMENTS:
                 # Its own visit gives this name to the value.
-                self.names.bind(name, (f"={node.id}",))
+                self._give(name, (f"={node.id}",), node)
             elif kind in _COMPREHENSIONS:
                 pending.append((name, node.child_by_field_name("body")))
             elif kind in _TRANSPARENT:
@@ -503,7 +739,14 @@ class _Walk:
             part = pending.pop()
             if part.type in ("identifier", "attribute"):
                 name = self.code.name(part.child_by_field_name("attribute") or part)
-                self.names.bind(name, (given,))
+                self._give(name, (given,), node)
+                if part.type == "attribute":
+                    self.outline.set_attributes.add(name)
+                    if self.code.text(part.child_by_field_name("object")) not in ("self", "cls"):
+                        # Whoever has the object can call it, as with "sys.excepthook".
+                        self.outline.use((given,), self.code.row_of(part))
+                elif node.type in ("assignment", "for_statement"):
+                    self.outline.assign(name, self.code.row_of(part))
                 self._how[part.id] = Use.BOUND
                 if name in _CODE_PARTS:
                     self.names.report("types.CodeType", self.code.row_of(part))
@@ -542,7 +785,7 @@ class _Walk:
             else:
                 self._leave_open(part)
 
-    def _leave_open(self, target: Node | None) -> None:
+    def _leave_open(self, target: Node | None, is_opened: bool = False) -> None:
         """The names in ``target`` can be given any string."""
         pending = [target]
         while pending:
@@ -550,7 +793,11 @@ class _Walk:
             if part is None:
                 continue
             if part.type == "identifier":
-                self.strings.leave_open(self.code.name(part))
+                name = self.code.name(part)
+                self.strings.leave_open(name)
+                self.outline.bind(name, None, self.code.row_of(part))
+                if not is_opened:
+                    self.lookups.paths.leave_open(name)
             elif part.type in ("default_parameter", "typed_default_parameter"):
                 pending.append(part.child_by_field_name("name"))
             elif part.type != "type":
@@ -566,14 +813,21 @@ class _Walk:
             return node.named_children
         self._how[function.id] = Use.CALLED_EMPTY if empty else Use.CALLED
         chain = self._chain_in(self.code, function)
-        self.names.bind(name_of(node), (*chain, CALLED_EMPTY if empty else CALLED))
+        self._give(name_of(node), (*chain, CALLED_EMPTY if empty else CALLED), node)
+        if how not in (Use.BOUND, Use.ASKED):
+            self.outline.use((name_of(node),), self.code.row_of(node))
+        if function.type not in ("identifier", "attribute"):  # (a or b)()
+            self.outline.use(chain, self.code.row_of(node))
         self.lookups.call(self.code, node, chain, how)
         if how in _GOES_ON:
             self.names.use((name_of(node),), self.code.row_of(node), how)
         name = chain[-1]
+        if name in JOINING:
+            self.lookups.paths.joined(self.code, node)
         if name in _STRING_METHODS or "decode" in name or "hex" in name:
             self.lookups.built(self.code, node)
-        if function.type == "identifier" and name in _ASKING:
+        is_new_class = name == "type" and len(given) > 1
+        if function.type == "identifier" and name in _ASKING and not is_new_class:
             pending = list(given)
             while pending:
                 argument = pending.pop()
@@ -589,8 +843,12 @@ class _Walk:
         if base is None:
             return node.named_children
         self._how.setdefault(base.id, Use.BOUND)
-        self.names.bind(name_of(node), (*self._chain_in(self.code, base), ITEM))
+        self._only_names(keys)  # also of types, as in Callable[[Path], str]
+        chain = self._chain_in(self.code, base)
+        self._give(name_of(node), (*chain, ITEM), node)
+        self.outline.read(chain, self.code.row_of(node))
         if how in _GOES_ON:
+            self.outline.use((name_of(node),), self.code.row_of(node))
             self.names.use((name_of(node),), self.code.row_of(node), how)
         if len(keys) == 1:
             if keys[0].type == "slice":
@@ -601,6 +859,8 @@ class _Walk:
 
     def _operation(self, node: Node) -> list[Node]:
         symbol = self.code.text(node.child_by_field_name("operator"))
+        if symbol == "/":
+            self.lookups.paths.joined(self.code, node)
         if symbol in ("+", "%") and node.id not in self._in_sum:
             self.lookups.built(self.code, node)
             part = node
@@ -631,24 +891,28 @@ class _Walk:
             if alias is None:
                 self.names.imports(module[:1], row, module[0])
             self.strings.leave_open(alias or module[0], is_import=True)
+            self.lookups.paths.imported(alias or module[0], module)
         return []
 
     def _import_from(self, node: Node) -> list[Node]:
         source = node.child_by_field_name("module_name")
         module: Chain = self._dotted(source)
+        level = 0
         if source is not None and source.type == "relative_import":
             folder = next((c for c in source.named_children if c.type == "dotted_name"), None)
             module = (RELATIVE, *self._dotted(folder))
+            level = self.code.text(source.named_children[0]).count(".")
         if not module:
             return []
         for child in node.children_by_field_name("name"):
             name, alias = self._imported(child)
             if name:
                 given = alias or name[-1]
-                self.names.imports((*module, *name), self.code.row_of(child), given)
+                self.names.imports((*module, *name), self.code.row_of(child), given, level)
                 self.strings.leave_open(given, is_import=True)
+                self.lookups.paths.imported(given, module)
         if any(c.type == "wildcard_import" for c in node.named_children):
-            self.names.imports_all(module, self.code.row_of(node))
+            self.names.imports_all(module, self.code.row_of(node), level)
             self.strings.leave_open("*", is_import=True)
         return []
 
@@ -670,7 +934,9 @@ class _Walk:
                 if part.type == "string_start":
                     prefix = self.code.text(part).lower()
                     if "`" in prefix:
-                        self.result.had_errors = True  # Python 2 runs what is in backticks
+                        # Python 2 runs what is in backticks.
+                        self._has_backticks = True
+                        self.result.had_errors |= self.code.row is None
                 elif part.type == "string_content":
                     written = self.code.text(part)
                     if "\\" in written and "r" not in prefix:
@@ -683,6 +949,7 @@ class _Walk:
                     inside.append(part)
         value = "".join(text)
         if is_read:
+            self.lookups.paths.text(value)
             _check_text(self.result, value, row, self.excerpts)
             if known := _DOTTED_NAMES.get(value):
                 self.names.report(known, row)
@@ -702,16 +969,31 @@ class _Walk:
 
     def _annotation(self, node: Node) -> list[Node]:
         """A type can be written as a string, which ``typing.get_type_hints`` runs."""
-        pending = node.named_children
+        pending = [(child, False) for child in node.named_children]
         while pending:
-            child = pending.pop()
-            if child.type in ("string", "concatenated_string", "binary_operator"):
+            child, in_operation = pending.pop()
+            row = self.code.row_of(child)
+            is_operation = child.type == "binary_operator"
+            # The first part of a long sum is a sum again, and so on.
+            is_whole = is_operation and not in_operation
+            if is_whole or child.type in ("string", "concatenated_string"):
                 constant = self.strings.fold(self.code, child).only
                 if constant and "(" in constant.text:
-                    self.lookups.text(constant.text, self.code.row_of(child))
-            elif child.type != "type":  # those have a visit of their own
-                pending += child.named_children
+                    self.lookups.text(constant.text, row)
+            if child.type == "generic_type":  # runs "__class_getitem__"
+                self.outline.read((self.code.name(child.named_children[0]),), row)
+            if child.type not in ("type", "call"):  # those have a visit of their own
+                self._not_run.add(child.id)
+                pending += [(part, is_operation) for part in child.named_children]
         return node.named_children
+
+    def _only_names(self, nodes: Iterable[Node]) -> None:
+        pending = list(nodes)
+        while pending:
+            node = pending.pop()
+            self._not_run.add(node.id)
+            if node.type in ("list", "tuple"):
+                pending += node.named_children
 
     def _comment(self, node: Node) -> list[Node]:
         """A program can read its own comments."""
@@ -756,6 +1038,9 @@ _VISITS: Mapping[str, Callable[[_Walk, Node], list[Node]]] = {
     "binary_operator": _Walk._operation,
     "comparison_operator": _Walk._comparison,
     "expression_statement": _Walk._statement,
+    "if_statement": _Walk._if,
+    "with_statement": _Walk._with,
+    "decorated_definition": _Walk._decorated,
     **dict.fromkeys(("list", "tuple"), _Walk._character_codes),
     **dict.fromkeys(("function_definition", "class_definition"), _Walk._definition),
     **dict.fromkeys(("parameters", "lambda_parameters"), _Walk._parameters),
@@ -766,10 +1051,46 @@ _VISITS: Mapping[str, Callable[[_Walk, Node], list[Node]]] = {
     "import_from_statement": _Walk._import_from,
     "exec_statement": _Walk._exec,
     "comment": _Walk._comment,
-    **dict.fromkeys(
-        ("global_statement", "nonlocal_statement", "future_import_statement"), _Walk._nothing
-    ),
+    **dict.fromkeys(("global_statement", "nonlocal_statement"), _Walk._set_outside),
+    "future_import_statement": _Walk._nothing,
 }
+
+
+def _rows_below(statement: Node, body: Node | None) -> tuple[int, int] | None:
+    """The rows of a body, if it does not start on the row where the line above it ends."""
+    colon = next((child for child in statement.children if child.type == ":"), None)
+    if body is None or colon is None or body.start_point[0] <= colon.start_point[0]:
+        return None
+    return body.start_point[0], body.end_point[0]
+
+
+def _is_constant(node: Node | None) -> bool:
+    if node is None:
+        return False
+    if node.type == "string":
+        return all(child.type != "interpolation" for child in node.named_children)
+    return node.type in _CONSTANTS
+
+
+def _read_top(outline: Outline, code: PythonCode) -> None:
+    """Which names at the top level build tools can read without loading the file."""
+    constants: set[str] = set()
+    others: set[str] = set()
+    is_first = True
+    for statement in code.tree.root_node.named_children:
+        if statement.type == "comment":
+            continue
+        only = statement.named_children[0] if statement.named_child_count == 1 else None
+        if statement.type == "expression_statement" and only is not None:
+            if is_first:
+                outline.has_documentation = only.type in ("string", "concatenated_string")
+            if only.type == "assignment":
+                target = only.child_by_field_name("left")
+                if target is not None and target.type == "identifier":
+                    is_constant = _is_constant(only.child_by_field_name("right"))
+                    (constants if is_constant else others).add(code.name(target))
+        is_first = False
+    outline.constants = frozenset(constants - others)
 
 
 def _value_of(node: Node) -> Node | None:

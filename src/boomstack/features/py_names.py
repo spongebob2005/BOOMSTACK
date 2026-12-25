@@ -153,6 +153,8 @@ _NAMES: Mapping[Capability, Sequence[str]] = {
         *_below("doctest", "debug_script debug_src"),
         *_below("logging.config", "fileConfig listen"),  # their settings can hold expressions
         *("_testcapi", "_interpreters", "_xxsubinterpreters", "concurrent.interpreters"),
+        # They make Python run the files that it runs at the start, from another folder.
+        *_below("site", "addsitedir addpackage execsitecustomize execusercustomize"),
         *("pytransform", "sourcedefender"),  # they decrypt the code of a package and run it
     ],
     Capability.DYNAMIC_NAME: [
@@ -164,6 +166,8 @@ _NAMES: Mapping[Capability, Sequence[str]] = {
         *("builtins.object.__subclasses__", "builtins.type.__subclasses__"),
         *_below("gc", "get_objects get_referrers get_referents"),
         "sys.breakpointhook",
+        # They decide what an import gives.
+        *("sys.meta_path", "sys.path_hooks"),
     ],
 }
 CAPABILITIES: Mapping[str, Capability] = {
@@ -234,6 +238,7 @@ UNREPORTED_MODULES = frozenset(name for name in KNOWN - CAPABILITIES.keys() if "
     "code",
     "invoke",
     "profile",
+    "site",
     "test",
     "trace",
     "types",
@@ -291,7 +296,7 @@ TELLING_WORDS = frozenset(
     for name in KNOWN
     for word in name.split(".")
     if len(word) > 1
-    and word not in ("main", "run", "string", "Template")
+    and word not in ("main", "run", "site", "string", "Template")
     and f"builtins.{word}" not in _HARMLESS
 )
 
