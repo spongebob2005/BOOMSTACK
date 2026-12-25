@@ -956,5 +956,5 @@ def test_a_pickle_and_compiled_code_are_named():
     compiled = marshal.dumps(compile("a = 1", "", "exec"))
     source = f"import marshal\nexec(marshal.loads({compiled!r}))"
     assert {"compiled Python", "marshal.loads", "builtins.exec"} <= details(source)
-    data = pickle.dumps({"a": list(range(20))})
+    data = pickle.dumps(time.sleep)
     assert {"pickle", "pickle.loads"} <= details(f"import pickle\npickle.loads({data!r})")

@@ -27,6 +27,7 @@ from .patterns import (
     public_ipv4_literals,
     sensitive_paths,
 )
+from .pickles import HasModule, read_pickle
 from .py_flow import ANY_MODULE, JUDGED_BY_CALL, RELATIVE, TELLING_PARTS, Chain, NameFlow, Use
 from .py_names import (
     ATTRIBUTE_METHODS,
@@ -155,6 +156,7 @@ class Lookups:
         read_inner: Callable[[str, int], bool | None],
         use_name: UseName,
         repeat: Callable[[int, int], None],
+        has_module: HasModule,
         deadline: Deadline,
     ) -> None:
         self.names = names
@@ -167,6 +169,8 @@ class Lookups:
         self._chain_of = chain_of
         # Walks a text as part of the file. False if it has errors, None if it is not read.
         self._read_inner = read_inner
+        self._has_module = has_module
+        self._pickles: dict[bytes, str] = {}  # those that are one string in the source
         self._deadline = deadline
         self._calls: dict[Chain, list[_Site]] = {}
         self._plain_calls: dict[Chain, int] = {}  # how many of them are done with
@@ -211,6 +215,14 @@ class Lookups:
     def text(self, text: str, row: int, is_code: bool = True) -> None:
         """Text in the file that something may run as code."""
         self._texts.append((text, row, is_code))
+
+    def literal(self, data: bytes, row: int) -> str:
+        """What packed or compiled content a string in the source is, or ""."""
+        pickle = read_pickle(data, self._has_module)
+        if pickle.code:
+            self.text(pickle.code, row)
+            self._pickles[data] = pickle.kind
+        return pickle.kind or binary_payload(data)
 
     # Rounds
 
@@ -584,10 +596,16 @@ class Lookups:
                 yield KIND_PY_HIDDEN_NAME, text[:_DETAIL_CHARS], Capability.MANGLED_NAMES
         if (
             isinstance(constant.value, bytes)
-            and (found := binary_payload(constant.value))
+            and (found := self._packed(constant.value))
             or (found := encoded_payload(constant.text))
         ):
             yield KIND_PY_PAYLOAD, found, Capability.ENCODED_PAYLOAD
+
+    def _packed(self, data: bytes) -> str:
+        if data in self._pickles:
+            return self._pickles[data]
+        # Nobody puts a harmless pickle together from parts.
+        return read_pickle(data, lambda name: False).kind or binary_payload(data)
 
     def _hidden(self, row: int, name: str) -> None:
         self._report(KIND_PY_HIDDEN_NAME, row, name[:_DETAIL_CHARS], Capability.MANGLED_NAMES)

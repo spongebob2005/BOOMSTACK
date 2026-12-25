@@ -13,6 +13,8 @@ from boomstack.features.schema import (
     KIND_PY_BUILD_DOWNLOAD,
     KIND_PY_COMPILED,
     KIND_PY_COMPILED_COPY,
+    KIND_PY_FETCH_COMMAND,
+    KIND_PY_PAYLOAD,
     KIND_PY_UNREAD_CODE,
     KIND_SCRIPT_RUNS_NATIVE,
     KIND_SCRIPT_RUNS_PYTHON,
@@ -746,7 +748,7 @@ def test_a_compiled_file_that_was_not_kept_counts_as_used():
 
 
 def test_modules_in_an_archive_are_reported_if_the_code_uses_it():
-    archive = b"PK\x03\x04rest"
+    archive = b"PK\x03\x04 a.PY rest"
     code = "import sys\nsys.path.insert(0, 'x.dat')"
     build = sdist({"setup.py": code, "x.dat": archive})
     assert kinds(build, KIND_SCRIPT_RUNS_UNREADABLE) == [("setup.py", "x.dat")]
@@ -755,6 +757,9 @@ def test_modules_in_an_archive_are_reported_if_the_code_uses_it():
     # An archive that is only named can be a document.
     named = wheel({"a.py": "import os\nos.system('unzip x.dat')\nn = 'x.dat'", "x.dat": archive})
     assert kinds(named, KIND_PY_UNREAD_CODE) == [("a.py", "x.dat")]
+    without_modules = wheel({"a.py": code, "x.dat": b"PK\x03\x04content.xml"})
+    assert kinds(without_modules, KIND_PY_UNREAD_CODE) == [("a.py", "x.dat")]
+    assert kinds(without_modules, KIND_PY_ARCHIVED_CODE) == []
     for files in (
         {"a.py": "print('x.dat')", "x.dat": archive},
         {"a.py": code, "x.dat": b"\0data"},
@@ -763,6 +768,38 @@ def test_modules_in_an_archive_are_reported_if_the_code_uses_it():
             o.kind for o in wheel(files).observations
         }
     assert kinds(sdist({"setup.py": code, "x.dat": b"\0"}), KIND_SCRIPT_RUNS_UNREADABLE) == []
+
+
+@pytest.mark.parametrize(
+    ("module", "files", "is_own"),
+    [
+        (b"demo", {"demo.py": ""}, True),
+        (b"demo.models", {"demo/__init__.py": "", "demo/models.py": ""}, True),
+        (b"demo.models", {"demo.py": ""}, False),
+        (b"demo", {"demo/models.py": ""}, False),
+        (b"other", {"demo.py": ""}, False),
+    ],
+)
+def test_a_pickle_can_make_objects_of_the_package(module, files, is_own):
+    data = b"\x80\x02c" + module + b"\nA\n)\x81."
+    result = wheel({"a.py": f"import pickle\npickle.loads({data!r})", **files})
+    assert kinds(result, KIND_PY_PAYLOAD) == ([] if is_own else [("a.py", "pickle")])
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"\x80\x04\x8c\x04demo\x8c\x01f\x93\x8c\x0ccurl -o a url\x85R.",
+        b"\x80\x02cdemo\nf\nU\x0ccurl -o a url\x85R.",
+        b"cdemo\nf\n(S'curl -o a url'\ntR.",
+    ],
+)
+def test_what_a_pickle_calls_in_the_package_runs_with_the_code_that_loads_it(data):
+    setup = f"import pickle\npickle.loads({data!r})"
+    result = sdist({"setup.py": setup, "demo.py": "import os\ndef f(a):\n    os.system(a)"})
+    assert marked(result, "in_script") == {"demo.py"}
+    assert kinds(result, KIND_PY_FETCH_COMMAND) == [("setup.py", "")]
+    assert kinds(result, KIND_PY_PAYLOAD) == []
 
 
 def test_commands_that_nobody_can_read_are_reported_once():

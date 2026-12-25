@@ -346,7 +346,13 @@ class _Package:
             self.unfinished.add(copy.path)
             return
         use_tree = len(raw) <= self.max_tree_bytes
-        analysis = analyse_python(copy.path, raw, use_tree=use_tree, deadline=self.deadline)
+        analysis = analyse_python(
+            copy.path,
+            raw,
+            use_tree=use_tree,
+            deadline=self.deadline,
+            has_module=self._has_module,
+        )
         if self.deadline.expired:
             self.unfinished.add(copy.path)
         self._sources[path].append(Source(path, analysis))
@@ -405,6 +411,10 @@ class _Package:
                 for rest, same in by_rest.items()
             ]
         return self._modules[key]
+
+    def _has_module(self, name: str) -> bool:
+        found = self._find_module(tuple(name.split(".")), anywhere=False)
+        return any(module.files and not module.rest for module in found)
 
     def _named_files(self, source: Source) -> list[str]:
         folder = posixpath.dirname(source.path)
@@ -556,13 +566,19 @@ class _Package:
                     if (copy.data or b"").startswith(_ARCHIVE_MAGIC):
                         analysis = source.analysis
                         kind = KIND_PY_UNREAD_CODE
-                        if analysis.changes_path:
+                        if analysis.changes_path and _can_hold_modules(copy.data):
                             kind = KIND_PY_ARCHIVED_CODE
                         archives.setdefault((kind, copy.path), analysis.path)
         # Those that modules can come from first.
         for (kind, path), user in sorted(archives.items())[:_MAX_OBSERVATIONS_PER_KIND]:
             found.append(replace(_unread(user, f"names the archive {path}", path), kind=kind))
         return found
+
+
+def _can_hold_modules(archive: bytes) -> bool:
+    """Whether modules can be loaded from a zip file. Documents of office programs are zip files as
+    well. The names inside are not compressed, and Python takes ".py" and ".pyc" files only."""
+    return b".py" in archive.lower()
 
 
 def _ignores_source(raw: bytes | None) -> bool:

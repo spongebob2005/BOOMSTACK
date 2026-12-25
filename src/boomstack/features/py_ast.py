@@ -24,7 +24,8 @@ import tree_sitter_python
 from tree_sitter import Language, Node
 
 from ..deadline import NO_DEADLINE, Deadline, OutOfTime
-from .encoded import binary_payload, encoded_payload, hides_text_in_escapes
+from .encoded import encoded_payload, hides_text_in_escapes
+from .pickles import OWN_PICKLE, HasModule
 from .py_flow import CALLED, CALLED_EMPTY, ITEM, RELATIVE, Chain, NameFlow, Use
 from .py_lookups import Lookups, name_of, signs_in_text
 from .py_names import CAPABILITIES, plain_name
@@ -151,6 +152,7 @@ _DYNAMIC = frozenset({Capability.DYNAMIC_NAME, Capability.DYNAMIC_CODE})
 # These run code only if somebody has put it into the data. Pickling something and loading it again
 # is common in tests, in one line.
 _LOADS_DATA_RE = re.compile(r"_?c?pickle\b|shelve\b", re.IGNORECASE)
+_LOADS_PICKLE_RE = re.compile(r"(?:_|c|cloud)?pickle\.")
 # What runs something, and what gets it from elsewhere.
 _REMOTE = (
     (Capability.DYNAMIC_CODE, Capability.NETWORK),
@@ -233,6 +235,7 @@ class PythonAnalysis:
         functions that nobody calls could keep the one that matters out of the report.
         """
         self._find_remote_code()
+        self._drop_own_pickles()
         counts: dict[tuple[str, str, bool], int] = {}
         shown: set[tuple[int, Capability]] = set()
         capabilities: set[Capability] = set()
@@ -273,11 +276,30 @@ class PythonAnalysis:
                     detail, excerpt = found[runs]
                     self.add(KIND_PY_REMOTE_CODE, row, excerpt, detail, Capability.REMOTE_CODE)
 
+    def _drop_own_pickles(self) -> None:
+        """Tests keep pickles of older versions of the package, to load them again. That hides
+        nothing, unless the file could use a text in the objects as code or as a name."""
+        if self.file_runs or self.uncertain:
+            return
+        for (_, _, detail), (_, capability) in self._found.items():
+            if capability in _DYNAMIC and not _LOADS_PICKLE_RE.match(detail):
+                return
+        for key in [key for key in self._found if key[2] == OWN_PICKLE]:
+            del self._found[key]
+
 
 def analyse_python(
-    path: str, raw: bytes, *, use_tree: bool = True, deadline: Deadline = NO_DEADLINE
+    path: str,
+    raw: bytes,
+    *,
+    use_tree: bool = True,
+    deadline: Deadline = NO_DEADLINE,
+    has_module: HasModule = lambda name: False,
 ) -> PythonAnalysis:
-    """Analyse the bytes of one file. With ``use_tree`` off, only the pattern pass is made."""
+    """Analyse the bytes of one file. With ``use_tree`` off, only the pattern pass is made.
+
+    ``has_module`` tells the modules of the package from others.
+    """
     source = read_source(raw)
     code = source.text
     excerpts = Excerpts(code)
@@ -288,7 +310,7 @@ def analyse_python(
         )
         try:
             with suppress(OutOfTime):  # what was found before is kept
-                _analyse_tree(result, code, excerpts, deadline)
+                _analyse_tree(result, code, excerpts, deadline, has_module)
                 if result.had_errors:
                     _analyse_patterns(result, code, excerpts, deadline)
             result.close()
@@ -371,12 +393,16 @@ def _analyse_patterns(
 
 
 def _analyse_tree(
-    result: PythonAnalysis, code: str, excerpts: Excerpts, deadline: Deadline
+    result: PythonAnalysis,
+    code: str,
+    excerpts: Excerpts,
+    deadline: Deadline,
+    has_module: HasModule,
 ) -> None:
     source = code.encode("utf-8", "replace")
     tree = _PARSER.parse(source, deadline)
     result.had_errors = tree.root_node.has_error
-    walk = _Walk(result, code, excerpts, deadline)
+    walk = _Walk(result, code, excerpts, deadline, has_module)
     try:
         whole = PythonCode(source, tree)
         _read_top(result.outline, whole)
@@ -409,7 +435,12 @@ class _Walk:
     """
 
     def __init__(
-        self, result: PythonAnalysis, text: str, excerpts: Excerpts, deadline: Deadline
+        self,
+        result: PythonAnalysis,
+        text: str,
+        excerpts: Excerpts,
+        deadline: Deadline,
+        has_module: HasModule,
     ) -> None:
         self.result = result
         self.excerpts = excerpts
@@ -426,6 +457,7 @@ class _Walk:
             self._read_inner,
             self.outline.use,
             self._repeat,
+            has_module,
             deadline,
         )
         # Nodes that only say what something is: types, base classes and keys.
@@ -983,8 +1015,8 @@ class _Walk:
             if _IMPORT_CALL_RE.search(value) or (self.sets_annotations and "(" in value):
                 self.lookups.text(value, row, is_code=False)
         found = encoded_payload(value)
-        if not found and has_escapes:
-            found = binary_payload(value.encode("latin-1", "replace"))
+        if not found and (has_escapes or "\n" in value):
+            found = self.lookups.literal(value.encode("latin-1", "replace"), row)
         if found:
             self._report(KIND_PY_PAYLOAD, row, found, Capability.ENCODED_PAYLOAD)
         is_built = bool(inside) or has_escapes or len(strings) > 1

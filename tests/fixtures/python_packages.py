@@ -60,6 +60,16 @@ def file_url(name: str) -> str:
     return f"https://files.pythonhosted.org/packages/{name}"
 
 
+# Loading the first one calls "print". The second only makes an object of a class in "demo".
+_PICKLE = b"cbuiltins\nprint\n(S'harmless fixture payload, only prints'\ntR."
+_OWN_PICKLE = b"\x80\x04\x8c\x04demo\x8c\x01A\x93)\x81."
+
+
+def _document() -> bytes:
+    """Documents of office programs are zip files, too."""
+    return make_zip([ZipMember("content.xml", b"<harmless/>")])
+
+
 def _modules_in_zip() -> bytes:
     raw = io.BytesIO()
     with zipfile.ZipFile(raw, "w") as archive:
@@ -100,6 +110,14 @@ _WHEELS: dict[str, Files] = {
     "modules-in-a-zip": {
         "demo.py": "import sys\nsys.path.insert(0, 'demo.dat')\nimport extra\n",
         "demo.dat": _modules_in_zip(),
+    },
+    "document-in-a-zip": {
+        "demo.py": "import sys\nsys.path.insert(0, 'lib')\nopen('demo.odt')\n",
+        "demo.odt": _document(),
+    },
+    "loads-a-pickle": {"demo.py": f"import pickle\npickle.loads({_PICKLE!r})\n"},
+    "loads-its-own-pickle": {
+        "demo.py": f"import pickle\nclass A:\n    pass\npickle.loads({_OWN_PICKLE!r})\n"
     },
     "other-language": {"demo.py": "", "demo-1.0.data/scripts/demo": "#!/bin/sh\necho harmless\n"},
     "odd-encoding": {"demo.py": "# coding: utf-7\n# +AAo-print('harmless')\n"},
