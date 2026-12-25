@@ -1,5 +1,6 @@
 import pytest
 
+from tests.fixtures import python_packages
 from tests.fixtures.build_fixtures import FIXTURES, VERSION, build, main
 
 
@@ -23,7 +24,9 @@ def test_fixtures_only_use_documentation_addresses():
     # Every IPv4 literal in a fixture must be in 192.0.2.0/24 (RFC 5737), which is never routed.
     import re
 
-    for members in FIXTURES.values():
-        for member in members:
-            for ip in re.findall(rb"\b\d{1,3}(?:\.\d{1,3}){3}\b", member.data):
-                assert ip.startswith(b"192.0.2."), ip
+    contents = [member.data for members in FIXTURES.values() for member in members]
+    for package in (*python_packages._WHEELS.values(), *python_packages._SDISTS.values()):
+        contents += map(python_packages._bytes, package.values())
+    for content in contents:
+        for ip in re.findall(rb"\b\d{1,3}(?:\.\d{1,3}){3}\b", content):
+            assert ip.startswith(b"192.0.2."), ip
