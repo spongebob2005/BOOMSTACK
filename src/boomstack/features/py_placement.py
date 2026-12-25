@@ -30,8 +30,11 @@ _COMMAND_RE = re.compile(
     r"[^/]+\.data/(?:scripts|data/(?:bin|scripts))/(?P<name>[^/]+)", re.IGNORECASE
 )
 _DATA_RE = re.compile(r"[^/]+\.data/data/(?P<path>.+)", re.IGNORECASE)
+# Windows looks for a program in the current folder first, which is this one when pip builds the
+# package. A "make.bat" is there to be called by its name.
+_PROGRAM_RE = re.compile(r"(?!make\.bat\Z)[^/]+\.(?:exe|com|bat|cmd)", re.IGNORECASE)
 _COMMAND_SUFFIX_RE = re.compile(r"\.(?:exe|com|bat|cmd|ps1|pyw?|sh)\Z")
-_LIBRARY_RE = re.compile(r"lib(?:64)?/python[0-9.]+t?/(?!site-packages/)(?P<path>.+)")
+_LIBRARY_RE = re.compile(r"lib(?:64)?/python[0-9.]+t?/(?!(?:site|dist)-packages/)(?P<path>.+)")
 _SETTINGS_RE = re.compile(r"pyvenv\.cfg|python[^/]*\._pth|python[^/]*\.(?:dll|zip)|dlls/.+")
 _COMMAND_GROUPS = ("console_scripts", "gui_scripts")
 _MAX_PER_KIND = 50
@@ -57,7 +60,12 @@ _COMMANDS: Mapping[str, frozenset[str]] = {
         ("ls dir cat cp mv rm ln chmod chown find grep sed awk tar unzip which whoami id", ""),
         ("ps kill top mount crontab systemctl service explorer tasklist taskkill reg", ""),
         ("make gcc g++ cc c++ ld clang cargo rustc go java javac ruby perl php", ""),
+        ("jj svn", ""),
+        ("hg", "mercurial"),
         ("cmake", "cmake"),
+        ("meson", "meson"),
+        ("swig", "swig"),
+        ("pkg-config", "pkgconf"),
         ("ninja", "ninja"),
         ("docker docker-compose podman", "docker-compose podman-compose"),
         ("kubectl helm terraform gcloud gsutil", "gsutil"),
@@ -124,7 +132,7 @@ def placements(
     """``settings`` are those in ``pyproject.toml``, for a source distribution."""
     project = _project(contents)
     found = [
-        *_commands(contents, files, settings or {}, project),
+        *_commands(contents, files, settings or {}, project, is_wheel),
         *_modules(files, project, is_wheel),
         *_installation(contents),
         *_hidden(contents),
@@ -155,9 +163,14 @@ def _project(contents: ArchiveContents) -> str:
 
 
 def _commands(
-    contents: ArchiveContents, files: PythonFiles, settings: Mapping[str, Any], project: str
+    contents: ArchiveContents,
+    files: PythonFiles,
+    settings: Mapping[str, Any],
+    project: str,
+    is_wheel: bool,
 ) -> Iterator[Observation]:
-    for path in command_files(contents):
+    programs = (files.in_archive(p) for p in files.paths() if _PROGRAM_RE.fullmatch(p))
+    for path in command_files(contents) if is_wheel else programs:
         if name := _taken_command(posixpath.basename(path), project):
             yield _observation(KIND_PY_REPLACES, path, f"the command {name}")
     for path, group, name, target in _entry_points(files, settings):

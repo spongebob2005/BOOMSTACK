@@ -78,6 +78,19 @@ def test_commands_of_a_source_distribution(settings):
     assert found(files, root="demo-1") == [(KIND_PY_REPLACES, "the command pip")]
 
 
+@pytest.mark.parametrize("name", ["git.exe", "GIT.CMD", "hg.bat"])
+def test_a_program_beside_the_code_that_pip_builds_is_found_first_on_windows(name):
+    command = name.partition(".")[0].lower()
+    assert found({f"demo-1/{name}": ""}, root="demo-1") == [
+        (KIND_PY_REPLACES, f"the command {command}")
+    ]
+
+
+@pytest.mark.parametrize("name", ["make.bat", "docs/git.exe", "git", "git.py", "demo.exe"])
+def test_other_programs_in_a_source_distribution_are_ordinary(name):
+    assert found({f"demo-1/{name}": ""}, root="demo-1") == []
+
+
 @pytest.mark.parametrize("settings", ["project = 1", "tool = 1", "[tool]\npoetry = 1"])
 @pytest.mark.parametrize("name", ["scripts", "entry-points"])
 def test_settings_of_the_wrong_type_are_passed_over(settings, name):

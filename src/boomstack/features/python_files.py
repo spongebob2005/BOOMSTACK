@@ -56,6 +56,7 @@ class PythonFiles:
     ) -> None:
         self._copies: dict[str, list[ArchiveFile]] = {}
         self._spelling: dict[str, str] = {}  # the first one, by path without upper case
+        self._entries: dict[str, str] = {}  # the path of the first one in the archive
         self._links: dict[str, str] = {}  # with the path they lead to
         self._folders: set[str] = {""}
         self._modules: dict[tuple[str, str], list[str]] = {}  # by folder and name
@@ -67,6 +68,7 @@ class PythonFiles:
                 continue
             path = installed_path(entry.path)
             folded = path.casefold()
+            self._entries.setdefault(folded, entry.path)
             if entry.kind == "file":
                 self._copies.setdefault(folded, []).append(entry)
             else:
@@ -117,6 +119,14 @@ class PythonFiles:
             self._module_folders.setdefault(module, set()).add(folder)
 
     # Files
+
+    def in_archive(self, path: str) -> str:
+        """What the archive calls the file or link, which is how a finding names it."""
+        return self._entries.get(path.casefold(), path)
+
+    def archived(self, path: str) -> list[ArchiveFile]:
+        """The files with this path in the archive."""
+        return [copy for copies in self._copies.values() for copy in copies if copy.path == path]
 
     def paths(self) -> list[str]:
         return list(self._spelling.values())
