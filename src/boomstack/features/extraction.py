@@ -36,6 +36,7 @@ class Extraction:
     files_without_text: tuple[str, ...] = ()  # code that was not read (limits)
     unread_manifests: tuple[str, ...] = ()  # an installer may still read them and act on them
     unfinished: tuple[str, ...] = ()  # not analysed, or only partly: the scan ran out of time
+    startup_files: frozenset[str] = frozenset()  # archive paths of code that runs with every Python
 
 
 def run_extractor(
