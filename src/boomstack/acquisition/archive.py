@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from typing import Protocol
 
@@ -54,6 +54,7 @@ _SHORT_NAME_RE = re.compile(r"[^.]{1,6}~[0-9]{1,6}(?:\.[^.]{0,3})?")
 _DROPPED_END_RE = re.compile(r"[. ](?:/|\Z)")
 # The longest path Linux takes; Windows and macOS allow less.
 _MAX_PATH = 4096
+_MAX_EVIDENCE = 5
 
 
 class UnreadableArchive(Exception):
@@ -233,6 +234,10 @@ def take_inventory(
         inventory.findings.append(problem)
         inventory.complete = False
 
+    binaries = [f.path for f in inventory.files if f.is_binary and not _is_text(f, layout)]
+    if binaries:
+        inventory.findings.append(_binaries(binaries))
+
     if reader.doubts or doubts:
         inventory.findings.append(
             finding(
@@ -340,9 +345,7 @@ def _remark(entry: ArchiveEntry, file: ArchiveFile, layout: Layout) -> PluginFin
             file.path,
             "The package contains a device or pipe entry.",
         )
-    if not file.is_binary:
-        return None
-    if PurePosixPath(file.path).suffix.lower() in layout.text:
+    if file.is_binary and _is_text(file, layout):
         return finding(
             "archive.disguised_binary",
             Severity.MEDIUM,
@@ -350,12 +353,21 @@ def _remark(entry: ArchiveEntry, file: ArchiveFile, layout: Layout) -> PluginFin
             "A file with a script or text extension starts with the bytes of a compiled "
             "executable.",
         )
-    return finding(
-        "archive.binary_file",
-        Severity.INFO,
-        file.path,
-        "The package ships a compiled binary, which cannot be analysed.",
-    )
+    return None
+
+
+def _is_text(file: ArchiveFile, layout: Layout) -> bool:
+    return PurePosixPath(file.path).suffix.lower() in layout.text
+
+
+def _binaries(paths: Sequence[str]) -> PluginFinding:
+    """One finding for all of them: a package can ship hundreds, which would bury the others."""
+    explanation = "The package ships a compiled binary, which cannot be analysed."
+    if len(paths) > 1:
+        explanation = f"The package ships {len(paths)} compiled binaries, which cannot be analysed."
+    first = finding("archive.binary_file", Severity.INFO, paths[0], explanation)
+    evidence = tuple(Evidence("file", path) for path in paths[:_MAX_EVIDENCE])
+    return replace(first, evidence=evidence)
 
 
 def _duplicate(name: str, earlier: str) -> PluginFinding:

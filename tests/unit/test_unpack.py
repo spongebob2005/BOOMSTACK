@@ -196,7 +196,16 @@ def test_missing_or_invalid_manifest_is_incomplete(config, members, signal):
 def test_binaries_are_detected(config, name, data):
     contents = read_archive(make_tgz([MANIFEST, Member(name, data)]), config.limits)
     assert contents.get(name).is_binary
-    assert "archive.binary_file" in signals(contents)
+    (found,) = [f for f in contents.findings if f.signal_id == "archive.binary_file"]
+    assert "ships a compiled binary" in found.explanation
+
+
+def test_all_binaries_are_one_finding(config):
+    members = [Member(f"package/{number}.node", b"x") for number in range(300)]
+    contents = read_archive(make_tgz([MANIFEST, *members]), config.limits)
+    (found,) = [f for f in contents.findings if f.signal_id == "archive.binary_file"]
+    assert "300 compiled binaries" in found.explanation
+    assert [e.location for e in found.evidence] == [f"package/{n}.node" for n in range(5)]
 
 
 @pytest.mark.parametrize("name", ["package/run.js", "package/setup.sh", "package/i.cjs"])
