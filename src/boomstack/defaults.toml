@@ -27,7 +27,9 @@ max_compression_ratio = 100  # declared size / compressed size
 # Analysis: a file over max_file_mb gets a regex-only pass instead of a syntax tree
 max_file_mb = 2
 max_code_files = 20000      # JavaScript or Python; one plotly wheel has 15,300 Python files
-max_code_total_mb = 40
+# All code together. torch (55 MB of Python) took 230 s and 1.1 GB of memory on a laptop in Dec 2026, so
+# with much more, scan_timeout_s would end the scan first. What is over the limit is not analysed.
+max_code_total_mb = 60
 # Install: npm is stopped if `install npm --execute` runs longer than this
 npm_install_timeout_s = 600
 
