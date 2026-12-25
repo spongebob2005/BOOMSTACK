@@ -14,13 +14,19 @@ only to be hard to follow, and is reported for that.
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 from tree_sitter import Node
 
 from ..deadline import Deadline
 from .encoded import binary_payload, encoded_payload
+from .patterns import (
+    download_commands,
+    has_fetch_command,
+    public_ipv4_literals,
+    sensitive_paths,
+)
 from .py_flow import ANY_MODULE, JUDGED_BY_CALL, RELATIVE, TELLING_PARTS, Chain, NameFlow, Use
 from .py_names import (
     ATTRIBUTE_METHODS,
@@ -49,8 +55,12 @@ from .py_strings import (
     telling_words,
 )
 from .schema import (
+    KIND_PY_FETCH_COMMAND,
     KIND_PY_HIDDEN_NAME,
+    KIND_PY_IP,
     KIND_PY_PAYLOAD,
+    KIND_PY_REMOTE_COMMAND,
+    KIND_PY_SENSITIVE_PATH,
     Capability,
 )
 from .syntax_tree import in_time
@@ -72,6 +82,7 @@ _LOADABLE = UNREPORTED_MODULES | {"subprocess", "_posixsubprocess", "ctypes"}
 
 Report = Callable[[str, int, str, Capability], None]
 UseName = Callable[[Chain, int], None]
+Sign = tuple[str, str, Capability]  # kind, detail and what it says about the code
 
 
 @dataclass(slots=True)
@@ -161,7 +172,7 @@ class Lookups:
         self._plain_calls: dict[Chain, int] = {}  # how many of them are done with
         self._keys: list[_Site] = []
         self._built: list[tuple[PythonCode, Node]] = []
-        self._checked: set[Constant] = set()
+        self._checked: dict[Constant, list[Sign]] = {}  # what each shows, one sign of a kind
         self._handled: set[tuple[int, str, object]] = set()
         self._last_row = 0  # of what was handled
         self._dictionaries = {"__dict__"}  # what stands for the attributes of an object
@@ -553,26 +564,45 @@ class Lookups:
             else:
                 constants = list(self.strings.fold(code, node).values)
             for constant in constants:
-                if isinstance(constant.value, str | bytes) and constant not in self._checked:
-                    self._checked.add(constant)
-                    self._check_constant(code.row_of(node), constant)
+                if not isinstance(constant.value, str | bytes):
+                    continue
+                signs = self._checked.get(constant)
+                if signs is None:
+                    self.paths.text(constant.text)
+                    signs = list(self._signs_of(constant))
+                    self._checked[constant] = list({s[0]: s for s in signs}.values())
+                # Wherever it is used: the first place can be a function that nobody calls.
+                for kind, detail, capability in signs:
+                    self._report(kind, code.row_of(node), detail, capability)
 
-    def _check_constant(self, row: int, constant: Constant) -> None:
-        self.paths.text(constant.text)
+    def _signs_of(self, constant: Constant) -> Iterator[Sign]:
+        yield from signs_in_text(constant.text)
         text = constant.text.strip()
         if len(text) <= _MAX_NAME_CHARS:
             words = text.lower().replace(":", ".").split(".")
             if TELLING_WORDS.issuperset(words) and constant.hidden_words():
-                self._hidden(row, text)
+                yield KIND_PY_HIDDEN_NAME, text[:_DETAIL_CHARS], Capability.MANGLED_NAMES
         if (
             isinstance(constant.value, bytes)
             and (found := binary_payload(constant.value))
             or (found := encoded_payload(constant.text))
         ):
-            self._report(KIND_PY_PAYLOAD, row, found, Capability.ENCODED_PAYLOAD)
+            yield KIND_PY_PAYLOAD, found, Capability.ENCODED_PAYLOAD
 
     def _hidden(self, row: int, name: str) -> None:
         self._report(KIND_PY_HIDDEN_NAME, row, name[:_DETAIL_CHARS], Capability.MANGLED_NAMES)
+
+
+def signs_in_text(text: str) -> Iterator[Sign]:
+    """What a text shows whatever it is used for."""
+    for address in public_ipv4_literals(text):
+        yield KIND_PY_IP, address, Capability.IP_LITERAL
+    for path in sensitive_paths(text):
+        yield KIND_PY_SENSITIVE_PATH, path, Capability.SENSITIVE_PATH
+    if download_commands(text):
+        yield KIND_PY_REMOTE_COMMAND, "", Capability.REMOTE_COMMAND
+    if has_fetch_command(text):
+        yield KIND_PY_FETCH_COMMAND, "", Capability.NETWORK
 
 
 def _absolute(name: str, package: str) -> str:

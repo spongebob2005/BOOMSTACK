@@ -125,8 +125,11 @@ def test_every_capability_is_recognised_in_javascript():
     from boomstack.features import js_ast
 
     known = {*js_ast._MODULE_CAPABILITIES.values(), *js_ast._KIND_CAPABILITIES.values()}
-    # A module that only the running program names is not recognised in JavaScript.
-    assert known == set(Capability) - {Capability.DYNAMIC_NAME}
+    # Only recognised in Python so far. An install script that downloads and runs something is
+    # found in the script itself.
+    assert known == set(Capability) - {
+        *(Capability.DYNAMIC_NAME, Capability.REMOTE_CODE, Capability.REMOTE_COMMAND)
+    }
 
 
 @pytest.mark.parametrize(

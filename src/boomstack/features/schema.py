@@ -78,6 +78,8 @@ class Capability(StrEnum):
     MANGLED_NAMES = "mangled_names"  # names only an obfuscator produces
     ESCAPED_TEXT = "escaped_text"  # text hidden as byte escapes
     ENCODED_PAYLOAD = "encoded_payload"  # a block of encoded text or code
+    REMOTE_CODE = "remote_code"  # run what was just downloaded
+    REMOTE_COMMAND = "remote_command"  # hold a shell command that does that
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,9 +134,15 @@ KIND_PY_DYNAMIC_NAME = "py.dynamic_name"  # detail = e.g. "builtins.getattr"
 KIND_PY_HIDDEN_NAME = "py.hidden_name"  # detail = the name behind it
 KIND_PY_ESCAPED_TEXT = "py.escaped_text"
 KIND_PY_PAYLOAD = "py.encoded_payload"  # detail = the encoding and what is in it
+KIND_PY_REMOTE_CODE = "py.remote_code"  # detail = what runs it
+KIND_PY_REMOTE_COMMAND = "py.remote_command"
+KIND_PY_FETCH_COMMAND = "py.fetch_command"  # a shell command that downloads something
 KIND_PY_AT_START = "py.at_start"  # makes Python run code whenever it starts; detail = how
-KIND_PY_COMPILED = "py.compiled"  # detail = "without its source" or "beside its source"
+KIND_PY_BUILD_DOWNLOAD = "py.build_download"  # detail = what the build fetches, with the address
+KIND_PY_COMPILED = "py.compiled"  # Python runs it; detail = what is odd about its source
+KIND_PY_COMPILED_COPY = "py.compiled_copy"  # Python ignores it, or makes it again
 KIND_PY_UNREAD_CODE = "py.unread_code"  # detail = the file it is in
+KIND_PY_ARCHIVED_CODE = "py.archived_code"  # modules can be loaded from detail, an archive
 KIND_PY_REPLACES = "py.replaces"  # detail = what it takes the place of, e.g. "the command pip"
 KIND_PY_LOADED_BY = "py.loaded_by"  # detail = the program that loads it without being told to
 KIND_PY_HIDDEN_FILE = "py.hidden_file"  # its name hides it on some systems
@@ -152,6 +160,7 @@ KIND_SCRIPT_URL = "script.url"
 KIND_SCRIPT_RUNS_JS = "script.runs_js"  # path = the JS file run
 KIND_SCRIPT_RUNS_PYTHON = "script.runs_python"  # path = the file run; detail = what runs it
 KIND_SCRIPT_RUNS_FILE = "script.runs_file"  # path = a shell or other script file run
+KIND_SCRIPT_RUNS_NATIVE = "script.runs_native"  # detail = an extension module of the package
 KIND_SCRIPT_RUNS_UNREADABLE = "script.runs_unreadable"  # detail = package file not read
 KIND_SCRIPT_RUNS_EXTERNAL = "script.runs_external"  # detail = path outside the package
 KIND_IMPLICIT_GYP = "script.implicit_node_gyp"

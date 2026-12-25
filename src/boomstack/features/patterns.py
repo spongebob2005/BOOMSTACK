@@ -54,6 +54,32 @@ SENSITIVE_PATHS: tuple[str, ...] = (
 )
 _SENSITIVE_RE = re.compile("|".join(re.escape(p) for p in SENSITIVE_PATHS), re.IGNORECASE)
 
+# Download tools and download calls only: a URL on its own (printed by echo, say) is recorded but
+# is not a download.
+DOWNLOAD_RE = re.compile(
+    r"\b(?:curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|certutil|bitsadmin|nc|ncat|"
+    r"netcat|ftp|tftp|scp|start-bitstransfer|downloadstring|downloadfile|downloaddata|"
+    r"net\.webclient|urlopen|urlretrieve)\b|\bgit\s+(?:clone|fetch|pull)\b|/dev/(?:tcp|udp)/",
+    re.IGNORECASE,
+)
+# Output piped into an interpreter, a fetch run through command substitution, or PowerShell's
+# Invoke-Expression. Combined with a network fetch in the same command, this is download-and-run.
+EXEC_SINK_RE = re.compile(
+    r"\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|node|python[0-9.]*|perl|ruby|php|pwsh|powershell|"
+    r"iex|cmd)\b|\$\(\s*(?:curl|wget)\b|`\s*(?:curl|wget)\b|\b(?:iex|invoke-expression)\b",
+    re.IGNORECASE,
+)
+# A command that fetches something, in a text that may be about anything: a tool counts only where a
+# command starts, so that a sentence with "curl" in it does not. The tool can also be all there is,
+# as in ["curl", "-o", ...].
+_FETCH_RE = re.compile(
+    r"(?:^|[;&|(`'\"\n])[ \t]*+(?:sudo[ \t]++)?(?:[\w.:/\\-]*[/\\])?"
+    r"(?:(?:curl|wget|iwr|certutil|bitsadmin)(?:\.exe)?(?=[\s'\"]|$)|"
+    r"git[ \t]++(?:clone|fetch|pull)\b)"
+    r"|\b(?:invoke-webrequest|invoke-restmethod|start-bitstransfer|downloadstring|downloadfile|"
+    r"downloaddata|net\.webclient)\b|/dev/(?:tcp|udp)/",
+    re.IGNORECASE,
+)
 _BASE64_RE = re.compile(r"[A-Za-z0-9+/]+={0,2}")
 MIN_BASE64_CHARS = 24
 # Longer strings are almost always embedded assets (fonts, images); checking them costs time and
@@ -76,6 +102,18 @@ def url_hosts(text: str) -> list[str]:
 
 def sensitive_paths(text: str) -> list[str]:
     return [m.group(0) for m in _SENSITIVE_RE.finditer(text)]
+
+
+def download_commands(text: str) -> list[str]:
+    """The lines that hold a shell command which downloads something and runs it."""
+    if not EXEC_SINK_RE.search(text):
+        return []
+    lines = (line for line in text.splitlines() if EXEC_SINK_RE.search(line))
+    return [line for line in lines if DOWNLOAD_RE.search(line)]
+
+
+def has_fetch_command(text: str) -> bool:
+    return bool(_FETCH_RE.search(text))
 
 
 def is_base64_payload(value: str) -> bool:

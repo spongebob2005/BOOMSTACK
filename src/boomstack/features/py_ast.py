@@ -25,9 +25,8 @@ from tree_sitter import Language, Node
 
 from ..deadline import NO_DEADLINE, Deadline, OutOfTime
 from .encoded import binary_payload, encoded_payload, hides_text_in_escapes
-from .patterns import public_ipv4_literals, sensitive_paths
 from .py_flow import CALLED, CALLED_EMPTY, ITEM, RELATIVE, Chain, NameFlow, Use
-from .py_lookups import Lookups, name_of
+from .py_lookups import Lookups, name_of, signs_in_text
 from .py_names import CAPABILITIES, plain_name
 from .py_outline import TOP, Decorated, Outline
 from .py_paths import JOINING, MAX_PATH_CHARS, FileRun
@@ -38,12 +37,12 @@ from .schema import (
     KIND_PY_DYNAMIC_CODE,
     KIND_PY_DYNAMIC_NAME,
     KIND_PY_ESCAPED_TEXT,
+    KIND_PY_FETCH_COMMAND,
     KIND_PY_HIDDEN_NAME,
     KIND_PY_IMPORT,
-    KIND_PY_IP,
     KIND_PY_NAME,
     KIND_PY_PAYLOAD,
-    KIND_PY_SENSITIVE_PATH,
+    KIND_PY_REMOTE_CODE,
     Capability,
     Observation,
 )
@@ -149,6 +148,16 @@ _NAME_KINDS = {
 # A program that does one of these can run a file that it names.
 _CAN_RUN = frozenset({Capability.PROCESS, Capability.DYNAMIC_CODE})
 _DYNAMIC = frozenset({Capability.DYNAMIC_NAME, Capability.DYNAMIC_CODE})
+# These run code only if somebody has put it into the data. Pickling something and loading it again
+# is common in tests, in one line.
+_LOADS_DATA_RE = re.compile(r"_?c?pickle\b|shelve\b", re.IGNORECASE)
+# What runs something, and what gets it from elsewhere.
+_REMOTE = (
+    (Capability.DYNAMIC_CODE, Capability.NETWORK),
+    (Capability.PROCESS, Capability.REMOTE_COMMAND),
+)
+# "curl" is also a licence, a function in mathematics and a word that syntax highlighters list.
+_WORD_RE = re.compile(r"""[A-Za-z]{0,2}(["'])\w+\1""")
 _CHANGES_PATH_RE = re.compile(
     r"\bsys\s*+\.\s*+path\s*+[.\[=+]|\bfrom\s++sys\s++import\b[^\n]*\bpath\b"
     r"|\baddsitedir\b|\baddpackage\b|\bzipimport\b|\bpath_hooks\b|\bmeta_path\b|\b__path__\b"
@@ -223,6 +232,7 @@ class PythonAnalysis:
         block shows each of its capabilities at least once. If not, ways to run a command in
         functions that nobody calls could keep the one that matters out of the report.
         """
+        self._find_remote_code()
         counts: dict[tuple[str, str, bool], int] = {}
         shown: set[tuple[int, Capability]] = set()
         capabilities: set[Capability] = set()
@@ -249,6 +259,19 @@ class PythonAnalysis:
         if not (self.can_run_files or self.changes_path):
             self.named_files = frozenset()
         self._found.clear()
+
+    def _find_remote_code(self) -> None:
+        """One line that both gets something and runs it, such as ``exec(urlopen(u).read())`` or
+        ``os.system("curl https://... | sh")``."""
+        uses: dict[int, dict[Capability, tuple[str, str]]] = {}
+        for (kind, row, detail), (excerpt, capability) in self._found.items():
+            if kind != KIND_PY_IMPORT and not _LOADS_DATA_RE.match(detail):
+                uses.setdefault(row, {}).setdefault(capability, (detail, excerpt))
+        for row, found in uses.items():
+            for runs, gets in _REMOTE:
+                if runs in found and gets in found:
+                    detail, excerpt = found[runs]
+                    self.add(KIND_PY_REMOTE_CODE, row, excerpt, detail, Capability.REMOTE_CODE)
 
 
 def analyse_python(
@@ -304,11 +327,13 @@ def _add_names(
             result.add(kind, row, excerpts[row], name, capability)
 
 
-def _check_text(result: PythonAnalysis, text: str, row: int, excerpts: Excerpts) -> None:
-    for address in public_ipv4_literals(text):
-        result.add(KIND_PY_IP, row, excerpts[row], address, Capability.IP_LITERAL)
-    for path in sensitive_paths(text):
-        result.add(KIND_PY_SENSITIVE_PATH, row, excerpts[row], path, Capability.SENSITIVE_PATH)
+def _check_text(
+    result: PythonAnalysis, text: str, row: int, excerpts: Excerpts, is_word: bool = False
+) -> None:
+    for kind, detail, capability in signs_in_text(text):
+        if is_word and kind == KIND_PY_FETCH_COMMAND and text.isidentifier():
+            continue
+        result.add(kind, row, excerpts[row], detail, capability)
 
 
 def _check_hiding(result: PythonAnalysis, written: str, row: int, excerpts: Excerpts) -> None:
@@ -406,6 +431,7 @@ class _Walk:
         # Nodes that only say what something is: types, base classes and keys.
         self._not_run: set[int] = set()
         self._opened: set[int] = set()  # what "with" gives a name to
+        self._words: set[int] = set()  # strings that are one word of many, or a key and its value
         self._can_be_main = re.search(r"\b__name__\s*+=[^=]", text) is None
         self.strings = self.lookups.strings
         self.code: PythonCode  # the one that is being walked
@@ -840,6 +866,7 @@ class _Walk:
         how = self._how.pop(node.id, Use.NAMED)
         base = node.child_by_field_name("value")
         keys = node.children_by_field_name("subscript")
+        self._words.update(key.id for key in keys)
         if base is None:
             return node.named_children
         self._how.setdefault(base.id, Use.BOUND)
@@ -950,7 +977,7 @@ class _Walk:
         value = "".join(text)
         if is_read:
             self.lookups.paths.text(value)
-            _check_text(self.result, value, row, self.excerpts)
+            _check_text(self.result, value, row, self.excerpts, node.id in self._words)
             if known := _DOTTED_NAMES.get(value):
                 self.names.report(known, row)
             if _IMPORT_CALL_RE.search(value) or (self.sets_annotations and "(" in value):
@@ -1007,6 +1034,19 @@ class _Walk:
         """Names variables without reading them."""
         return []
 
+    def _pair(self, node: Node) -> list[Node]:
+        self._words.update(child.id for child in node.named_children)
+        return node.named_children
+
+    def _sequence(self, node: Node) -> list[Node]:
+        items = [child for child in node.named_children if child.type != "comment"]
+        # The rest of a command may be added to a list that only has its first word.
+        if len(items) > 1 and all(
+            item.type == "string" and _WORD_RE.fullmatch(self.code.text(item)) for item in items
+        ):
+            self._words.update(item.id for item in items)
+        return node.named_children if node.type == "set" else self._character_codes(node)
+
     def _character_codes(self, node: Node) -> list[Node]:
         """``[105, 109, 112, ...]``: a text with its letters written as numbers."""
         children = node.named_children
@@ -1041,7 +1081,8 @@ _VISITS: Mapping[str, Callable[[_Walk, Node], list[Node]]] = {
     "if_statement": _Walk._if,
     "with_statement": _Walk._with,
     "decorated_definition": _Walk._decorated,
-    **dict.fromkeys(("list", "tuple"), _Walk._character_codes),
+    **dict.fromkeys(("list", "tuple", "set"), _Walk._sequence),
+    "pair": _Walk._pair,
     **dict.fromkeys(("function_definition", "class_definition"), _Walk._definition),
     **dict.fromkeys(("parameters", "lambda_parameters"), _Walk._parameters),
     **dict.fromkeys(("as_pattern_target", "case_pattern"), _Walk._open_target),
