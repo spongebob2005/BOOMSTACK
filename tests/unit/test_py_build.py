@@ -1,5 +1,7 @@
 """What counts was observed by building such packages with each tool."""
 
+import time
+
 import pytest
 
 from boomstack.features.py_build import build_plan, read_entry_points
@@ -114,6 +116,14 @@ ATTR = "[tool.setuptools.dynamic]\nversion = {attr = "
                 "p.py": "",
             },
             [("setuptools attr", "p.py", "code/p.py")],
+        ),
+        (
+            {
+                "pyproject.toml": ATTR
+                + '"p.V"}\n[tool.setuptools]\npackage-dir = {"" = "./code/"}',
+                "code/p.py": "",
+            },
+            [("setuptools attr", "code/p.py")],
         ),
         (
             {
@@ -261,6 +271,83 @@ def test_the_files_that_a_build_runs(files, expected):
     assert steps(files) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # setuptools fills in references, for which capitals make a difference.
+        ("[DEFAULT]\nh = b\n[options]\ncmdclass = x = %(h)s.C", "setuptools command"),
+        ("[DEFAULT]\nH = b\nh = a\n[options]\ncmdclass = x = %(H)s.C", "setuptools command"),
+        ("[DEFAULT]\ng = b\nh = %(g)s\n[metadata]\nversion = attr: %(h)s.V", "setuptools attr"),
+        ("[metadata]\nh = b\nversion = attr: %(h)s.V", "setuptools attr"),
+        # Any spelling of a name will do, and then it can have two values.
+        ("[options]\nCmdClass = x = b.C\ncmdclass = x = a.C", "setuptools command"),
+        ("[options]\npackage-dir = = lib\ncmdclass = x = c.C", "setuptools command"),
+        ("[global]\ncommand-packages = d", "setuptools command package"),
+        # Read by pbr
+        ("[global]\nsetup-hooks =\n  a.f\n  b.f", "pbr setting"),
+        ("[global]\ncommands = b.C", "pbr setting"),
+    ],
+)
+def test_what_setup_cfg_names_is_read_as_setuptools_does(text, expected):
+    files = {"a.py": "", "b.py": "", "lib/c.py": "", "d/e.py": ""}
+    found = plan({**files, "setup.cfg": text})
+    assert found.unread == []
+    named = {(step.what, path) for step in found.steps for path in step.files}
+    assert {path for what, path in named if what == expected} & {"b.py", "lib/c.py", "d/e.py"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[options]\ncmdclass = 100%\n",
+        "[options]\ncmdclass = %(unknown)s\n",
+        "[options]\ncmdclass = %(cmdclass)s%(cmdclass)s\n",  # it refers to itself
+        "[options]\ncmdclass = %%(h)s\n",
+        "[other]\nx = %(y)s\n",
+    ],
+)
+def test_references_that_lead_nowhere_are_no_problem(text):
+    assert plan({"setup.cfg": text}).unread == []
+
+
+def test_settings_that_grow_without_end_are_not_read():
+    lines = [f"a{n} = {f'%(a{n + 1})s' * 1000}\n" for n in range(9)]
+    text = f"[DEFAULT]\n{''.join(lines)}a9 = {'x' * 1000}\n[options]\ncmdclass = %(a0)s\n"
+    assert plan({"setup.cfg": text}).unread == ["setup.cfg"]
+
+
+def test_many_values_that_grow_a_little_are_not_read_either():
+    values = "".join(f"a{n} = %(long)s\n" for n in range(20))
+    text = f"[options]\nlong = {'x' * 100_000}\ncmdclass\n{values}"
+    assert plan({"setup.cfg": text}).unread == ["setup.cfg"]
+    assert plan({"setup.cfg": text.replace("%(long)s", "x" * 100_000)}).unread == []
+
+
+def test_many_tables_do_not_keep_a_file_out_of_the_build():
+    hook = '[tool.hatch.build.hooks.custom]\npath = "h.py"\n'
+    more = "".join(f"[tool.hatch.build.a{n}]\n" for n in range(20_000))
+    files = {"pyproject.toml": backend(HATCH, hook + more), "h.py": ""}
+    assert steps(files) == [("hatch build hook", "h.py")]
+
+
+def test_many_folders_do_not_keep_a_file_out_of_the_build():
+    folders = [f"d{n}" for n in range(60)]
+    named = "".join(f" {name}={name}\n" for name in folders)
+    files = {f"{name}/x.py": "" for name in folders}
+    files["setup.cfg"] = f"[options]\npackage_dir=\n{named}cmdclass = a = last:B\n"
+    assert ("setuptools command", "d59/last.py") in steps(files | {"d59/last.py": ""})
+
+
+def test_folders_and_objects_that_the_package_does_not_have_take_no_time():
+    folders = ",".join(f'"d{n}"' for n in range(10_000))
+    objects = "".join(f'a{n} = "m{n}:f"\n' for n in range(10_000))
+    settings = f"[tool.hatch.version]\nsource = 'code'\nsearch-paths = [{folders}]\n"
+    text = backend(HATCH, f"{settings}[tool.hatch.metadata]\n{objects}")
+    started = time.perf_counter()
+    plan({"pyproject.toml": text})
+    assert time.perf_counter() - started < 10  # well under a second; minutes if each tries each
+
+
 def test_a_step_says_where_it_comes_from_and_what_it_uses():
     files = {"setup.cfg": "[options]\ncmdclass =\n  x = p.c.K", "p/__init__.py": "", "p/c.py": ""}
     (step,) = plan(files).steps
@@ -318,6 +405,8 @@ def test_a_version_that_is_a_constant_is_marked_as_such():
         ({"pyproject.toml": "a = = 1"}, "pyproject.toml"),
         ({"hatch.toml": "[" * 10_000}, "hatch.toml"),
         ({"setup.cfg": "no section"}, "setup.cfg"),
+        # For this one, Python up to 3.12 raises an error that is not among those it documents.
+        ({"setup.cfg": "[metadata]\nno value\n    = src"}, "setup.cfg"),
     ],
 )
 def test_settings_that_cannot_be_read_are_listed(files, source):
@@ -330,6 +419,7 @@ def test_settings_that_cannot_be_read_are_listed(files, source):
         ("t", "backend-path = [1]"),
         (HATCH, "[tool.hatch.build.hooks]\ncustom = 1"),
         (HATCH, '[tool.hatch.version]\nsource = "code"\npath = 1'),
+        (HATCH, '[tool.hatch.version]\nsource = "code"\nsearch-paths = [1, {}]'),
         (PDM, "[tool.pdm.build]\ncustom-hook = 1"),
         (FLIT, '[project]\nname = "a"\ndynamic = 1'),
         ("setuptools.build_meta", ATTR + "1}"),

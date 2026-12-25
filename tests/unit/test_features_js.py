@@ -126,9 +126,10 @@ def test_every_capability_is_recognised_in_javascript():
     from boomstack.features import js_ast
 
     known = {*js_ast._MODULE_CAPABILITIES.values(), *js_ast._KIND_CAPABILITIES.values()}
-    # Only recognised in Python so far. An install script that downloads and runs something is
-    # found in the script itself.
-    assert known == set(Capability) - {Capability.REMOTE_CODE, Capability.REMOTE_COMMAND}
+    # Only recognised in Python. An install script that downloads and runs something is found in
+    # the script itself.
+    only_python = {Capability.REMOTE_CODE, Capability.REMOTE_COMMAND, Capability.STARTUP_FILE}
+    assert known == set(Capability) - only_python
 
 
 @pytest.mark.parametrize("use_tree", [True, False])

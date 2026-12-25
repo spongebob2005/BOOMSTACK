@@ -83,8 +83,19 @@ _FETCH_RE = re.compile(
     r"downloaddata|net\.webclient)\b|/dev/(?:tcp|udp)/",
     re.IGNORECASE,
 )
+# "pip install ." builds what is there already.
+_INSTALL_RE = re.compile(
+    r"(?:\b(?:pip[0-9.]*|conda|mamba|npm|pipx)(?:\.exe)?|-m[ \t]++pip|\buv(?:[ \t]++pip)?)[ \t]++"
+    r"(?:install|add|i)(?:[ \t]++-\S++)*+[ \t]++(?![.~/\\-])\S|\beasy_install[ \t]++\w",
+    re.IGNORECASE,
+)
+# What Python loads from the folder of installed packages whenever it starts.
+_STARTUP_NAME_RE = re.compile(
+    r"(?:[\w.-]*\.(?:pth|start)|(?:site|user)customize\.py)\Z", re.IGNORECASE
+)
 _BASE64_RE = re.compile(r"[A-Za-z0-9+/]+={0,2}")
 MIN_BASE64_CHARS = 24
+_MAX_FILE_NAME = 100
 # Longer strings are almost always embedded assets (fonts, images); checking them costs time and
 # finds nothing the shorter test would not.
 _MAX_BASE64_CHARS = 1_000_000
@@ -120,6 +131,17 @@ def download_commands(text: str) -> list[str]:
 
 def has_fetch_command(text: str) -> bool:
     return bool(_FETCH_RE.search(text))
+
+
+def installs_packages(command: str) -> bool:
+    """Whether a shell command installs packages that are not part of this one."""
+    return bool(_INSTALL_RE.search(command))
+
+
+def startup_name(text: str) -> str:
+    """The name of a start-up file of Python at the end of a path, or ""."""
+    match = _STARTUP_NAME_RE.search(text[-_MAX_FILE_NAME:])
+    return match.group(0) if match else ""
 
 
 def is_base64_payload(value: str) -> bool:

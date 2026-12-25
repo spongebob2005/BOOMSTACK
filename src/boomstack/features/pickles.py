@@ -13,17 +13,23 @@ import re
 import struct
 import sys
 from collections.abc import Callable
+from itertools import pairwise
 from typing import NamedTuple
+
+from .py_names import CAPABILITIES, known_name
+from .schema import Capability
 
 # Whether the package has a module with this dotted name.
 HasModule = Callable[[str], bool]
 
 PICKLE = "pickle"
+_HARMFUL = frozenset({Capability.PROCESS, Capability.NETWORK, Capability.DYNAMIC_CODE})
 OWN_PICKLE = "pickle of its own classes"
 
 _START_RE = re.compile(rb"\x80[\x00-\x05]")
 # The first formats are plain text without a mark at the start. They name a function on two lines.
-_NAME_RE = re.compile(rb"[ci]([A-Za-z_][\w.]{0,100}+)\n[A-Za-z_][\w.]{0,100}+\n")
+_NAME_RE = re.compile(rb"[ci]([A-Za-z_][\w.]{0,100}+)\n([A-Za-z_][\w.]{0,100}+)\n")
+_SHORT_TEXT_RE = re.compile(rb"\x8c(.)([\w.]{1,100}+)", re.DOTALL)
 _STACK_NAME = b"\x93"  # the later way: it takes the two texts before it
 _CALL_RE = re.compile(rb"[t)\x85-\x87]R")
 _MODULE_RE = re.compile(r"[^\W\d]\w*(?:\.[^\W\d]\w*)*")
@@ -78,7 +84,7 @@ def read_pickle(data: bytes, has_module: HasModule) -> Pickle:
         # like one, so the name has to be one that exists.
         modules = {name.partition(" ")[0].partition(".")[0] for name in names if has_calls}
         if _CALL_RE.search(rest):
-            modules |= {name.partition(b".")[0].decode() for name in _NAME_RE.findall(rest)}
+            modules |= {name.partition(b".")[0].decode() for name, _ in _NAME_RE.findall(rest)}
         return _NONE if modules.isdisjoint(_MODULES_OF_PYTHON) else _FOREIGN
     elif not has_calls:
         return _NONE
@@ -88,6 +94,26 @@ def read_pickle(data: bytes, has_module: HasModule) -> Pickle:
     calls = [f"from {module} import {name}\n{name}()\n" for module, name in own]
     # In the older format, all it holds can be read in the source.
     return Pickle(OWN_PICKLE if is_marked else "", "".join([*calls, repr(texts)]))
+
+
+def harmful_call(data: bytes) -> str:
+    """A function that the pickle calls and that runs something or reaches outside, or ""."""
+    if _START_RE.match(data) is None and not _NAME_RE.search(data):
+        return ""
+    names, _, has_calls, rest = _read(data)
+    if rest:
+        # After an error or too many steps, two texts in a row can be a module and a name.
+        texts = [text[: length[0]] for length, text in _SHORT_TEXT_RE.findall(rest)]
+        pairs = [*_NAME_RE.findall(rest), *pairwise(texts)]
+        names |= {f"{module.decode()} {name.decode()}" for module, name in pairs}
+        has_calls |= _CALL_RE.search(rest) is not None
+    for name in sorted(names) if has_calls else ():
+        parts = name.replace("__builtin__ ", "builtins ").replace(" ", ".").split(".")
+        module = "os" if parts[0] in ("posix", "nt") else parts[0]
+        known = known_name([module, *parts[1:]])
+        if known and (CAPABILITIES[known] in _HARMFUL or module in ("os", "shutil")):
+            return ".".join(parts)
+    return ""
 
 
 def _is_own(name: str, has_module: HasModule) -> bool:

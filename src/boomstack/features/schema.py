@@ -75,6 +75,7 @@ class Capability(StrEnum):
     DYNAMIC_NAME = "dynamic_name"  # load or look up something by a name put together at run time
     IP_LITERAL = "ip_literal"  # name a public address
     SENSITIVE_PATH = "sensitive_path"  # name a credential or shell start-up file
+    STARTUP_FILE = "startup_file"  # name a file that Python runs whenever it starts
     MANGLED_NAMES = "mangled_names"  # names only an obfuscator produces
     ESCAPED_TEXT = "escaped_text"  # text hidden as byte escapes
     ENCODED_PAYLOAD = "encoded_payload"  # a block of encoded text or code
@@ -130,6 +131,7 @@ KIND_PY_IMPORT = "py.import"  # detail = the known name it covers, e.g. "subproc
 KIND_PY_NAME = "py.name"  # a use; detail as above, e.g. "os.system"
 KIND_PY_IP = "py.ip_literal"
 KIND_PY_SENSITIVE_PATH = "py.sensitive_path"
+KIND_PY_STARTUP_NAME = "py.startup_name"  # detail = the name of the file, e.g. "demo.pth"
 KIND_PY_DYNAMIC_CODE = "py.dynamic_code"  # detail = what runs it, e.g. "builtins.exec"
 KIND_PY_DYNAMIC_NAME = "py.dynamic_name"  # detail = e.g. "builtins.getattr"
 KIND_PY_HIDDEN_NAME = "py.hidden_name"  # detail = the name behind it
@@ -147,6 +149,8 @@ KIND_PY_ARCHIVED_CODE = "py.archived_code"  # modules can be loaded from detail,
 KIND_PY_REPLACES = "py.replaces"  # detail = what it takes the place of, e.g. "the command pip"
 KIND_PY_LOADED_BY = "py.loaded_by"  # detail = the program that loads it without being told to
 KIND_PY_HIDDEN_FILE = "py.hidden_file"  # its name hides it on some systems
+KIND_PY_OTHER_BUILD = "py.other_build"  # detail = the tool that runs files of its own kind
+KIND_PY_REPOSITORY = "py.repository"  # settings of git and others, which can name commands
 
 # Install-script observations; detail = hook name
 KIND_HOOK = "script.hook"

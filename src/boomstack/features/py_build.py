@@ -12,22 +12,29 @@ import posixpath
 import re
 import sys
 import tomllib
-from collections.abc import Iterator, Mapping
+from collections import defaultdict
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..models import ArchiveFile
+from .other_builds import NATIVE_BACKENDS, PYTHON_BACKENDS
+from .py_settings import (
+    SettingCode,
+    call_in,
+    commands_in,
+    commands_of_repository,
+    objects_in,
+    repositories,
+    tables_of_hatch,
+    tables_that_call,
+)
 from .python_files import PythonFiles
 
-_LEGACY = "setuptools.build_meta:__legacy__"
+_SETUPTOOLS = "setuptools.build_meta"
+_LEGACY = f"{_SETUPTOOLS}:__legacy__"
 # Tools that do not run setup.py. Any other one may use setuptools underneath.
-_RUN_NO_SETUP = frozenset(
-    {
-        *("hatchling.build", "flit_core.buildapi", "flit.buildapi", "pdm.backend", "uv_build"),
-        *("poetry.core.masonry.api", "poetry.masonry.api"),
-        *("maturin", "mesonpy", "scikit_build_core.build"),
-    }
-)
+_RUN_NO_SETUP = (PYTHON_BACKENDS | NATIVE_BACKENDS) - {_SETUPTOOLS}
 # setuptools loads what installed packages name for these, and takes the metadata that lies in the
 # folder it builds in for such a package.
 SETUPTOOLS_GROUPS = frozenset(
@@ -41,9 +48,17 @@ _USED_BY_SETUPTOOLS = (sys.stdlib_module_names - {"test"}) | {
     *("setuptools", "pkg_resources", "wheel", "packaging")
 }
 _METADATA_FOLDERS = (".egg-info", ".dist-info")
-_MAX_TABLES = 10_000
 _ADDRESS_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{1,20}:/")  # "name @ https://...", "git+ssh://..."
-_INDEX_OPTIONS = ("index_url", "index-url", "find_links", "find-links")
+_INI_SECTIONS = ("options", "metadata", "global", "easy_install")
+_REFERENCE_RE = re.compile(r"%\(([^()]*+)\)s")
+_MAX_FOLDERS = 50  # to look in one by one
+_MAX_REFERENCE_DEPTH = 10  # as in configparser
+_MAX_FILLED_CHARS = 1_000_000
+# Their "root" is the folder in which they call git.
+_TABLES_WITH_ROOT = (
+    *(("setuptools_scm",), ("setuptools-scm",), ("vcs-versioning",)),
+    ("hatch", "version", "raw-options"),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +85,10 @@ class BuildPlan:
     unread: list[str] = field(default_factory=list)  # settings that a tool may still read
     # What the build fetches from somewhere else than the package index, by the file that says so.
     external: list[tuple[str, str]] = field(default_factory=list)
+    code: list[SettingCode] = field(default_factory=list)  # that no Python file shows
+    repositories: list[str] = field(default_factory=list)  # folders with their settings
+    # What runs files that are not in Python, or is not known, by the file that says so.
+    other_tools: list[tuple[str, str]] = field(default_factory=list)
     uses_setuptools: bool = False
 
 
@@ -78,10 +97,14 @@ def build_plan(files: PythonFiles) -> BuildPlan:
     for settings, path in _tomls(files, "pyproject.toml", plan):
         plan.pyproject = settings  # of copies in one archive, an installer keeps the last
         _add_settings(plan, files, settings, path)
+        _add_calls(plan, files, tables_that_call(settings), path)
     for settings, path in _tomls(files, "hatch.toml", plan):
         _hatch(plan, files, settings, path)
+        _add_calls(plan, files, tables_of_hatch(settings), path)
     if plan.uses_setuptools:
         _setuptools_files(plan, files)
+    _add_repositories(plan, files)
+    plan.code = list(dict.fromkeys(plan.code))
     plan.steps = list(dict.fromkeys(plan.steps))
     return plan
 
@@ -95,16 +118,48 @@ def _add_settings(
     _add_external(plan, path, build.get("requires"))
     folders = build.get("backend-path")
     if isinstance(folders, list):
-        inside = [posixpath.normpath(f) for f in folders if isinstance(f, str)]
-        inside = ["" if folder == "." else folder for folder in inside]
-        plan.folders += inside
+        inside = [_inside(folder) for folder in folders if isinstance(folder, str)]
+        _add_folders(plan, files, inside)
         _add_object(plan, files, "build-backend", path, backend, inside)
     if backend == _LEGACY:
         _taken_modules(plan, files)
-    if backend.partition(":")[0] not in _RUN_NO_SETUP:
+    module = backend.partition(":")[0].strip()
+    if module not in PYTHON_BACKENDS and not isinstance(folders, list):
+        plan.other_tools.append((path, module))
+    if _table(settings, "tool", "setuptools-rust"):
+        plan.other_tools.append((path, "setuptools_rust"))
+    if module not in _RUN_NO_SETUP:
         _setuptools(plan, files, _table(settings, "tool", "setuptools"), path)
     _hatch(plan, files, _table(settings, "tool", "hatch"), path)
     _other_tools(plan, files, settings, path)
+
+
+def _add_folders(plan: BuildPlan, files: PythonFiles, folders: Iterable[str]) -> None:
+    """Settings can name any number of folders. Keep those that the package has."""
+    found = files.existing(map(_inside, folders))
+    plan.folders = list(dict.fromkeys([*plan.folders, *found]))
+
+
+def _inside(folder: str) -> str:
+    folder = posixpath.normpath(folder.replace("\\", "/"))
+    return "" if folder == "." else folder
+
+
+def _add_calls(plan: BuildPlan, files: PythonFiles, tables: list[object], path: str) -> None:
+    for table in tables:
+        for found in objects_in(table):
+            folders = plan.folders if found.folder is None else [_inside(found.folder)]
+            _add_object(plan, files, "function in the settings", path, found.name, folders)
+        plan.code += commands_in(table, path)
+
+
+def _add_repositories(plan: BuildPlan, files: PythonFiles) -> None:
+    tool = _table(plan.pyproject or {}, "tool")
+    folders = (_table(tool, *name).get("root") for name in _TABLES_WITH_ROOT)
+    named = frozenset(_inside(folder) for folder in folders if isinstance(folder, str))
+    plan.repositories = repositories(files, named)
+    for folder in plan.repositories:
+        plan.code += commands_of_repository(files, folder)
 
 
 def _taken_modules(plan: BuildPlan, files: PythonFiles) -> None:
@@ -128,6 +183,11 @@ def _hatch(plan: BuildPlan, files: PythonFiles, settings: Mapping[str, Any], pat
     version = _table(settings, "version")
     if version.get("source") == "code" and isinstance(version.get("path"), str):
         _add_file(plan, files, "hatch version", path, version["path"])
+        search_paths = version.get("search-paths")
+        if isinstance(search_paths, list):
+            _add_folders(plan, files, (f for f in search_paths if isinstance(f, str)))
+        if isinstance(expression := version.get("expression"), str):
+            plan.code.append(SettingCode("hatch version", path, "expression", expression))
 
 
 def _other_tools(
@@ -141,8 +201,9 @@ def _other_tools(
         if _table(pdm, "build").get("run-setuptools"):
             plan.uses_setuptools = True
         getter = _table(pdm, "version").get("getter")
-        if isinstance(getter, str):
-            _add_object(plan, files, "pdm version", path, getter, plan.folders)
+        if isinstance(getter, str) and (call := call_in(getter, path)):
+            plan.code.append(call)
+            _add_object(plan, files, "pdm version", path, getter.partition("(")[0], plan.folders)
 
     script = _table(settings, "tool", "poetry").get("build")
     if isinstance(script, dict):
@@ -178,8 +239,7 @@ def _setuptools(
     plan: BuildPlan, files: PythonFiles, settings: Mapping[str, Any], path: str
 ) -> None:
     plan.uses_setuptools = True
-    for folder in _strings_in(settings.get("package-dir")):
-        plan.folders.append(folder)
+    _add_folders(plan, files, _strings_in(settings.get("package-dir")))
     for command in _strings_in(settings.get("cmdclass")):
         _add_object(plan, files, "setuptools command", path, command, plan.folders)
     for name in _values_of(_table(settings, "dynamic"), "attr"):
@@ -196,18 +256,25 @@ def _setuptools_files(plan: BuildPlan, files: PythonFiles) -> None:
         if config is None:
             plan.unread.append(copy.path)
             continue
-        options = config["options"] if config.has_section("options") else {}
-        _add_external(plan, copy.path, re.split(r"[\n;]", options.get("setup_requires") or ""))
-        for name in _INDEX_OPTIONS:  # setuptools passes these on to pip
-            addresses = config.get("easy_install", name, fallback="") or ""
-            _add_external(plan, copy.path, addresses.split())
-        for line in _pairs(options.get("package_dir")):
-            plan.folders.append(line)
-        for command in _pairs(options.get("cmdclass")):
-            _add_object(plan, files, "setuptools command", copy.path, command, plan.folders)
-        version = config.get("metadata", "version", fallback="") or ""
-        if version.strip().startswith("attr:"):
-            _add_attribute(plan, files, copy.path, version.partition(":")[2].strip())
+        for needed in config["options", "setup_requires"]:
+            _add_external(plan, copy.path, re.split(r"[\n;]", needed))
+        for name in ("index_url", "find_links"):  # setuptools passes these on to pip
+            for addresses in config["easy_install", name]:
+                _add_external(plan, copy.path, addresses.split())
+        for folders in config["options", "package_dir"]:
+            _add_folders(plan, files, _pairs(folders))
+        for commands in config["options", "cmdclass"]:
+            for command in _pairs(commands):
+                _add_object(plan, files, "setuptools command", copy.path, command, plan.folders)
+        for packages in config["global", "command_packages"]:
+            _add_command_packages(plan, files, copy.path, packages.split(","))
+        for name in ("setup_hooks", "commands"):  # read by pbr, which adds them to setuptools
+            for objects in config["global", name]:
+                for line in filter(None, map(str.strip, objects.splitlines())):
+                    _add_object(plan, files, "pbr setting", copy.path, line, plan.folders)
+        for version in config["metadata", "version"]:
+            if version.strip().startswith("attr:"):
+                _add_attribute(plan, files, copy.path, version.partition(":")[2].strip())
 
     for installed in files.paths():
         folder, _, name = installed.partition("/")
@@ -227,6 +294,27 @@ def _add_external(plan: BuildPlan, source: str, needed: object) -> None:
 def _add_file(plan: BuildPlan, files: PythonFiles, what: str, source: str, script: str) -> None:
     found = files.spelled(posixpath.normpath(script.replace("\\", "/")))
     plan.steps.append(BuildStep(what, source, script, (found,) if found else ()))
+
+
+def _add_command_packages(
+    plan: BuildPlan, files: PythonFiles, source: str, packages: list[str]
+) -> None:
+    """Any module in one of these packages can be a command, which an alias can make the build
+    run."""
+    names = {
+        posixpath.normpath(name.strip().replace(".", "/")).casefold(): name.strip()
+        for name in packages
+        if name.strip()
+    }
+    folders = {folder.casefold() for folder in plan.folders}
+    for path in filter(files.is_source, files.paths()):
+        folder = posixpath.dirname(path).casefold()
+        starts = [0, *(at + 1 for at, char in enumerate(folder) if char == "/")]
+        for start in starts:
+            package = names.get(folder[start:])
+            if package and folder[: max(start - 1, 0)] in folders:
+                step = BuildStep("setuptools command package", source, package, (path,))
+                plan.steps.append(step)
 
 
 def _add_attribute(plan: BuildPlan, files: PythonFiles, source: str, name: str) -> None:
@@ -254,7 +342,8 @@ def _add_module(
     parts: tuple[str, ...],
     folders: list[str],
 ) -> None:
-    found = files.find_module(parts, folders) if all(parts) else []
+    is_many = len(folders) > _MAX_FOLDERS
+    found = files.find_module(parts, folders[:_MAX_FOLDERS], anywhere=is_many) if all(parts) else []
     if not found and step.what != "build-backend":
         return  # it is in a package that the build installs first
     plan.steps.append(
@@ -300,13 +389,46 @@ def _tomls(files: PythonFiles, path: str, plan: BuildPlan) -> list[tuple[dict[st
     return found or [({}, path)]
 
 
-def _ini(copy: ArchiveFile) -> configparser.RawConfigParser | None:
+def _ini(copy: ArchiveFile) -> Mapping[tuple[str, str], list[str]] | None:
+    """The values in "setup.cfg" by section and name, or None if they cannot be read.
+
+    setuptools fills in ``%(name)s`` and takes "Package-Dir" for "package_dir", so a name can have
+    more than one value.
+    """
     parser = configparser.RawConfigParser(strict=False, allow_no_value=True)
+    parser.optionxform = str
     try:
         parser.read_string((copy.text or "").removeprefix("\ufeff"))
-    except configparser.Error:
+    except (configparser.Error, AttributeError):
+        # Up to Python 3.12, the second is raised for a line that continues an option without a
+        # value.
         return None
-    return parser
+    found: dict[tuple[str, str], list[str]] = defaultdict(list)
+    room = _MAX_FILLED_CHARS
+    for section in filter(parser.has_section, _INI_SECTIONS):
+        values = {name: value or "" for name, value in parser.items(section)}
+        for name, value in values.items():
+            filled = _filled(value, values, room)
+            if filled is None:
+                return None
+            room -= len(filled) if filled != value else 0
+            found[section, name.lower().replace("-", "_")].append(filled)
+    return found
+
+
+def _filled(value: str, values: Mapping[str, str], room: int) -> str | None:
+    """``value`` with the other values it refers to, or None if it gets too long. References can
+    grow without end, as each of ten can hold the next one a thousand times."""
+    if "%" not in value:
+        return value
+    for _ in range(_MAX_REFERENCE_DEPTH):
+        names = _REFERENCE_RE.findall(value)
+        if not names:
+            break
+        if len(value) + sum(len(values.get(name, "")) for name in names) > room:
+            return None
+        value = _REFERENCE_RE.sub(lambda match: values.get(match[1], ""), value)
+    return value.replace("%%", "%")
 
 
 def _table(settings: Mapping[str, Any], *names: str) -> Mapping[str, Any]:
@@ -324,9 +446,7 @@ def _backend_is(settings: Mapping[str, Any], start: str) -> bool:
 def _values_of(settings: Mapping[str, Any], name: str) -> Iterator[Any]:
     """Every value with this name, however deep it is in the tables."""
     pending: list[Mapping[str, Any]] = [settings]
-    for _ in range(_MAX_TABLES):
-        if not pending:
-            return
+    while pending:
         for key, value in pending.pop().items():
             if key == name:
                 yield value

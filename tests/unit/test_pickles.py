@@ -1,17 +1,19 @@
 """What a pickle can do is read from its steps. None of the pickles in here is ever loaded."""
 
 import builtins
+import collections
 import copyreg
 import os
 import pickle
 import pickletools
+import platform
 import time
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from boomstack.features.pickles import OWN_PICKLE, PICKLE, read_pickle
+from boomstack.features.pickles import OWN_PICKLE, PICKLE, harmful_call, read_pickle
 from boomstack.features.py_ast import analyse_python
 from boomstack.features.schema import KIND_PY_PAYLOAD
 
@@ -143,6 +145,57 @@ def test_any_bytes_can_be_judged(data):
     data = data if isinstance(data, bytes) else data.encode("latin-1")
     assert judge(data) in ("", PICKLE, OWN_PICKLE)
     assert judge(b"\x80\x04" + data) in ("", PICKLE, OWN_PICKLE)
+
+
+@pytest.mark.parametrize("protocol", range(pickle.HIGHEST_PROTOCOL + 1))
+@pytest.mark.parametrize(
+    ("function", "name"),
+    [
+        (os.system, f"{os.system.__module__}.system"),
+        (builtins.exec, "builtins.exec"),
+        (os.remove, f"{os.remove.__module__}.remove"),
+    ],
+)
+def test_a_call_that_no_data_needs_is_named(function, name, protocol):
+    assert harmful_call(pickle.dumps(Calls(function, "echo harmless"), protocol)) == name
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"S'\xe9'\n0" + RUNS_COMMAND,  # "pickletools" stops here
+        b"\x80\x04N0" * 3 + RUNS_COMMAND,
+        b"\x80\x04" + b"N0" * 200_000 + LONG[2:],  # after more steps than are read
+        b"\x80\x04S'\xe9'\n0" + LONG[2:],
+    ],
+)
+def test_a_call_after_what_can_be_read_is_named(data):
+    assert harmful_call(data) == "posix.system"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        b"text",
+        b"import os\nos.system\n",
+        OWN_OBJECT,
+        b"cposix\nsystem\n.",  # it is named and not called
+        pickle.dumps([1, "os system", {"posix": "system"}]),
+        pickle.dumps(Calls(builtins.print, "harmless")),
+        pickle.dumps(Calls(platform.node)),
+        pickle.dumps(collections.OrderedDict(a=1)),
+    ],
+)
+def test_other_pickles_call_nothing_of_that_kind(data):
+    assert harmful_call(data) == ""
+
+
+@given(st.binary(max_size=200) | st.text("(.0123NRSVbcdegilopqrstu'\n\x80\x93\x94", max_size=60))
+def test_any_bytes_can_be_searched_for_calls(data):
+    data = data if isinstance(data, bytes) else data.encode("latin-1")
+    assert isinstance(harmful_call(data), str)
+    assert isinstance(harmful_call(b"\x80\x04" + data), str)
 
 
 # In a file
