@@ -72,6 +72,12 @@ def test_a_path_outside_the_package_folder_is_critical(config, name):
         ("demo-1.0.data/data/Lib/site-packages/a.pth", "a.pth"),
         ("demo-1.0.data/data/lib/python3.12/site-packages/a.pth", "a.pth"),
         ("demo-1.0.data/data/lib64/python3.14t/site-packages/a.pth", "a.pth"),
+        # Installed for one user on Windows and macOS, with PyPy, and on Debian
+        ("demo-1.0.data/data/Python312/site-packages/a.pth", "a.pth"),
+        ("demo-1.0.data/data/lib/python/site-packages/a.pth", "a.pth"),
+        ("demo-1.0.data/data/lib/pypy3.11/site-packages/a.pth", "a.pth"),
+        ("demo-1.0.data/data/lib/python3/dist-packages/a.pth", "a.pth"),
+        ("demo-1.0.data/data/local/lib/python3.12/dist-packages/a/b.py", "a/b.py"),
         ("demo-1.0.data/data/share/a.py", "demo-1.0.data/data/share/a.py"),
         ("demo-1.0.data/scripts/demo", "demo-1.0.data/scripts/demo"),
         ("demo/x.data/purelib/a.py", "demo/x.data/purelib/a.py"),

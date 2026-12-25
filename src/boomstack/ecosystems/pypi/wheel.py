@@ -25,10 +25,11 @@ _REQUIRED = ("METADATA", "WHEEL")
 _FORMAT_VERSION_RE = re.compile(r"^[01](?:\.[0-9]{1,9})*\Z")
 
 # Folders of a wheel whose contents pip moves to the folder for modules. "data" is the root of the
-# Python installation, from where a path can lead to that same folder.
+# Python installation, from where a path can lead to that same folder. What is in between depends on
+# the system and the kind of installation: "lib/python3.12", "Python312" or "lib/python", for
+# example, and Debian has "dist-packages".
 _MODULES_RE = re.compile(
-    r"[^/]+\.data/(?:purelib|platlib|data/lib(?:64)?/(?:python[0-9.]+t?/)?site-packages)/",
-    re.IGNORECASE,
+    r"[^/]+\.data/(?:purelib|platlib|data/(?:.*?/)?(?:site|dist)-packages)/", re.IGNORECASE
 )
 
 
