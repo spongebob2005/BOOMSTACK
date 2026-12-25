@@ -15,12 +15,16 @@ from collections.abc import Iterable, Mapping, Sequence
 from functools import cache
 from importlib import resources
 
+from ...ecosystems.pypi.spec import canonical_name
 from ...models import Ecosystem, Evidence, PluginFinding, Severity
 from ..base import AnalysisContext, SkipPlugin, make_finding
 
 # A name imitates one that is popular in its own ecosystem, so each has its own list. The plugin
 # covers exactly the ecosystems that have one.
-_POPULAR_LISTS: Mapping[Ecosystem, str] = {"npm": "data/popular_npm.txt"}
+_POPULAR_LISTS: Mapping[Ecosystem, str] = {
+    "npm": "data/popular_npm.txt",
+    "pypi": "data/popular_pypi.txt",
+}
 _SEPARATORS_RE = re.compile(r"[-_.]")
 _MIN_LENGTH_DISTANCE_1 = 4
 _MIN_LENGTH_DISTANCE_2 = 7
@@ -53,6 +57,29 @@ def osa_distance(a: str, b: str, limit: int) -> int:
     return previous[len(b)]
 
 
+def find_lookalike(name: str, names: Iterable[str]) -> tuple[int, str] | None:
+    """The popular name that ``name`` can be mistaken for, and how many edits they are apart.
+
+    No edits means that they differ only in separators. ``names`` starts with the most popular, so
+    ties go to the better-known name.
+    """
+    names = tuple(names)
+    if name in names:
+        return None
+    squashed = _SEPARATORS_RE.sub("", name)
+    for popular in names:
+        if _SEPARATORS_RE.sub("", popular) == squashed:
+            return 0, popular
+    best: tuple[int, str] | None = None
+    for popular in names:
+        distance = osa_distance(name, popular, 2)
+        if distance == 1 and len(popular) >= _MIN_LENGTH_DISTANCE_1:
+            return 1, popular
+        if distance == 2 and len(popular) >= _MIN_LENGTH_DISTANCE_2 and best is None:
+            best = (2, popular)
+    return best
+
+
 class TyposquatPlugin:
     id = "typosquat"
     version = "0.1.0"
@@ -65,37 +92,27 @@ class TyposquatPlugin:
 
     def analyse(self, context: AnalysisContext) -> Iterable[PluginFinding]:
         name = context.identity.name.lower()
+        if context.identity.ecosystem == "pypi":
+            name = canonical_name(name)
         if name == "unknown":
             raise SkipPlugin("the package has no valid name to compare")
         names = self._names
         if names is None:
             names = popular_names(context.identity.ecosystem)
-        if name in names:
+        found = find_lookalike(name, names)
+        if found is None:
             return
-        squashed = _SEPARATORS_RE.sub("", name)
-        for popular in names:  # most popular first, so ties go to the better-known name
-            if _SEPARATORS_RE.sub("", popular) == squashed:
-                yield make_finding(
-                    self,
-                    "name.separator_swap",
-                    Severity.HIGH,
-                    0.8,
-                    [Evidence("metadata", "name", f"{context.identity.name} vs {popular}")],
-                    f"The name differs from the popular package {popular!r} only in separators.",
-                )
-                return
-
-        best: tuple[int, str] | None = None
-        for popular in names:
-            distance = osa_distance(name, popular, 2)
-            if distance == 1 and len(popular) >= _MIN_LENGTH_DISTANCE_1:
-                best = (1, popular)
-                break
-            if distance == 2 and len(popular) >= _MIN_LENGTH_DISTANCE_2 and best is None:
-                best = (2, popular)
-        if best is None:
+        distance, popular = found
+        if distance == 0:
+            yield make_finding(
+                self,
+                "name.separator_swap",
+                Severity.HIGH,
+                0.8,
+                [Evidence("metadata", "name", f"{context.identity.name} vs {popular}")],
+                f"The name differs from the popular package {popular!r} only in separators.",
+            )
             return
-        distance, popular = best
         severity, confidence = (Severity.HIGH, 0.9) if distance == 1 else (Severity.MEDIUM, 0.7)
         edits = "one edit" if distance == 1 else "two edits"
         yield make_finding(

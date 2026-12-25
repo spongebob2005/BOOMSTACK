@@ -1,11 +1,13 @@
 import time
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from tools.build_popular_pypi import last_month, select
 
 from boomstack.acquisition.unpack import read_archive
 from boomstack.ecosystems.npm.history import package_history
+from boomstack.ecosystems.pypi.spec import canonical_name, is_valid_name
 from boomstack.features.npm_extract import extract
 from boomstack.features.schema import KIND_SCRIPT_NETWORK, Capability, Observation
 from boomstack.models import PackageIdentity, PluginFinding, Severity
@@ -348,6 +350,8 @@ def test_distance_two_and_length_gates(config):
     plugin = TyposquatPlugin(["abcdefgh", "abcd", "abc"])
     (finding,) = plugin.analyse(context(config, name="abxdefgy"))
     assert (finding.severity, finding.confidence) == (Severity.MEDIUM, 0.7)
+    (tie,) = TyposquatPlugin(["abcdefgh", "abcdefij"]).analyse(context(config, name="abcdefxy"))
+    assert "'abcdefgh'" in tie.explanation  # the better-known one
     assert list(plugin.analyse(context(config, name="abxd"))) != []  # 1 edit, 4 characters
     assert list(plugin.analyse(context(config, name="abx"))) == []  # 3 characters: too short
     assert list(plugin.analyse(context(config, name="abxy"))) == []  # 2 edits, too short
@@ -402,6 +406,54 @@ POPULAR_NEIGHBOURS = [
 @pytest.mark.parametrize("name", POPULAR_NEIGHBOURS)
 def test_popular_neighbours_are_not_reported(config, name):
     assert list(TyposquatPlugin().analyse(context(config, name=name))) == []
+
+
+def for_project(config, name):
+    return replace(context(config), identity=PackageIdentity("pip", name, "1.0", ""))
+
+
+@pytest.mark.parametrize(
+    ("name", "signal", "target"),
+    [
+        ("reqeusts", "name.edit_distance", "requests"),
+        ("Beautifulsoup_5", "name.edit_distance", "beautifulsoup4"),
+        ("pythondateutil", "name.separator_swap", "python-dateutil"),
+        # Popular on npm only
+        ("expresz", None, None),
+        # Other spellings of a popular name
+        ("Python_DateUtil", None, None),
+        ("ruamel.yaml", None, None),
+        # Widely used, with a name close to a popular one
+        ("cattrs", None, None),
+        ("ujson", None, None),
+        ("psycopg2", None, None),
+        ("dash", None, None),
+        ("motor", None, None),
+    ],
+)
+def test_names_on_pypi_are_compared_with_popular_projects(config, name, signal, target):
+    found = list(TyposquatPlugin().analyse(for_project(config, name)))
+    assert [f.signal_id for f in found] == ([signal] if signal else [])
+    assert all(repr(target) in f.explanation for f in found)
+
+
+@pytest.mark.parametrize("ecosystem", ["npm", "pypi"])
+def test_a_list_of_popular_names_holds_each_name_once_in_its_usual_form(ecosystem):
+    names = popular_names(ecosystem)
+    assert len(names) == len(set(names)) > 400
+    if ecosystem == "pypi":
+        assert all(is_valid_name(name) and canonical_name(name) == name for name in names)
+
+
+def test_widely_used_neighbours_of_popular_names_are_listed_too():
+    counts = {"attrs": 90, "requests": 80, "cattrs": 7, "cattr": 6, "unrelated": 5}
+    # cattr is close to cattrs only, which is listed because of attrs
+    assert select(counts, 2) == ["attrs", "requests", "cattrs", "cattr"]
+
+
+def test_the_list_is_made_from_the_last_full_month():
+    assert last_month(date(2027, 1, 31)) == date(2026, 12, 1)
+    assert last_month(date(2027, 3, 1)) == date(2027, 2, 1)
 
 
 def test_there_is_a_list_for_every_ecosystem_the_plugin_covers():
