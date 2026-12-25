@@ -40,6 +40,7 @@ from .schema import (
     KIND_BUFFER,
     KIND_BYTE_STRING,
     KIND_DYNAMIC_FUNCTION,
+    KIND_DYNAMIC_NAME,
     KIND_ENV,
     KIND_EVAL,
     KIND_IP,
@@ -87,6 +88,7 @@ _KIND_CAPABILITIES: Mapping[str, Capability] = {
     KIND_MANGLED: Capability.MANGLED_NAMES,
     KIND_BYTE_STRING: Capability.ESCAPED_TEXT,
     KIND_BASE64_STRING: Capability.ENCODED_PAYLOAD,
+    KIND_DYNAMIC_NAME: Capability.DYNAMIC_NAME,
 }
 # Methods of Node's vm module that compile and run a string. Only counted on the vm module itself:
 # libraries define their own methods with these names (lodash has runInContext).
@@ -104,6 +106,7 @@ _GLOBAL_OBJECTS = frozenset({"globalThis", "global", "window", "self"})
 # More than the names of the objects that are looked for have, such as globalThis.process.
 _MAX_OBJECT_PARTS = 4
 _LOADERS = frozenset({"require", "_load", "getBuiltinModule"})
+_FORKS = "child_process"  # the module whose fork() runs a file
 # Loading one of these gives the object that code otherwise reaches by this name.
 _OBJECT_MODULES = frozenset({"process", "os", "vm"})
 # In a call, these can hardly be anything but the name of a module, whatever the function that
@@ -202,9 +205,10 @@ class FileAnalysis:
         return self.had_errors or self.method == "regex"
 
     def add(self, kind: str, line: int, excerpt: str, detail: str = "") -> None:
-        # Each module name matters (http and child_process are different findings); for the
-        # other kinds a few examples per file are enough, however many values a file holds.
-        key = f"{kind}\0{detail}" if kind == KIND_MODULE else kind
+        # Each module name matters (http and child_process are different findings), and so does
+        # what loads a name, as "fork" may turn out to mean something else; for the other kinds a
+        # few examples per file are enough, however many values a file holds.
+        key = f"{kind}\0{detail}" if kind in (KIND_MODULE, KIND_DYNAMIC_NAME) else kind
         count = self._counts.get(key, 0)
         self._counts[key] = count + 1
         if count >= MAX_OBSERVATIONS_PER_KIND:
@@ -236,6 +240,11 @@ class FileAnalysis:
         # code "os" is often just a short variable name.
         if not any(o.kind == KIND_MODULE and o.detail == "os" for o in self.observations):
             self.observations = [o for o in self.observations if o.kind != KIND_OS_CALL]
+        # Other libraries have a fork() too, such as redux-saga.
+        if not any(o.kind == KIND_MODULE and o.detail == _FORKS for o in self.observations):
+            self.observations = [
+                o for o in self.observations if (o.kind, o.detail) != (KIND_DYNAMIC_NAME, "fork")
+            ]
         return self
 
 
@@ -473,6 +482,19 @@ def _is_loader(source: bytes, function: Node | None) -> bool:
     return name in _LOADERS and (name != "_load" or _object_of(function) is not None)
 
 
+def _loader_name(source: bytes, function: Node) -> str:
+    return "import" if function.type == "import" else _member_name(source, function) or "require"
+
+
+def _resolves(source: bytes, call: Node) -> bool:
+    """``require.resolve('x')``, the path of what ``require('x')`` loads."""
+    function = _unwrap(_callee(call))
+    return (
+        _member_name(source, function) == "resolve"
+        and _object_name(source, _object_of(function)) == "require"
+    )
+
+
 def _makes_functions(source: bytes, name: str | None, function: Node | None) -> bool:
     """Whether ``function`` is the Function constructor, by its name or reached without it.
 
@@ -539,6 +561,11 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
         parameters = ",".join(name for name in before if name)
         in_place(node, f"(function ({parameters}\n) {{\n{text}\n}})", detail)
 
+    def add_unknown(call: Node, name: Node | None, loader: str) -> None:
+        """A name that the code puts together, so that nobody can tell what is loaded."""
+        if name is not None and name.type != "number":  # bundlers number their modules
+            add(KIND_DYNAMIC_NAME, call, loader)
+
     def add_worker(node: Node) -> None:
         """new Worker('./x.js') runs a file, and new Worker(code, { eval: true }) a string."""
         given = _unwrap(_first_argument(node))
@@ -546,6 +573,7 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
             given = _first_argument(given)
         value = _string_value(source, given)
         if value is None:
+            add_unknown(node, given, "Worker")
             return
         if is_data_url(value):
             in_place(node, data_url_code(value))
@@ -569,7 +597,7 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
             if _ESCAPED_ASCII_RE.search(written):
                 add(KIND_MANGLED, node, decode_escapes(written)[:40])
         if kind == "call_expression":
-            _check_call(source, node, add, add_module, compiled)
+            _check_call(source, node, add, add_module, add_unknown, compiled)
         elif kind in ("import_statement", "export_statement"):
             name = _string_value(source, node.child_by_field_name("source"))
             if name is not None:
@@ -609,16 +637,25 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
         stack.extend(reversed(node.children))
 
 
-def _check_call(source: bytes, node: Node, add, add_module, compiled) -> None:
+def _check_call(source: bytes, node: Node, add, add_module, add_unknown, compiled) -> None:
     function = _unwrap(_callee(node))
     if function is None:
         return
     if _is_loader(source, function):
-        module = _string_value(source, _first_argument(node))
+        given = _unwrap(_first_argument(node))
+        if given is not None and given.type == "call_expression" and _resolves(source, given):
+            given = _first_argument(given)
+        module = _string_value(source, given)
         if module is not None:
             add_module(module, node)
             return
+        loader = _loader_name(source, function)
+        # Other libraries have a private method of that name.
+        if loader != "_load" or _object_of(function).type != "this":
+            add_unknown(node, given, loader)
     name = _member_name(source, function)
+    if name == "fork" and _string_value(source, _first_argument(node)) is None:
+        add_unknown(node, _first_argument(node), name)
     target = _object_name(source, _object_of(function))
     if _makes_functions(source, name, function):
         compiled(node, -1)
@@ -683,6 +720,12 @@ _REQUIRE_RE = re.compile(
     rf"""\((?:\s|{_COMMENT})*+['"`]([^'"`\n]++)['"`]"""
     r"""|\b(?:from|import)\s*['"]([^'"\n]++)['"]"""
 )
+# The same with a name that is not a constant. A definition, function require(x), is no call.
+_UNKNOWN_NAME_RE = re.compile(
+    r"(?<!function )\b(require|import|(?<!this\.)_load|getBuiltinModule|fork|new\s+Worker)"
+    r"\s*(?:\?\.\s*)?"
+    rf"""\((?:\s|{_COMMENT})*+(?!(?:(?:new\s+URL|require\s*\.\s*resolve)\s*\(\s*)?['"`]|[)\d])"""
+)
 # What can follow an opening quote, up to the closing one. There is no length limit: a long string
 # is exactly where an encoded payload sits. Possessive (*+), so a string is read only once.
 _STRING_BODIES = {
@@ -737,8 +780,10 @@ def _analyse_regex(result: FileAnalysis, source: str, deadline: Deadline) -> Non
         code = _ESCAPED_ASCII_RE.sub(lambda m: _unescape(m.group()), line)
         for match in in_time(_REQUIRE_RE.finditer(code), deadline):
             name = match.group(1) or match.group(2)
-            if "${" in name:
-                continue  # a template with substitutions is not a constant module name
+            if "${" in name:  # not a constant
+                loader = re.split(r"[^\w]", match.group(), maxsplit=1)[0]
+                result.add(KIND_DYNAMIC_NAME, row + 1, excerpt, loader)
+                continue
             name = decode_escapes(name)
             if is_data_url(name):
                 result.add(KIND_DYNAMIC_FUNCTION, row + 1, excerpt)
@@ -746,6 +791,8 @@ def _analyse_regex(result: FileAnalysis, source: str, deadline: Deadline) -> Non
             result.add_specifier(name)
             if not is_relative_specifier(name):
                 result.add(KIND_MODULE, row + 1, excerpt, normalise_module(name))
+        for match in in_time(_UNKNOWN_NAME_RE.finditer(code), deadline):
+            result.add(KIND_DYNAMIC_NAME, row + 1, excerpt, match.group(1).split()[-1])
         for kind, pattern in _REGEX_CHECKS:
             if pattern.search(code):
                 result.add(kind, row + 1, excerpt)

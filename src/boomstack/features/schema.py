@@ -123,6 +123,7 @@ KIND_BASE64_LITERAL = "js.base64_literal"  # the string 'base64', as in Buffer.f
 KIND_IP = "js.ip_literal"
 KIND_URL = "js.url"
 KIND_SENSITIVE_PATH = "js.sensitive_path"
+KIND_DYNAMIC_NAME = "js.dynamic_name"  # loads a file or module; detail = what loads it
 
 # Python observations
 KIND_PY_IMPORT = "py.import"  # detail = the known name it covers, e.g. "subprocess"

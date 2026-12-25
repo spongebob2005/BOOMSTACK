@@ -19,6 +19,7 @@ from boomstack.features.schema import (
     KIND_BUFFER,
     KIND_BYTE_STRING,
     KIND_DYNAMIC_FUNCTION,
+    KIND_DYNAMIC_NAME,
     KIND_ENV,
     KIND_EVAL,
     KIND_IP,
@@ -127,9 +128,79 @@ def test_every_capability_is_recognised_in_javascript():
     known = {*js_ast._MODULE_CAPABILITIES.values(), *js_ast._KIND_CAPABILITIES.values()}
     # Only recognised in Python so far. An install script that downloads and runs something is
     # found in the script itself.
-    assert known == set(Capability) - {
-        *(Capability.DYNAMIC_NAME, Capability.REMOTE_CODE, Capability.REMOTE_COMMAND)
-    }
+    assert known == set(Capability) - {Capability.REMOTE_CODE, Capability.REMOTE_COMMAND}
+
+
+@pytest.mark.parametrize("use_tree", [True, False])
+@pytest.mark.parametrize(
+    ("source", "loader"),
+    [
+        ("require(name);", "require"),
+        ("require(__dirname + '/x');", "require"),
+        ("require(`./${name}`);", "require"),
+        ("module.require(name);", "require"),
+        ("require?.(name);", "require"),
+        ("import(name).then(f);", "import"),
+        ("import(`./${name}.js`);", "import"),
+        ("Module._load(name);", "_load"),
+        ("process.getBuiltinModule(name);", "getBuiltinModule"),
+        ("new Worker(name);", "Worker"),
+        ("new Worker(new URL(name, base));", "Worker"),
+        ("require(require.resolve(name));", "require"),
+        ("require(path.resolve('./x'));", "require"),
+        ("require(require.other('./x'));", "require"),
+        ("require('child_process').fork(name);", "fork"),
+        ("const { fork } = require('child_process'); fork(name, []);", "fork"),
+        # Nothing is loaded, or nothing is hidden
+        ("require('./x');", None),
+        ("require(`./x`);", None),
+        ("require('./' + 'x');", None),
+        ("require(/* webpackIgnore: true */ './x');", None),
+        ("require(12);", None),
+        ("require();", None),
+        ("require(require.resolve('./x'));", None),
+        ("function require(name) {}", None),
+        ("new Worker('./x.js');", None),
+        ("new Worker(new URL('./x.js', base));", None),
+        ("require('child_process').fork('./x.js');", None),
+        ("fork(saga);", None),
+        ("import { fork } from 'redux-saga'; fork(saga);", None),
+        ("cluster.fork();", None),
+        ("this._load(data);", None),
+    ],
+)
+def test_loading_by_a_name_that_only_shows_at_run_time(source, loader, use_tree):
+    found = analyse_js("package/a.js", source, use_tree=use_tree).observations
+    names = [o for o in found if o.kind == KIND_DYNAMIC_NAME]
+    assert [o.detail for o in names] == ([loader] if loader else [])
+    assert all(o.capability == Capability.DYNAMIC_NAME for o in names)
+
+
+def test_calls_that_only_look_like_loading_do_not_crowd_out_the_rest():
+    found = analyse_js("package/a.js", "fork(saga);\n" * 50 + "require(name);").observations
+    assert [(o.kind, o.detail) for o in found] == [(KIND_DYNAMIC_NAME, "require")]
+
+
+def test_a_loader_made_by_create_require_can_get_an_unknown_name():
+    (found,) = analyse_js("package/a.js", "createRequire(url)(name);").observations
+    assert (found.kind, found.detail) == (KIND_DYNAMIC_NAME, "require")
+
+
+def test_a_few_addresses_of_a_file_are_enough():
+    source = "\n".join(f"a = '192.0.2.{number}';" for number in range(50))
+    found = analyse_js("package/a.js", source).observations
+    assert len([o for o in found if o.kind == KIND_IP]) == MAX_OBSERVATIONS_PER_KIND
+
+
+def test_the_excerpt_shows_what_loads_the_name():
+    (found,) = analyse_js("package/a.js", "import(\n  name\n);").observations
+    assert (found.line, found.excerpt) == (1, "import(")
+
+
+def test_what_require_resolve_names_is_followed():
+    assert analyse_js("package/a.js", "require(require.resolve('./x'));").relative_requires == [
+        "./x"
+    ]
 
 
 @pytest.mark.parametrize(
