@@ -49,11 +49,11 @@ dependencies. Treat a decision as a strong hint, not a guarantee.
 | --- | --- |
 | npm package scan with Allow / Warn / Block | Available |
 | Known-malicious lookup in OSV for the exact version, before download | Available; a cached answer is used when OSV cannot be reached |
-| Typosquatting check against 430 popular npm names | Available |
+| Typosquatting check against 430 popular npm names and 597 popular PyPI names | Available |
 | Install gate for npm (scripts disabled, lockfile check) | Available |
 | Local audit log | Available |
 | [Fixture benchmark](docs/benchmark.md) (decision and scan time per handmade test package) | Available; a small fixture set, not an evaluation |
-| PyPI package scan (`--pm pip`) with Allow / Warn / Block | Available; names are not checked for typosquatting yet |
+| PyPI package scan (`--pm pip`) with Allow / Warn / Block | Available |
 | Install gate for pip | Planned |
 | Dependency (transitive) scanning | Planned |
 | Shadow AI audit and scorer plugins | Placeholder commands |
@@ -309,7 +309,7 @@ scan times it measured (`--offline` leaves out express and needs no network).
 ├── docs/                   # Architecture, report format, fixture benchmark, demo script
 ├── pyproject.toml
 ├── tests/                  # Unit tests and the handmade fixture builder
-├── tools/                  # Fixture benchmark and the popular-name list builder
+├── tools/                  # Fixture benchmark and the popular-name list builders
 ├── web/                    # Project website and report viewer
 └── src/
     └── boomstack/

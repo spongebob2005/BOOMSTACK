@@ -220,12 +220,17 @@ text above leaves a choice:
   scan incomplete.
 - **Signals for what code does.** Their ids are shared by all languages, so `exec.child_process` also covers
   `subprocess` in Python, and `net.outbound` a command that downloads something with a tool such as `curl`.
-  `code.remote_code`, `exec.remote_command` and `code.dynamic_name` are only reported for Python.
+  `code.remote_code` and `exec.remote_command` are only reported for Python.
+- **Names that only show at run time.** `code.dynamic_name` (info, low if the code runs by itself) is code that
+  loads or looks up something by a name it puts together, so the scan cannot tell what. In JavaScript these are
+  `require`, `import`, `Worker` and `fork` with such a name.
+- **Compiled binaries.** All of a package are one `archive.binary_file` finding (info), whose `explanation`
+  has their number and whose `evidence` names the first five.
 - **Which files are analysed.** For npm, every `.js`, `.cjs` and `.mjs` file, and under any name the files that
   `main`, `bin`, `exports` and `imports` point to and those that analysed code loads by a constant name.
   Such a name is looked up as Node does it, in every `package.json` that applies to the code. If a file is
   too large to read, or one of those `package.json` files or that of a bundled package cannot be read, the
-  scan is incomplete. A name that code puts together while it runs is not followed, and commands written
+  scan is incomplete. A name that code puts together while it runs is reported, not followed, and commands written
   in another language are read as JavaScript only.
 - **JavaScript that the parser cannot follow.** A file with syntax errors, or with syntax that Node can read
   in another way than the parser does, gets a pattern search as well (`code.parse_errors`, info). If it
