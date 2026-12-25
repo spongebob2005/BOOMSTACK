@@ -315,7 +315,7 @@ def _read_entries(
         if entry.kind == "file":
             file = _read_file(entry, name, max_file, budget, layout)
         else:
-            file = ArchiveFile(name, 0, entry.kind)
+            file = ArchiveFile(name, 0, entry.kind, link_target=entry.link_target)
         inventory.files.append(file)
         if remark := _remark(entry, file, layout):
             findings.append(remark)

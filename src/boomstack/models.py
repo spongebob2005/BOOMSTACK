@@ -221,6 +221,7 @@ class ArchiveFile:
     # that is not valid UTF-8, because Python source can be in another encoding.
     data: bytes | None = field(default=None, repr=False)
     may_be_code: bool = True  # False if its first bytes or its extension rule that out
+    link_target: str = ""  # of a link, as the archive has it: untrusted, and it can lead anywhere
 
 
 @dataclass(frozen=True, slots=True)
