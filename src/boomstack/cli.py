@@ -1,7 +1,7 @@
 """Command-line entry point for BoomStack.
 
 Commands:
-  boomstack scan <spec | ./file> [--pm npm|pip] [--json] [--json-out FILE] [--ci]
+  boomstack scan <spec | ./file> [--pm npm|pip] [--python PATH] [--json] [--json-out FILE] [--ci]
   boomstack install npm <spec> [--execute] [--yes-warn] [--json] [--json-out FILE] [--ci]
   boomstack install pip <name>     (PyPI metadata only; pip installs are not gated)
   boomstack ai audit <logfile>     (not implemented yet)

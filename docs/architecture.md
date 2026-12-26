@@ -39,7 +39,9 @@ a request leads to, how to check its bytes and how to read them.
 
 A version on PyPI is a set of files, and a scan is only worth something for the one that gets installed.
 `ecosystems/pypi/select.py` therefore follows pip's own order of choice, for the Python that runs
-BoomStack. The index, the file name and the metadata in the file must agree on project and version. If the
+BoomStack or the one named with `--python`. `ecosystems/pypi/environment.py` finds that Python and asks it
+which files it can install; it is never guessed from the current folder, which could hold a prepared one.
+The index, the file name and the metadata in the file must agree on project and version. If the
 file asks for another Python than the index says, pip would drop it for another version, so the scan is
 incomplete.
 

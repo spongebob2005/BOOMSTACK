@@ -13,6 +13,7 @@ from .acquisition.pipeline import LocalFileError
 from .config import ConfigError, load_config
 from .deadline import Deadline
 from .ecosystems.errors import PackageNotFound, SpecError, VersionNotFound
+from .ecosystems.pypi.environment import PythonNotUsable, find_environment
 from .ecosystems.pypi.metadata import PYPI, fetch_metadata
 from .ecosystems.pypi.spec import PypiNameError, normalise
 from .installers import npm as npm_installer
@@ -41,6 +42,7 @@ _USAGE_ERRORS = (
     LocalFileError,
     ConfigError,
     PolicyError,
+    PythonNotUsable,
 )
 
 PLUGINS_NOT_BUILT_YET = "third-party plugins are not supported in this version"
@@ -173,8 +175,25 @@ def _record_and_emit(
     show_default=True,
     help="The package manager that would install the package.",
 )
+@click.option(
+    "--python",
+    "python_path",
+    metavar="PATH",
+    help="With --pm pip: check the file for this Python or virtual environment, not for the "
+    "Python that runs BoomStack.",
+)
 @_report_options
-def scan(target, package_manager, as_json, json_out, ci_flag, no_color, policy_path, config_path):
+def scan(
+    target,
+    package_manager,
+    python_path,
+    as_json,
+    json_out,
+    ci_flag,
+    no_color,
+    policy_path,
+    config_path,
+):
     """Scan a package without installing it.
 
     TARGET is a package on npm (name[@version|@tag]) or a local .tgz. With --pm pip it is a
@@ -189,7 +208,16 @@ def scan(target, package_manager, as_json, json_out, ci_flag, no_color, policy_p
         mode = detect_mode(ci_flag, os.environ)
         config = load_config(config_path)
         policy = load_policy(policy_path)
-        run = run_scan(target, config, policy, mode, package_manager=package_manager)
+        python = None
+        if python_path is not None:
+            if package_manager != "pip":
+                raise PythonNotUsable("--python needs --pm pip")
+            if classify_target(target, package_manager).kind == "local":
+                raise PythonNotUsable(
+                    "--python chooses a file on PyPI; a local file is already one"
+                )
+            python = find_environment(python_path, os.environ).target
+        run = run_scan(target, config, policy, mode, package_manager=package_manager, python=python)
         report = build_report(run, config, policy)
     except KeyboardInterrupt as exc:
         # KeyboardInterrupt is not an Exception, so without this branch a cancelled scan would

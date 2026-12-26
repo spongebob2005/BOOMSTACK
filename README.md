@@ -159,9 +159,11 @@ not followed. If a file that Python would run cannot be read, that is a finding,
 and never a clean result.
 
 One version often has many files, for different systems and Python versions. The scan covers the one for
-the Python that runs BOOM STACK, and the report names both. It follows pip's rules without options, so a
+the Python that runs BOOM STACK, and the report names both. To check the file for another one, give the path
+of that Python or of its virtual environment with `--python`, for example `--python ./.venv`. BOOM STACK runs
+that Python (3.10 or later) to ask which files fit, without loading anything installed in it. The scan follows pip's rules without options, so a
 different file can be installed with `--pre`, `--no-binary`, `--platform`, a constraint, another index or
-a pip configuration file, and in an environment with another Python. Only pypi.org is supported. Give a
+a pip configuration file, and in an environment with a Python other than the one checked. Only pypi.org is supported. Give a
 name or `name==version`; ranges, extras, markers and URLs are refused.
 
 pip builds a source distribution before installing it, which runs code of the package. What that build
@@ -240,6 +242,7 @@ report counts them.
 | --- | --- |
 | `boomstack scan <name[@version]> \| <./file.tgz>` | Download and analyse a package without installing it; prints Allow, Warn or Block (exit 0, 3 or 4) |
 | `boomstack scan <name[==version]> --pm pip` | The same for a project on PyPI, or a local `.whl` or source distribution; installing it is not gated yet |
+| `boomstack scan ... --pm pip --python PATH` | Check the file for that Python or virtual environment, not for the Python that runs BOOM STACK |
 | `boomstack scan ... --json` / `--json-out FILE` | Emit the `boomstack.report/v1` JSON report ([contract](docs/report-v1.md), [sample](samples/report-v1.sample.json)) |
 | `boomstack scan ... --ci` | CI mode (also when `CI=true`): a Warn is decided by the policy, Block by default |
 | `boomstack install npm <name[@version]>` | Scan, then show the npm command an install would run (dry run) |
