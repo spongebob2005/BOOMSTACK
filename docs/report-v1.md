@@ -220,7 +220,8 @@ text above leaves a choice:
   that cannot be read (`advisory.invalid_answer`) is never replaced by a cached one. A local file is never
   looked up (stage `skipped`), and the stage is `disabled` when the lookup is turned off in
   configuration. Advisory findings cannot be waived by a policy exception.
-- **Time limit.** Gathering evidence stops after `limits.scan_timeout_s` seconds. A download that was cut
+- **Time limit.** Gathering evidence stops after `limits.scan_timeout_s` seconds, for a Python package plus
+  `limits.python_s_per_mb` for every MB of Python code in it. A download that was cut
   off is a `failed` stage with an `acquisition.out_of_time` finding (high), and an archive that was not
   read to its end has an `analysis.out_of_time` finding (info). When the analysis was cut off, the
   `features` stage is `warn` and its `detail` counts the files, or `failed` if it gave no result at all.

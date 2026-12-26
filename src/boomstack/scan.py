@@ -142,7 +142,8 @@ def run_scan(
     """
     started_at = now or datetime.now(UTC)
     started = time.perf_counter()
-    deadline = Deadline(config.limits.scan_timeout_s)
+    limits = config.limits
+    deadline = Deadline(limits.scan_timeout_s, at_most=limits.longest_scan_s)
 
     pip = package_manager == "pip"
     target = classify_target(text, package_manager)

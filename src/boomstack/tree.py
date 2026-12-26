@@ -87,7 +87,7 @@ def scan_plan(
         settings,
         plan.packages,
         workers=min(config.limits.parallel_scans, os.cpu_count() or 1),
-        limit_s=config.limits.scan_timeout_s,
+        limit_s=config.limits.longest_scan_s,
         grace_s=_GRACE_S,
         deadline=Deadline(config.limits.tree_timeout_s),
     ):
@@ -127,7 +127,8 @@ def _session(service: str) -> requests.Session:
 
 
 def _scan_one(settings: _Settings, package: PlannedPackage, seconds: float) -> dict[str, Any]:
-    config, deadline = settings.config, Deadline(seconds)
+    config = settings.config
+    deadline = Deadline(config.limits.scan_timeout_s, at_most=seconds)
     fetcher = settings.fetcher or default_fetcher(config, "pip", deadline, _session("index"))
     advisories = settings.advisories or default_advisories(config, deadline, _session("advisories"))
     run = scan_planned(
@@ -143,6 +144,4 @@ def _scan_one(settings: _Settings, package: PlannedPackage, seconds: float) -> d
         deadline=deadline,
         now=settings.now,
     )
-    shortened = seconds < config.limits.scan_timeout_s
-    time_limit = "tree_timeout_s" if shortened else "scan_timeout_s"
-    return build_report(run, config, settings.policy, time_limit=time_limit)
+    return build_report(run, config, settings.policy, seconds=seconds)

@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import urlsplit
 
 import click
@@ -91,8 +92,6 @@ GENERAL_NOTES = (
 )
 ONE_PACKAGE_NOTE = "Only this package was checked; its dependencies were not scanned."
 SCAN_ONLY_NOTE = "Nothing was installed: scan only downloads and reads the package."
-# The setting that a scan which ran out of time was stopped by.
-TimeLimit = Literal["scan_timeout_s", "tree_timeout_s"]
 
 
 def scan_outcome(action: Action) -> tuple[Action, bool | None, int]:
@@ -110,9 +109,12 @@ def scan_outcome(action: Action) -> tuple[Action, bool | None, int]:
 
 
 def build_report(
-    run: ScanRun, config: Config, policy: Policy, *, time_limit: TimeLimit = "scan_timeout_s"
+    run: ScanRun, config: Config, policy: Policy, *, seconds: float = math.inf
 ) -> dict[str, Any]:
-    """The report of one package. ``tree_report`` makes one for a package and what it needs."""
+    """The report of one package. ``tree_report`` makes one for a package and what it needs.
+
+    ``seconds`` is what was left for the scan of the time that all packages have together.
+    """
     evaluation = run.evaluation
     effective, confirmed, exit_code = scan_outcome(evaluation.decision.action)
     return {
@@ -131,7 +133,7 @@ def build_report(
         "risk": _risk(run, config),
         "decision": _decision(run, policy, effective, confirmed),
         "install": None,
-        "limitations": _limitations(run, config, time_limit),
+        "limitations": _limitations(run, config, seconds),
         "exit_code": exit_code,
         "duration_ms": run.duration_ms,
         "dependencies": None,  # not looked at, which an empty list would not say
@@ -633,7 +635,20 @@ def _plural(count: int, one: str, many: str) -> str:
     return f"{count} {one if count == 1 else many}"
 
 
-def _limitations(run: ScanRun, config: Config, time_limit: TimeLimit) -> list[str]:
+def _time_limit(run: ScanRun, config: Config, seconds: float) -> str:
+    limits, extra_s = config.limits, run.evaluation.extra_time_s
+    if seconds < limits.scan_timeout_s + extra_s:
+        return (
+            f"the time limit of {limits.tree_timeout_s} seconds for all packages together "
+            "(limits.tree_timeout_s)"
+        )
+    names = "limits.scan_timeout_s"
+    if extra_s >= 1:
+        names += " and limits.python_s_per_mb"
+    return f"its time limit of {limits.scan_timeout_s + extra_s:.0f} seconds ({names})"
+
+
+def _limitations(run: ScanRun, config: Config, seconds: float) -> list[str]:
     evaluation = run.evaluation
     notes = [*GENERAL_NOTES, ONE_PACKAGE_NOTE, SCAN_ONLY_NOTE]
     notes.extend(run.acquisition.notes)
@@ -654,14 +669,9 @@ def _limitations(run: ScanRun, config: Config, time_limit: TimeLimit) -> list[st
         notes.append("The known-malicious lookup in OSV is turned off in configuration.")
     extraction = evaluation.extraction
     if _analysis_ran_out_of_time(run):
-        seconds = getattr(config.limits, time_limit)
-        if time_limit == "scan_timeout_s":
-            limit = f"its time limit of {seconds} seconds"
-        else:
-            limit = f"the time limit of {seconds} seconds for all packages together"
         notes.append(
-            f"The scan stopped at {limit} (limits.{time_limit}), so what is reported is only what "
-            "was found until then. Code that runs at install time is analysed first."
+            f"The scan stopped at {_time_limit(run, config, seconds)}, so what is reported is only "
+            "what was found until then. Code that runs at install time is analysed first."
         )
     if extraction is None:
         if run.acquisition.contents is None:

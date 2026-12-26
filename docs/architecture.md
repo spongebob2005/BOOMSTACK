@@ -20,7 +20,8 @@ depend on an ecosystem, so that one can be added without rewriting them.
 `scan.py` runs the first step and hands over to `evaluate.py`, which runs extraction to policy. Package
 code is never executed, and archives are read in memory.
 
-The first two steps share one `Deadline` (`deadline.py`, `limits.scan_timeout_s`). Their loops check it and
+The first two steps share one `Deadline` (`deadline.py`, `limits.scan_timeout_s`). It is put off once it is
+known how much Python code there is (`limits.python_s_per_mb`). Their loops check it and
 keep what they have found when it passes. Work that has no loop to check it in, such as a request to a
 server that does not answer, runs in a thread that is no longer waited for. The steps after them always
 run, on whatever was found, and the scan is then incomplete.

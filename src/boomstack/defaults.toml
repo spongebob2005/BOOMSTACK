@@ -13,6 +13,10 @@ registry = "https://registry.npmjs.org"
 # reported and decided on, as an incomplete scan. next (43 MB, 1,800 JavaScript files) took about
 # 90 s on a laptop in Dec 2026.
 scan_timeout_s = 300
+# Added to that for every MB of Python in the package, so that a large one can be analysed to its end on a
+# slow computer while one with little code cannot hold up a build. torch (56 MB) took 190 to 310 s on a
+# laptop in Dec 2026, depending on how hot it was.
+python_s_per_mb = 5
 # A package with everything it needs: all of its scans together, and how many run at the same time.
 # jupyterlab (89 packages) took 61 s on a laptop in Dec 2026. A scan can need more than 1 GB of memory.
 tree_timeout_s = 900
@@ -31,8 +35,8 @@ max_compression_ratio = 100  # declared size / compressed size
 # Analysis: a file over max_file_mb gets a regex-only pass instead of a syntax tree
 max_file_mb = 2
 max_code_files = 20000      # JavaScript or Python; one plotly wheel has 15,300 Python files
-# All code together. torch (55 MB of Python) took 230 s and 1.1 GB of memory on a laptop in Dec 2026, so
-# with much more, scan_timeout_s would end the scan first. What is over the limit is not analysed.
+# All code together; torch needs 1 GB of memory. What is over the limit is not analysed. For Python this
+# also bounds the time: with the limits above, a scan ends after 600 s at the latest.
 max_code_total_mb = 60
 # Install: npm is stopped if `install npm --execute` runs longer than this
 npm_install_timeout_s = 600

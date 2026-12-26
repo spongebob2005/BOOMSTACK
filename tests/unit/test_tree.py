@@ -178,19 +178,37 @@ def test_packages_whose_turn_does_not_come_are_not_left_out(config):
 
 
 @pytest.mark.parametrize(
-    ("seconds", "limit"),
+    ("seconds", "per_mb", "limit"),
     [
-        (300, "its time limit of 300 seconds (limits.scan_timeout_s)"),
+        (600, 5, "its time limit of 300 seconds (limits.scan_timeout_s)"),
+        (
+            600,
+            10_000_000,
+            "its time limit of 414 seconds (limits.scan_timeout_s and limits.python_s_per_mb)",
+        ),
         (
             299.5,
+            5,
+            "the time limit of 900 seconds for all packages together (limits.tree_timeout_s)",
+        ),
+        (
+            400,
+            10_000_000,
             "the time limit of 900 seconds for all packages together (limits.tree_timeout_s)",
         ),
     ],
 )
-def test_the_report_names_the_time_limit_that_ended_the_scan(config, monkeypatch, seconds, limit):
-    def out_of_time(*_):
+def test_the_report_names_the_time_limit_that_ended_the_scan(
+    config, monkeypatch, seconds, per_mb, limit
+):
+    left = []
+
+    def out_of_time(_extract, _contents, _limits, deadline):
+        left.append(deadline.remaining())
         raise OutOfTime
 
+    limits = dataclasses.replace(config.limits, python_s_per_mb=per_mb)
+    config = dataclasses.replace(config, limits=limits)
     monkeypatch.setattr("boomstack.evaluate.run_extractor", out_of_time)
     [package] = plan_of({"app": WHEELS["app"]}).packages
     fetcher, advisories = index_with(WHEELS), StaticAdvisories()
@@ -208,6 +226,8 @@ def test_the_report_names_the_time_limit_that_ended_the_scan(config, monkeypatch
     report = tree._scan_one(settings, package, seconds)
     [note] = [note for note in report["limitations"] if "The scan stopped at" in note]
     assert note.startswith(f"The scan stopped at {limit}, so")
+    named = int(limit.split(" seconds")[0].rsplit(" ", 1)[1])
+    assert left[0] == pytest.approx(min(seconds, named), abs=5)
 
 
 def test_an_empty_plan_needs_no_scan(config, monkeypatch):
@@ -234,7 +254,7 @@ def test_there_are_never_more_scans_than_processors(
     )
     scan(config, plan_of({}), FakeFetcher())
     assert given["workers"] == expected
-    assert given["limit_s"] == config.limits.scan_timeout_s
+    assert given["limit_s"] == config.limits.longest_scan_s
     # The analysis has a minute after the time limit in which it can still give its result.
     assert given["grace_s"] > 60
 

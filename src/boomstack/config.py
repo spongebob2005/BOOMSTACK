@@ -54,6 +54,7 @@ class ConfigError(ValueError):
 @dataclass(frozen=True, slots=True)
 class Limits:
     scan_timeout_s: int
+    python_s_per_mb: int
     tree_timeout_s: int
     parallel_scans: int
     connect_timeout_s: int
@@ -68,6 +69,11 @@ class Limits:
     max_code_total_mb: int
     npm_install_timeout_s: int
     pip_timeout_s: int
+
+    @property
+    def longest_scan_s(self) -> int:
+        """What a scan can get in all: as much code as is read at most, and all of it Python."""
+        return self.scan_timeout_s + self.max_code_total_mb * self.python_s_per_mb
 
 
 @dataclass(frozen=True, slots=True)

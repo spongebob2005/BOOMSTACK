@@ -118,11 +118,12 @@ reached, an answer cached in the last 7 days is used and the report says so.
 With no usable answer the scan is incomplete, never reported as clean. Set
 `enabled = false` under `[advisories]` in a `--config` file to turn the lookup off.
 
-A scan stops gathering evidence after 5 minutes, downloads included, so that neither
+A scan stops gathering evidence after 5 minutes, downloads included, plus 5 seconds for
+every MB of Python code in the package (10 minutes at most), so that neither
 a slow server nor a package built to be slow to analyse can hold up a build. Code that
 runs at install time is analysed first. A scan that was cut off is incomplete: the
-built-in policy warns, or blocks in CI. Set `scan_timeout_s` under `[limits]` in a
-`--config` file to change the limit.
+built-in policy warns, or blocks in CI. Set `scan_timeout_s` and `python_s_per_mb` under
+`[limits]` in a `--config` file to change the limit.
 
 A local tarball is scanned by its path, for example
 `boomstack scan ./some-package-1.0.0.tgz`; its name and version are then only
