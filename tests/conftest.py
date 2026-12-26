@@ -150,6 +150,14 @@ def no_osv(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """What a test replaces is not replaced in the processes it starts. This reaches them too."""
+    nobody_listens = "http://127.0.0.1:9"
+    monkeypatch.setenv("HTTPS_PROXY", nobody_listens)
+    monkeypatch.setenv("https_proxy", nobody_listens)
+
+
+@pytest.fixture(autouse=True)
 def audit_log(tmp_path, monkeypatch):
     """Every test writes audit events to its own folder, never to the real home directory."""
     path = tmp_path / "audit" / "events.log"

@@ -1,9 +1,12 @@
+import gc
 import time
+from contextlib import suppress
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from boomstack.deadline import OutOfTime
 from boomstack.features import py_ast
 from boomstack.features.py_ast import (
     MAX_OBSERVATIONS_PER_DETAIL,
@@ -610,3 +613,55 @@ def test_words_on_different_lines_are_not_one_command():
 def test_addresses_are_shown_with_their_value():
     (observation,) = analyse("a = 'http://192.0.2.1/x'").observations
     assert (observation.kind, observation.detail) == (KIND_PY_IP, "192.0.2.1")
+
+
+# The garbage collector
+
+
+def test_the_collector_only_runs_between_files(monkeypatch):
+    seen = []
+    analyse = py_ast._analyse_tree
+
+    def analyse_tree(*given):
+        seen.append(gc.isenabled())
+        analyse(*given)
+
+    monkeypatch.setattr(py_ast, "_analyse_tree", analyse_tree)
+    assert analyse_python("a.py", b"import os\n").method == "ast"
+    assert seen == [False]
+    assert gc.isenabled()
+
+
+@pytest.mark.parametrize("error", [OutOfTime, RecursionError, KeyboardInterrupt])
+def test_the_collector_is_on_again_after_an_error(monkeypatch, error):
+    def fail(*given):
+        raise error
+
+    monkeypatch.setattr(py_ast, "_analyse_tree", fail)
+    with suppress(KeyboardInterrupt):
+        analyse_python("a.py", b"import os\n")
+    assert gc.isenabled()
+
+
+def test_a_collector_that_is_off_stays_off():
+    gc.disable()
+    try:
+        analyse_python("a.py", b"import os\n")
+        assert not gc.isenabled()
+    finally:
+        gc.enable()
+
+
+def test_nothing_of_a_file_is_left_in_memory_after_it():
+    analyse_python("a.py", b"import os\nos.system(input())\n")
+    assert not any(isinstance(found, py_ast._Walk) for found in gc.get_objects())
+
+
+def test_a_name_is_disguised_only_if_it_stands_for_plain_letters():
+    def hidden(name):
+        found = analyse(f"{name}.x()").observations
+        return [o.detail for o in found if o.capability is Capability.MANGLED_NAMES]
+
+    assert hidden("\uff4f\uff53") == ["os"]  # full-width letters
+    # Python reads the second one as the first. Both are how a word of another language is written.
+    assert hidden("caf\u00e9") == hidden("cafe\u0301") == []

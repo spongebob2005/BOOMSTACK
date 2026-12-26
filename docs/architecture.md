@@ -2,7 +2,7 @@
 
 How a scan flows through the code, and what a new package ecosystem has to provide.
 
-Packages from npm and PyPI are scanned; only npm installs are gated. The parts that judge a package do not
+Packages from npm and PyPI are scanned before they are installed. The parts that judge a package do not
 depend on an ecosystem, so that one can be added without rewriting them.
 
 ## One scan
@@ -15,12 +15,13 @@ depend on an ecosystem, so that one can be added without rewriting them.
 | Score | `risk/` | `RiskAssessment` |
 | Decide | `policy/` | Allow, Warn or Block |
 | Report and record | `report.py`, `audit.py` | `boomstack.report/v1`, the audit log |
-| Install, if asked and allowed | `installer.py` | The scanned version, scripts disabled |
+| Install, if asked and allowed | `installers/` | What was scanned, scripts disabled |
 
 `scan.py` runs the first step and hands over to `evaluate.py`, which runs extraction to policy. Package
 code is never executed, and archives are read in memory.
 
-The first two steps share one `Deadline` (`deadline.py`, `limits.scan_timeout_s`). Their loops check it and
+The first two steps share one `Deadline` (`deadline.py`, `limits.scan_timeout_s`). It is put off once it is
+known how much Python code there is (`limits.python_s_per_mb`). Their loops check it and
 keep what they have found when it passes. Work that has no loop to check it in, such as a request to a
 server that does not answer, runs in a thread that is no longer waited for. The steps after them always
 run, on whatever was found, and the scan is then incomplete.
@@ -39,9 +40,34 @@ a request leads to, how to check its bytes and how to read them.
 
 A version on PyPI is a set of files, and a scan is only worth something for the one that gets installed.
 `ecosystems/pypi/select.py` therefore follows pip's own order of choice, for the Python that runs
-BoomStack. The index, the file name and the metadata in the file must agree on project and version. If the
+BoomStack or the one named with `--python`. `ecosystems/pypi/environment.py` finds that Python and asks it
+which files it can install; it is never guessed from the current folder, which could hold a prepared one.
+The index, the file name and the metadata in the file must agree on project and version. If the
 file asks for another Python than the index says, pip would drop it for another version, so the scan is
 incomplete.
+
+## An install with pip
+
+A dependency runs like the package that needs it, so `install pip` judges everything that pip would add:
+
+| Step | Code | Result |
+|---|---|---|
+| Plan | `installers/pip_plan.py` | `InstallPlan`: every file that pip would install, with its sha256 |
+| Scan | `tree.py`, `workers.py` | One report for each file, from a process of its own |
+| Compare | `installers/conflicts.py` | Packages that would change files of each other, or of one that is installed |
+| Decide | `tree_report.py` | One report and one decision, the strictest of all |
+| Gate | `installers/gate.py` | The rules that hold for every package manager |
+| Install | `installers/pip_install.py` | Only those files, each pinned to its sha256 |
+| Confirm | `installers/pip_check.py` | Whether exactly those files are in place, and nothing else changed |
+
+pip itself makes the plan, because any other answer to which versions fit together could differ from what
+pip does later. BoomStack keeps no package files, so pip downloads them again; the sha256 of the scan is what
+makes them the same files. `installers/pip.py` decides how pip is run: without any configuration, and
+unable to start another program, so that it cannot build a source distribution.
+
+pip leaves out a package that is there in the wanted version, wherever that came from, and still ends with
+success. So its own report must name every file of the plan. The environment is then read from outside:
+to start its Python would run whatever the new packages run whenever Python starts.
 
 ## Package managers and ecosystems
 
@@ -91,6 +117,24 @@ that code to run. The third only decides which evidence is shown first: nearly a
 Only Python is followed. If a build uses CMake, Meson, Cargo, make or a tool that is not known here, the
 report says so, and `features/other_builds.py` searches the files of that tool, and the scripts they name,
 for commands that download something. Machine code is reported, but not looked into.
+
+## Python code that hides in data
+
+`exec("".join(chr(n ^ 7) for n in DATA))` has no encoded text that a pattern would find, and endless other
+spellings. Two checks look at what is run instead of at how the data looks:
+
+- `features/py_decoded.py` follows a value back from the place that runs it, through variables, containers
+  and the functions of the file. It is reported if data in the package becomes the code by a step that makes
+  other characters of it. Nothing is decoded and nothing is run.
+- `features/shifted.py` looks for code of which every character was changed by the same key. The
+  difference between two neighbours stays the same, so the key does not matter. This only counts in a file
+  that runs something that is not a constant.
+
+Neither sees everything. The first does not follow values through decorators, exceptions, operators of the
+package's own classes, `if` statements that set a value, or names and encodings that are only known when the
+code runs (`globals()[name]`), and the second needs one key for all characters. Both miss a text whose way
+back is in another file, code with noise at irregular places that a loop takes out, an order that a random
+generator with a fixed seed gives, and data that looks like ordinary sentences.
 
 ## Calls to AI services
 

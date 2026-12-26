@@ -1,9 +1,9 @@
 """Command-line entry point for BoomStack.
 
 Commands:
-  boomstack scan <spec | ./file> [--pm npm|pip] [--json] [--json-out FILE] [--ci]
+  boomstack scan <spec | ./file> [--pm npm|pip] [--python PATH] [--json] [--json-out FILE] [--ci]
   boomstack install npm <spec> [--execute] [--yes-warn] [--json] [--json-out FILE] [--ci]
-  boomstack install pip <name>     (PyPI metadata only; pip installs are not gated)
+  boomstack install pip <spec> [--python PATH] [the options of install npm]
   boomstack ai serve [--port N] [--policy FILE]      (local gateway that guards AI calls)
   boomstack ai check <request.json | -> [--service ID] [--json]
   boomstack ai audit <logfile> [--json]              (AI services in a network log)

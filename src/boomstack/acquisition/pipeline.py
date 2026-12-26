@@ -253,6 +253,22 @@ def acquire_release(
     )
 
 
+def unfinished(identity: PackageIdentity, reason: str) -> Acquisition:
+    """A package about which nothing is known, because its scan ended without a result."""
+    stages = _Stages()
+    stages.record("acquisition", "failed", reason)
+    explanation = "The scan of this package ended without a result, so nothing is known about it."
+    finding = _failure("acquisition.not_finished", identity.registry, explanation, reason)
+    return Acquisition(identity, None, None, None, (finding,), tuple(stages.done), complete=False)
+
+
+def already_installed(identity: PackageIdentity) -> Acquisition:
+    """A package that an install would keep as it is, so there is no file to look at."""
+    stages = _Stages()
+    stages.record("resolution", "ok", "it was installed before, and an install would keep it")
+    return Acquisition(identity, None, None, None, (), tuple(stages.done), complete=False)
+
+
 def _read_local(path: Path, cap_mb: int) -> bytes:
     try:
         # Reading a pipe can wait forever and a device such as /dev/zero never ends.

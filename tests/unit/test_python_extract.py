@@ -5,6 +5,7 @@ import dataclasses
 import pytest
 
 from boomstack.config import load_config
+from boomstack.features import py_reach
 from boomstack.features.py_ast import MAX_OBSERVATIONS_PER_FILE
 from boomstack.features.python_extract import extract
 from boomstack.features.schema import (
@@ -1040,3 +1041,49 @@ def test_an_attribute_can_be_set_by_code_that_is_only_run_from_outside():
 def test_a_file_that_is_only_named_beside_a_changed_path_does_not_run():
     code = "import sys\nsys.path.insert(0, 'lib')\nprint('v.py')\n"
     assert marked(sdist({"setup.py": code, "v.py": RUN}), "in_script") == set()
+
+
+def test_an_attribute_is_followed_once_for_each_file_that_uses_it(monkeypatch):
+    followed = []
+    follow = py_reach._Run._follow_shared
+
+    def record(run, number, name, *rest):
+        followed.append((number, name))
+        follow(run, number, name, *rest)
+
+    monkeypatch.setattr(py_reach._Run, "_follow_shared", record)
+    # The attribute is used in every function, and any of the files can be the one that has it.
+    uses = "".join(f"def f{n}(x):\n    x.go()\n    x.go()\nf{n}(1)\n" for n in range(20))
+    files = {f"m{n}.py": f"import m0, m1, m2\n{uses}" for n in range(3)}
+    result = wheel({**files, "m2.py": f"{files['m2.py']}{RUN}def go():\n    os.system('y')\n"})
+    assert len({o.line for o in result.observations if o.at_import}) > 1  # "go" was found
+    assert len(followed) == len(set(followed))
+    assert [number for number, name in followed if name == ".go"].count(0) == 1
+
+
+def test_an_attribute_is_looked_for_only_in_files_that_can_have_it(monkeypatch):
+    followed = []
+    follow = py_reach._Run._follow_here
+
+    def record(run, number, block, name):
+        followed.append((run._sources[number].path, name))
+        return follow(run, number, block, name)
+
+    monkeypatch.setattr(py_reach._Run, "_follow_here", record)
+    loaded = [f"m{n}" for n in range(20)]
+    files = {f"{name}.py": "def other():\n    pass\n" for name in loaded}
+    has = "import os\ndef go():\n    os.system('x')\n"
+    files |= {"has.py": has, "star.py": "from has import *\n"}
+    code = f"import has, star, {', '.join(loaded)}\ndef f(x):\n    x.go()\nf(star)\n"
+    result = wheel({**files, "a.py": code})
+    assert {o.path for o in result.observations if o.at_import} == {"has.py"}
+    assert {path for path, name in followed if name == "go"} == {"has.py", "star.py"}
+
+
+def test_names_that_lead_back_to_each_other_end():
+    a = "from b import one, two\nfrom has import go\none = two\ntwo = one\none = go\none()\n"
+    has = "import os\ndef go():\n    os.system('x')\n"
+    files = package({**WHEEL, "a.py": a, "b.py": "from a import one, two\n", "has.py": has})
+    result = extract(files, LIMITS, ExpiresAfter(100))
+    assert not result.unfinished
+    assert marked(result, "at_import") == {"has.py"}

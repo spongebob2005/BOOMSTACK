@@ -5,6 +5,9 @@ uses the network.
 """
 
 import json
+import os
+import subprocess
+import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -312,7 +315,7 @@ def test_an_unusable_content_length_does_not_escape_the_lookup(header):
 
 
 def test_a_recent_cached_answer_stands_in_when_osv_is_unreachable(tmp_path):
-    cache = AdvisoryCache(tmp_path / "osv-cache.json")
+    cache = AdvisoryCache(tmp_path / "osv-cache")
     osv, _ = client(FakeResponse(body=recorded("crossenv-1.0.0")), cache=cache)
     assert osv.lookup(npm_package("crossenv", "1.0.0")).malicious
 
@@ -326,22 +329,32 @@ def test_a_recent_cached_answer_stands_in_when_osv_is_unreachable(tmp_path):
 
 @pytest.mark.parametrize("age", [timedelta(hours=169), timedelta(hours=-1)])
 def test_a_stale_or_future_cached_answer_is_not_used(tmp_path, age):
-    cache = AdvisoryCache(tmp_path / "osv-cache.json")
+    cache = AdvisoryCache(tmp_path / "osv-cache")
     cache.store(npm_package("express", "5.2.1"), [], NOW)
     offline, _ = client(requests.ConnectTimeout(), cache=cache, now=NOW + age)
     assert offline.lookup(npm_package("express", "5.2.1")).status == "failed"
 
 
-def cache_file(path, advisories, schema="boomstack.osv-cache/v3"):
-    entry = {"recorded_at": "2026-12-10T11:00:00+00:00", "advisories": advisories}
-    path.write_text(
-        json.dumps({"schema": schema, "entries": {"npm:express@5.2.1": entry}}), "utf-8"
-    )
-    return AdvisoryCache(path)
+EXPRESS = npm_package("express", "5.2.1")
+CACHED = {
+    "schema": "boomstack.osv-cache/v4",
+    "package": "npm:express@5.2.1",
+    "recorded_at": "2026-12-10T11:00:00+00:00",
+    "advisories": [],
+}
+
+
+def cache_with(folder, content):
+    """A cache in which ``content`` stands where the answer for express is kept."""
+    cache = AdvisoryCache(folder)
+    cache.store(EXPRESS, [], NOW)
+    [file] = folder.iterdir()
+    file.write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
+    return cache
 
 
 def test_a_malformed_answer_is_never_replaced_by_a_cached_one(tmp_path):
-    cache = AdvisoryCache(tmp_path / "osv-cache.json")
+    cache = AdvisoryCache(tmp_path / "osv-cache")
     cache.store(npm_package("express", "5.2.1"), [], NOW)
     osv, _ = client(FakeResponse(body=b"<html>"), cache=cache, now=NOW + timedelta(hours=1))
     result = osv.lookup(npm_package("express", "5.2.1"))
@@ -350,7 +363,8 @@ def test_a_malformed_answer_is_never_replaced_by_a_cached_one(tmp_path):
 
 
 def test_a_cached_mal_id_is_malicious_whatever_else_the_file_says(tmp_path):
-    cache = cache_file(tmp_path / "c.json", [{"id": "MAL-2025-1", "summary": "", "cwe_ids": []}])
+    advisory = {"id": "MAL-2025-1", "summary": "", "cwe_ids": []}
+    cache = cache_with(tmp_path, CACHED | {"advisories": [advisory]})
     offline, _ = client(requests.ConnectTimeout(), cache=cache, now=NOW + timedelta(hours=1))
     assert [a.id for a in offline.lookup(npm_package("express", "5.2.1")).malicious] == [
         "MAL-2025-1"
@@ -359,7 +373,7 @@ def test_a_cached_mal_id_is_malicious_whatever_else_the_file_says(tmp_path):
 
 def test_a_cached_flag_that_contradicts_the_advisory_is_rejected(tmp_path):
     forged = {"id": "MAL-2025-1", "summary": "", "cwe_ids": [], "malicious": False}
-    cache = cache_file(tmp_path / "c.json", [forged])
+    cache = cache_with(tmp_path, CACHED | {"advisories": [forged]})
     offline, _ = client(requests.ConnectTimeout(), cache=cache, now=NOW + timedelta(hours=1))
     assert offline.lookup(npm_package("express", "5.2.1")).status == "failed"
 
@@ -377,7 +391,7 @@ def test_a_cached_flag_that_contradicts_the_advisory_is_rejected(tmp_path):
 def test_a_cached_answer_is_never_used_for_another_ecosystem(
     tmp_path, recorded_for, asked_for, found
 ):
-    cache = AdvisoryCache(tmp_path / "osv-cache.json")
+    cache = AdvisoryCache(tmp_path / "osv-cache")
     cache.store(PackageIdentity(recorded_for, "requests", "2.34.2", ""), [], NOW)
     offline, _ = client(requests.ConnectTimeout(), cache=cache, now=NOW + timedelta(hours=1))
     result = offline.lookup(PackageIdentity(asked_for, "requests", "2.34.2", ""))
@@ -385,7 +399,7 @@ def test_a_cached_answer_is_never_used_for_another_ecosystem(
 
 
 def test_answers_for_two_ecosystems_are_kept_side_by_side(tmp_path):
-    cache = AdvisoryCache(tmp_path / "osv-cache.json")
+    cache = AdvisoryCache(tmp_path / "osv-cache")
     npm, pypi = (PackageIdentity(manager, "demo", "1.0.0", "") for manager in ("npm", "pip"))
     malware, _ = parse_osv_page(json.loads(recorded("crossenv-1.0.0")))
     cache.store(npm, malware, NOW)
@@ -394,50 +408,91 @@ def test_answers_for_two_ecosystems_are_kept_side_by_side(tmp_path):
     assert cache.load(pypi) == ([], NOW)
 
 
-def test_a_cache_without_ecosystems_is_not_used(tmp_path):
-    entry = {"recorded_at": "2026-12-10T11:00:00+00:00", "advisories": []}
-    old = {"schema": "boomstack.osv-cache/v2", "entries": {"express@5.2.1": entry}}
-    path = tmp_path / "c.json"
-    path.write_text(json.dumps(old), "utf-8")
-    assert AdvisoryCache(path).load(npm_package("express", "5.2.1")) is None
-
-
-def test_a_cache_written_in_the_old_format_is_not_used(tmp_path):
-    old = [{"id": "MAL-2025-1", "summary": "", "malicious": False}]
-    cache = cache_file(tmp_path / "c.json", old, schema="boomstack.osv-cache/v1")
-    assert cache.load(npm_package("express", "5.2.1")) is None
+def test_an_answer_in_a_place_of_its_own_is_read(tmp_path):
+    # What the tests below change, one thing at a time.
+    assert cache_with(tmp_path, CACHED).load(EXPRESS) == ([], NOW - timedelta(hours=1))
 
 
 @pytest.mark.parametrize(
     "content",
     [
         b"not json",
-        b'{"schema": "other", "entries": {}}',
-        b'{"schema": "boomstack.osv-cache/v3", "entries": {"npm:express@5.2.1": '
-        b'{"recorded_at": 1}}}',
-        b'{"schema": "boomstack.osv-cache/v3", "entries": {"npm:express@5.2.1": '
-        b'{"recorded_at": "2026-12-10T11:00:00", "advisories": []}}}',
-        b'{"schema": "boomstack.osv-cache/v3", "entries": {"npm:express@5.2.1": '
-        b'{"recorded_at": "2026-12-10T11:00:00+00:00", "advisories": [{"id": "x"}]}}}',
-        b'{"schema": "boomstack.osv-cache/v3", "entries": {"npm:express@5.2.1": '
-        b'{"recorded_at": "2026-12-10T11:00:00+00:00", "advisories": '
-        b'[{"id": "GHSA-1", "summary": "", "cwe_ids": "CWE-506"}]}}}',
-        b'{"schema": "boomstack.osv-cache/v3", "entries": {"npm:express@5.2.1": '
-        b'{"recorded_at": "2026-12-10T11:00:00+00:00", "advisories": {}}}}',
+        b"[]",
+        b"",
+        CACHED | {"schema": "boomstack.osv-cache/v3"},
+        CACHED | {"package": "npm:express@5.2.0"},
+        CACHED | {"package": "pypi:express@5.2.1"},
+        {key: value for key, value in CACHED.items() if key != "package"},
+        CACHED | {"recorded_at": 1},
+        CACHED | {"recorded_at": "2026-12-10T11:00:00"},  # without a timezone
+        CACHED | {"advisories": {}},
+        CACHED | {"advisories": [{"id": "x"}]},
+        CACHED | {"advisories": [{"id": "GHSA-1", "summary": "", "cwe_ids": "CWE-506"}]},
+        # What the first versions of BoomStack stored.
+        CACHED | {"advisories": [{"id": "MAL-2025-1", "summary": "", "malicious": False}]},
     ],
 )
 def test_a_damaged_cache_can_fail_a_lookup_but_never_pass_one(tmp_path, content):
-    path = tmp_path / "osv-cache.json"
-    path.write_bytes(content)
-    offline, _ = client(requests.ConnectTimeout(), cache=AdvisoryCache(path))
-    assert offline.lookup(npm_package("express", "5.2.1")).status == "failed"
+    cache = cache_with(tmp_path, content)
+    offline, _ = client(requests.ConnectTimeout(), cache=cache)
+    assert offline.lookup(EXPRESS).status == "failed"
+    # A later answer from OSV repairs it.
+    osv, _ = client(FakeResponse(body=b"{}"), cache=cache)
+    assert osv.lookup(EXPRESS).status == "ok"
+    assert cache.load(EXPRESS) == ([], NOW)
 
 
 def test_a_cache_that_cannot_be_written_does_not_fail_the_lookup(tmp_path):
-    blocked = tmp_path / "osv-cache.json"
-    blocked.mkdir()  # a folder where the file should be
+    blocked = tmp_path / "osv-cache"
+    blocked.touch()  # a file where the folder should be
     osv, _ = client(FakeResponse(body=b"{}"), cache=AdvisoryCache(blocked))
-    assert osv.lookup(npm_package("express", "5.2.1")).status == "ok"
+    assert osv.lookup(EXPRESS).status == "ok"
+
+
+STORE_MANY = """
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from boomstack.advisories import AdvisoryCache
+from boomstack.models import PackageIdentity
+
+for number in range(20):
+    package = PackageIdentity("pip", sys.argv[2], f"{number}.0", "")
+    AdvisoryCache(Path(sys.argv[1])).store(package, [], datetime.now(UTC))
+"""
+
+
+def test_scans_that_store_at_the_same_time_keep_each_others_answers(tmp_path):
+    names = [f"package-{number}" for number in range(4)]
+    writers = [
+        subprocess.Popen([sys.executable, "-c", STORE_MANY, str(tmp_path), name])  # noqa: S603
+        for name in names
+    ]
+    assert [writer.wait(60) for writer in writers] == [0] * 4
+    cache = AdvisoryCache(tmp_path)
+    missing = [
+        f"{name} {number}"
+        for name in names
+        for number in range(20)
+        if cache.load(PackageIdentity("pip", name, f"{number}.0", "")) is None
+    ]
+    assert missing == []
+    assert all(file.suffix == ".json" for file in tmp_path.iterdir())
+
+
+def test_a_full_cache_drops_its_oldest_answers(tmp_path, monkeypatch):
+    monkeypatch.setattr("boomstack.advisories._MAX_CACHED_ANSWERS", 6)
+    monkeypatch.setattr("boomstack.advisories._DROPPED_AT_ONCE", 2)
+    cache = AdvisoryCache(tmp_path)
+    packages = [npm_package("express", f"{number}.0.0") for number in range(7)]
+    for age, package in enumerate(packages[:6]):
+        known = set(tmp_path.iterdir())
+        cache.store(package, [], NOW)
+        [file] = set(tmp_path.iterdir()) - known
+        os.utime(file, (1_000_000 + age, 1_000_000 + age))
+    assert all(cache.load(package) for package in packages[:6])
+    cache.store(packages[6], [], NOW)
+    assert [cache.load(package) is not None for package in packages] == [False] * 3 + [True] * 4
 
 
 def test_a_lookup_that_never_ends_is_a_failed_one():
@@ -452,7 +507,7 @@ def test_a_lookup_ends_with_the_scan_and_the_cache_can_stand_in(tmp_path):
     express = npm_package("express", "5.2.1")
     result = slow_client(Deadline(0.1)).lookup(express)
     assert (result.status, result.detail) == ("failed", "the time limit for the scan was reached")
-    cache = AdvisoryCache(tmp_path / "osv-cache.json")
+    cache = AdvisoryCache(tmp_path / "osv-cache")
     cache.store(express, [], NOW)
     result = slow_client(Deadline(0.1), cache=cache).lookup(express)
     assert result.status == "ok"

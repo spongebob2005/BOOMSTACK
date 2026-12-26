@@ -1,0 +1,157 @@
+"""Scan every package that an install would add, not only the one that was asked for.
+
+A dependency is installed and run like the package that needs it, so it is held to the same checks:
+each file of the plan gets a scan and a report of its own. A package whose scan gives no result is
+reported as one about which nothing is known. No package of the plan is ever left out.
+
+Several scans run at the same time (``limits.parallel_scans``), each in a process that is stopped
+if it does not end by itself (``workers.py``). All of them together have ``limits.tree_timeout_s``.
+"""
+
+from __future__ import annotations
+
+import functools
+import os
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+from .acquisition.fetch import Fetcher
+from .advisories import AdvisoryLookup
+from .config import Config
+from .deadline import Deadline
+from .ecosystems.pypi.spec import ProjectSpec
+from .ecosystems.pypi.target import PythonTarget
+from .installers.conflicts import Files, files_of
+from .installers.plan import InstallPlan, PlannedPackage
+from .models import Mode
+from .policy.engine import Policy
+from .report import build_report
+from .scan import default_advisories, default_fetcher, scan_planned, scan_without_result
+from .workers import Failed, run_in_workers
+
+# A scan ends by itself at its time limit. Code that cannot be interrupted, the parser above all,
+# gets a minute more from the scan, and what follows it takes a few seconds.
+_GRACE_S = 90.0
+
+
+@dataclass(frozen=True, slots=True)
+class PackageScan:
+    package: PlannedPackage
+    report: dict[str, Any]  # as from ``build_report``
+    files: Files = field(default_factory=dict)  # where they go; none if the scan has no result
+
+
+@dataclass(frozen=True, slots=True)
+class _Settings:
+    """What is the same for every package of a plan."""
+
+    asked: ProjectSpec
+    installer: str
+    python: PythonTarget
+    config: Config
+    policy: Policy
+    mode: Mode
+    fetcher: Fetcher | None
+    advisories: AdvisoryLookup | None
+    now: datetime | None
+
+    def asked_for(self, package: PlannedPackage) -> ProjectSpec | None:
+        return self.asked if package.requested else None
+
+
+def scan_plan(
+    asked: ProjectSpec,
+    plan: InstallPlan,
+    python: PythonTarget,
+    config: Config,
+    policy: Policy,
+    mode: Mode,
+    *,
+    done: Callable[[PlannedPackage], object] = lambda package: None,
+    fetcher: Fetcher | None = None,
+    advisories: AdvisoryLookup | None = None,
+    now: datetime | None = None,
+) -> tuple[PackageScan, ...]:
+    """Scan the packages of ``plan``, which pip made for ``asked`` and ``python``, in its order.
+
+    ``done`` is called after each scan, for whoever waits. ``fetcher``, ``advisories`` and ``now``
+    are for tests, as in ``run_scan``.
+    """
+    settings = _Settings(
+        asked, plan.installer, python, config, policy, mode, fetcher, advisories, now
+    )
+    scans: dict[int, PackageScan] = {}
+    for index, answer in run_in_workers(
+        _scan_one,
+        settings,
+        plan.packages,
+        workers=min(config.limits.parallel_scans, os.cpu_count() or 1),
+        limit_s=config.limits.longest_scan_s,
+        grace_s=_GRACE_S,
+        deadline=Deadline(config.limits.tree_timeout_s),
+    ):
+        package = plan.packages[index]
+        if isinstance(answer, Failed):
+            asked_for = settings.asked_for(package)
+            run = scan_without_result(
+                package, answer.reason, asked_for, config, policy, mode, now=now
+            )
+            scans[index] = PackageScan(package, build_report(run, config, policy))
+        else:
+            scans[index] = PackageScan(package, *answer)
+        done(package)
+    return tuple(scans[index] for index in range(len(plan.packages)))
+
+
+@functools.cache
+def _session(service: str) -> requests.Session:
+    """The connections of this process to ``service``, kept for the packages that follow.
+
+    To open one takes longer than most downloads. A server can close a connection that was not used
+    for a while, just as the next request is sent, and with hundreds of requests for one tree some
+    are bound to fail for a moment. Each of them would leave the tree incomplete, so it is repeated.
+    """
+    session = requests.Session()
+    retries = Retry(
+        total=2,
+        connect=1,  # a server that is down is asked again for every package
+        backoff_factor=0.5,
+        status_forcelist=(429, 500, 502, 503, 504),
+        allowed_methods=None,  # any: the only POST asks a question
+        respect_retry_after_header=False,  # a server does not decide how long a scan waits
+        raise_on_status=False,
+    )
+    session.mount("https://", HTTPAdapter(max_retries=retries))
+    return session
+
+
+def _scan_one(
+    settings: _Settings, package: PlannedPackage, seconds: float
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """The report and the files of ``PackageScan``."""
+    config = settings.config
+    deadline = Deadline(config.limits.scan_timeout_s, at_most=seconds)
+    fetcher = settings.fetcher or default_fetcher(config, "pip", deadline, _session("index"))
+    advisories = settings.advisories or default_advisories(config, deadline, _session("advisories"))
+    run = scan_planned(
+        package,
+        settings.installer,
+        settings.asked_for(package),
+        config,
+        settings.policy,
+        settings.mode,
+        python=settings.python,
+        fetcher=fetcher,
+        advisories=advisories,
+        deadline=deadline,
+        now=settings.now,
+    )
+    contents = run.acquisition.contents
+    files = {} if contents is None else files_of(contents)
+    return build_report(run, config, settings.policy, seconds=seconds), files

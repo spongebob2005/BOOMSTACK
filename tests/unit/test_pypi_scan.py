@@ -1,5 +1,6 @@
 """``scan --pm pip`` from the target to the report."""
 
+import dataclasses
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,10 +11,12 @@ from boomstack.acquisition.fetch import FetchError
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.acquisition.pipeline import LocalFileError
 from boomstack.advisories import AdvisoryResult, parse_osv_page
+from boomstack.deadline import Deadline
 from boomstack.policy.engine import load_policy
 from boomstack.report import build_report, render_text
 from boomstack.scan import run_scan
 from tests.conftest import ExpiresAfter, FakeFetcher, StaticAdvisories, serve_pypi
+from tests.fixtures.build_fixtures import Member, make_tgz, manifest
 from tests.fixtures.python_packages import (
     METADATA,
     SDIST,
@@ -124,7 +127,7 @@ def test_a_failed_download_still_says_what_was_chosen(config):
 def test_the_scan_passes_its_time_limit_on(config, tmp_path, monkeypatch):
     path = tmp_path / WHEEL_NAME
     path.write_bytes(WHEEL)
-    monkeypatch.setattr("boomstack.scan.Deadline", lambda _seconds: ExpiresAfter(1))
+    monkeypatch.setattr("boomstack.scan.Deadline", lambda *_, **__: ExpiresAfter(1))
     remote = scan(config, "demo", fetcher=serve_pypi("demo", {WHEEL_NAME: WHEEL}))
     for report in (remote, scan(config, str(path))):
         assert any(f["signal_id"].endswith("out_of_time") for f in report["findings"])
@@ -189,3 +192,34 @@ def test_a_local_report_speaks_of_metadata_not_package_json(config, tmp_path):
     assert "pip first runs code of the package" in text
     assert "package.json" not in text
     assert report["package"]["registry"] is None
+
+
+def test_only_python_that_was_read_gives_a_scan_more_time(config, tmp_path, monkeypatch):
+    given = []
+
+    class Recorded(Deadline):
+        def extend(self, seconds):
+            given.append(seconds)
+            super().extend(seconds)
+
+    monkeypatch.setattr("boomstack.scan.Deadline", Recorded)
+
+    def extra_time(name, data, manager="pip", **changes):
+        path = tmp_path / name
+        path.write_bytes(data)
+        # A second for each byte.
+        limits = dataclasses.replace(config.limits, python_s_per_mb=2**20, **changes)
+        settings = dataclasses.replace(config, limits=limits)
+        run = run_scan(str(path), settings, POLICY, "developer", package_manager=manager)
+        assert given.pop() == run.evaluation.extra_time_s
+        return run.evaluation.extra_time_s
+
+    text, unknown, large = b"a = 1\n", b"b = '\xe9'\n", b"c = 1\n" * 2**18
+    files = {"demo.py": text, "unknown.py": unknown, "large.py": large, "notes.txt": text}
+    data = wheel(files=files)
+    small = len(text) + len(unknown)
+    assert extra_time(WHEEL_NAME, data) == small + len(large)
+    # Whatever size a file states that is not read.
+    assert extra_time(WHEEL_NAME, data, max_code_total_mb=1) == small
+    npm = [Member("package/package.json", manifest("demo")), Member("package/demo.py", text)]
+    assert extra_time("demo-1.0.0.tgz", make_tgz(npm), manager="npm") == 0

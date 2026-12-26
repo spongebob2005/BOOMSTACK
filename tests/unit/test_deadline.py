@@ -33,6 +33,17 @@ def test_a_step_never_gets_more_time_than_the_scan_has_left(seconds, expected):
     assert Deadline(10, clock=Clock()).sooner(seconds).remaining() == pytest.approx(expected)
 
 
+def test_a_deadline_can_be_put_off_but_not_beyond_what_was_set():
+    clock = Clock()
+    deadline = Deadline(10, at_most=60, clock=clock)
+    clock.now += 4
+    deadline.extend(20)
+    assert deadline.remaining() == pytest.approx(26)
+    deadline.extend(1000)
+    assert deadline.remaining() == pytest.approx(56)
+    assert Deadline(100, at_most=60, clock=clock).remaining() == pytest.approx(60)
+
+
 def test_no_deadline_never_expires():
     assert not NO_DEADLINE.expired
     assert NO_DEADLINE.sooner(5).remaining() <= 5

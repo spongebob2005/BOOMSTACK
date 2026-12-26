@@ -15,9 +15,10 @@ At the deadline of the scan the analysis of a file stops and gives what it has f
 
 from __future__ import annotations
 
+import gc
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 
 import tree_sitter_python
@@ -48,7 +49,7 @@ from .schema import (
     Capability,
     Observation,
 )
-from .syntax_tree import STEPS_PER_CHECK, Excerpts, SourceParser, in_time
+from .syntax_tree import STEPS_PER_CHECK, Excerpts, SourceParser, in_time, node_text
 
 # Enough to show a behaviour without storing every use of a name.
 MAX_OBSERVATIONS_PER_DETAIL = 5
@@ -106,6 +107,10 @@ _CODE_PARTS = frozenset({"co_code", "co_names", "co_consts"})
 
 # Stands for a value that is put into a string when the program runs.
 _UNKNOWN_PART = "\N{OBJECT REPLACEMENT CHARACTER}"
+# Methods that put what they are given into the object they belong to.
+_ADDING_METHODS = frozenset(
+    {"append", "appendleft", "extend", "insert", "add", "update", "write", "writelines", "put"}
+)
 # Methods and functions that put a string together, as far as ``py_strings`` knows them.
 _STRING_METHODS = frozenset({"join", "replace", "format", "encode", "lower", "strip", "str"})
 # A name is short, and code is looked at where it is run.
@@ -323,7 +328,7 @@ def analyse_python(
     if use_tree and _parses_in_time(code):
         result = PythonAnalysis(path, "ast", **signs)
         try:
-            with suppress(OutOfTime):  # what was found before is kept
+            with suppress(OutOfTime), _collected_afterwards():  # what was found before is kept
                 _analyse_tree(result, code, excerpts, deadline, has_module)
                 if result.had_errors:
                     _analyse_patterns(result, code, excerpts, deadline)
@@ -336,6 +341,24 @@ def analyse_python(
         _analyse_patterns(result, code, excerpts, deadline)
     result.close()
     return result
+
+
+@contextmanager
+def _collected_afterwards() -> Iterator[None]:
+    """Hold back the garbage collector while one file is read.
+
+    Next to everything that is made for a file is needed until its end, so looking for garbage
+    before that finds nothing, and takes a tenth of the time of a large package. Collecting right
+    after each file keeps the memory of a scan from growing with the number of files.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
+            gc.collect(1)
 
 
 def _parses_in_time(code: str) -> bool:
@@ -466,6 +489,7 @@ class _Walk:
         self.names = NameFlow()
         self.outline = result.outline
         self.lookups = Lookups(
+            text,
             self.names,
             self._report,
             self._chain_in,
@@ -481,6 +505,9 @@ class _Walk:
         self._words: set[int] = set()  # strings that are one word of many, or a key and its value
         self._can_be_main = re.search(r"\b__name__\s*+=[^=]", text) is None
         self.strings = self.lookups.strings
+        self.decoded = self.lookups.decoded
+        self._has_module = has_module
+        self._static: set[int] = set()  # methods that do not get the object they belong to
         self.code: PythonCode  # the one that is being walked
         # The id of a node is its address, so no tree may be freed: the nodes of the next one could
         # get the same ids, and with them all that is known by id.
@@ -497,6 +524,7 @@ class _Walk:
     def run(self, code: PythonCode) -> None:
         self.code = code
         self._functions.clear()
+        self.decoded.start()
         self._codes.append(code)
         stack = [code.tree.root_node]
         visited = 0
@@ -569,7 +597,7 @@ class _Walk:
     def _parameter(self, node: Node) -> list[Node]:
         """A default value, or an argument given by name."""
         name = node.child_by_field_name("name")
-        self._bind(node, name, _value_of(node))
+        self._bind(node, name, _value_of(node), is_argument=node.type == "keyword_argument")
         if name is not None:  # what is behind the name can be called there
             self.outline.use((f"={node.id}",), self.code.row_of(node))
         return [child for child in node.named_children if child != name]
@@ -600,9 +628,22 @@ class _Walk:
         self._leave_open(name)
         if name is not None:
             self.outline.defined.add(self.code.name(name))
+            if node.type == "class_definition":
+                given = node.child_by_field_name("superclasses")
+                bases = given.named_children if given is not None else ()
+                names = [self._chain_in(self.code, base)[-1] for base in bases]
+                self.decoded.enter_class(node, self.code.name(name), names)
+            else:
+                is_static = node.id in self._static
+                parameters = _positions(self.code, node)
+                self.decoded.enter(node, self.code.name(name), parameters, is_static)
             if self.code.row is None:
                 self._outline_definition(node, self.code.name(name))
         return [child for child in node.named_children if child != name]
+
+    def _lambda(self, node: Node) -> list[Node]:
+        self.decoded.enter_lambda(self.code, node, _positions(self.code, node))
+        return node.named_children
 
     def _outline_definition(self, node: Node, name: str) -> None:
         if node.type == "class_definition":
@@ -649,6 +690,8 @@ class _Walk:
                     is_named = decorator.type in ("identifier", "attribute")
                     chain = self._chain_in(self.code, decorator) if is_named else ("",)
                     decorators.append(chain[-1])
+            if "staticmethod" in decorators:
+                self._static.add(definition.id)
             row = self.code.row_of(definition)
             rows = None
             if definition.type == "function_definition" and self.code.row is None:
@@ -683,11 +726,14 @@ class _Walk:
                 self._opened.add(target.id)
                 name = self.code.name(target.named_children[0])
                 self.lookups.paths.opened(self.code, name, opened, node)
+                self.decoded.bind(name, self.code, opened)
                 self.lookups.made_from(name, self.code, opened)
         return node.named_children
 
     def _set_outside(self, node: Node) -> list[Node]:
-        self.outline.set_outside.update(self._name(name) for name in node.named_children)
+        names = [self._name(name) for name in node.named_children]
+        self.outline.set_outside.update(names)
+        self.decoded.share(names)
         return []
 
     def _parameters(self, node: Node) -> list[Node]:
@@ -708,11 +754,14 @@ class _Walk:
         if name is not None and name.type == "identifier":
             value = node.child_by_field_name("right")
             self.lookups.made_from(self.code.name(name), self.code, value)
+        self._bind_values([left], [node])
         return node.named_children
 
     def _return(self, node: Node) -> list[Node]:
         while self._functions and self._functions[-1][0] <= node.start_byte:
             self._functions.pop()
+        if node.named_children:
+            self.decoded.give_back(self.code, node.named_children[0])
         if self._functions and node.named_children:
             self.lookups.made_from(self._functions[-1][1], self.code, node.named_children[0])
         return node.named_children
@@ -729,9 +778,9 @@ class _Walk:
         return rest
 
     def _name(self, node: Node) -> str:
-        written = self.code.text(node)
-        name = plain_name(written)
-        is_disguised = name.isascii() and not written.isascii()
+        written = node_text(self.code.source, node)
+        name = written if written.isascii() else plain_name(written)
+        is_disguised = name is not written and name.isascii()
         if is_disguised or (written[:1] in ("_", "O", "o", "I", "l") and _is_mangled(written)):
             row = self.code.row_of(node)
             self._report(KIND_PY_HIDDEN_NAME, row, name[:40], Capability.MANGLED_NAMES)
@@ -815,7 +864,12 @@ class _Walk:
                 pending += [(name, child) for child in node.named_children]
 
     def _bind(
-        self, node: Node, target: Node | None, value: Node | None, is_each: bool = False
+        self,
+        node: Node,
+        target: Node | None,
+        value: Node | None,
+        is_each: bool = False,
+        is_argument: bool = False,
     ) -> None:
         """Let each name in ``target`` stand for whatever ``value`` can give."""
         if target is None or value is None:
@@ -823,6 +877,11 @@ class _Walk:
         given = f"={node.id}"
         self._flow(given, value)
         self._bind_strings(target, value, is_each)
+        if not is_argument:
+            targets, values = _pairs(target, value, is_each)
+            if len(targets) != len(values):
+                values = [value] * len(targets)
+            self._bind_values(targets, values, is_each)
         pending = [target]
         while pending:
             part = pending.pop()
@@ -849,11 +908,7 @@ class _Walk:
 
     def _bind_strings(self, target: Node, value: Node, is_each: bool) -> None:
         """The same for the strings: which name is given which expression."""
-        targets, values = [target], [value]
-        if target.type in ("pattern_list", "tuple_pattern"):
-            targets = operands_of(target)
-            is_listed = value.type in ("expression_list", "tuple") and not is_each
-            values = operands_of(value) if is_listed else []
+        targets, values = _pairs(target, value, is_each)
         if len(targets) != len(values):
             for part in targets:
                 self._leave_open(part)
@@ -873,6 +928,21 @@ class _Walk:
                 self.lookups.stored(self.code, part, given, is_each)
             else:
                 self._leave_open(part)
+
+    def _bind_values(self, targets: list[Node], values: list[Node], is_each: bool = False) -> None:
+        """The same to follow back what is run."""
+        pending = list(zip(targets, values, strict=False))
+        while pending:
+            target, value = pending.pop()
+            if target.type == "identifier":
+                self.decoded.bind(self.code.name(target), self.code, value, is_each)
+            elif target.type == "attribute":
+                name = self.code.name(target.child_by_field_name("attribute"))
+                self.decoded.bind(f".{name}", self.code, value, is_each)
+            elif target.type == "subscript":
+                self.decoded.add(self.code, target, value)
+            else:
+                pending += [(part, value) for part in operands_of(target)]
 
     def _leave_open(self, target: Node | None, is_opened: bool = False) -> None:
         """The names in ``target`` can be given any string."""
@@ -902,14 +972,20 @@ class _Walk:
             return node.named_children
         self._how[function.id] = Use.CALLED_EMPTY if empty else Use.CALLED
         chain = self._chain_in(self.code, function)
-        self._give(name_of(node), (*chain, CALLED_EMPTY if empty else CALLED), node)
+        result, row = name_of(node), self.code.row_of(node)
+        self.decoded.call(self.code, node)
+        if chain[-1] in _ADDING_METHODS and function.type == "attribute":
+            for argument in given:
+                holder = function.child_by_field_name("object")
+                self.decoded.add(self.code, holder, argument, chain[-1])
+        self._give(result, (*chain, CALLED_EMPTY if empty else CALLED), node)
         if how not in (Use.BOUND, Use.ASKED):
-            self.outline.use((name_of(node),), self.code.row_of(node))
+            self.outline.use((result,), row)
         if function.type not in ("identifier", "attribute"):  # (a or b)()
-            self.outline.use(chain, self.code.row_of(node))
+            self.outline.use(chain, row)
         self.lookups.call(self.code, node, chain, how)
         if how in _GOES_ON:
-            self.names.use((name_of(node),), self.code.row_of(node), how)
+            self.names.use((result,), row, how)
         name = chain[-1]
         if name in JOINING:
             self.lookups.paths.joined(self.code, node)
@@ -981,6 +1057,9 @@ class _Walk:
             if alias is None:
                 self.names.imports(module[:1], row, module[0])
             self.strings.leave_open(alias or module[0], is_import=True)
+            self.decoded.imported(
+                alias or module[0], module[-1], self._has_module(".".join(module))
+            )
             self.lookups.paths.imported(alias or module[0], module)
         return []
 
@@ -994,9 +1073,11 @@ class _Walk:
             level = self.code.text(source.named_children[0]).count(".")
         if not module:
             return []
+        is_own = level > 0 or self._has_module(".".join(module))
         for child in node.children_by_field_name("name"):
             name, alias = self._imported(child)
             if name:
+                self.decoded.imported(alias or name[-1], name[-1], is_own)
                 given = alias or name[-1]
                 self.names.imports((*module, *name), self.code.row_of(child), given, level)
                 self.strings.leave_open(given, is_import=True)
@@ -1148,6 +1229,7 @@ _VISITS: Mapping[str, Callable[[_Walk, Node], list[Node]]] = {
     **dict.fromkeys(("list", "tuple", "set"), _Walk._sequence),
     "pair": _Walk._pair,
     **dict.fromkeys(("function_definition", "class_definition"), _Walk._definition),
+    "lambda": _Walk._lambda,
     **dict.fromkeys(("parameters", "lambda_parameters"), _Walk._parameters),
     **dict.fromkeys(("as_pattern_target", "case_pattern"), _Walk._open_target),
     "keyword_pattern": _Walk._keyword_pattern,
@@ -1167,6 +1249,29 @@ def _rows_below(statement: Node, body: Node | None) -> tuple[int, int] | None:
     if body is None or colon is None or body.start_point[0] <= colon.start_point[0]:
         return None
     return body.start_point[0], body.end_point[0]
+
+
+def _positions(code: PythonCode, function: Node) -> dict[str, int | None]:
+    """Where each parameter is, None if it takes any number of arguments."""
+    parameters = function.child_by_field_name("parameters")
+    found: dict[str, int | None] = {}
+    for at, node in enumerate(operands_of(parameters) if parameters is not None else ()):
+        takes_more = node.type
+        while node is not None and node.type != "identifier":
+            takes_more = node.type
+            node = node.child_by_field_name("name") or next(iter(node.named_children), None)
+        if node is not None:
+            takes_more = takes_more in ("list_splat_pattern", "dictionary_splat_pattern")
+            found[code.name(node)] = None if takes_more else at
+    return found
+
+
+def _pairs(target: Node, value: Node, is_each: bool) -> tuple[list[Node], list[Node]]:
+    """Which part of a target is given which expression. The numbers differ if nobody knows."""
+    if target.type not in ("pattern_list", "tuple_pattern"):
+        return [target], [value]
+    is_listed = value.type in ("expression_list", "tuple") and not is_each
+    return operands_of(target), operands_of(value) if is_listed else []
 
 
 def _is_constant(node: Node | None) -> bool:

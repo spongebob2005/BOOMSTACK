@@ -11,6 +11,7 @@ from boomstack import audit, cli, commands, scan
 from boomstack.ecosystems.errors import SpecError
 from tests.conftest import serve
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest, text
+from tests.unit.test_tree_report import scanned, tree
 
 
 @pytest.fixture
@@ -256,3 +257,34 @@ def test_the_log_and_its_folder_end_up_private_on_disk(tmp_path):
     audit.append({"schema": audit.SCHEMA}, log)
     assert stat.S_IMODE(folder.stat().st_mode) == 0o700
     assert stat.S_IMODE(log.stat().st_mode) == 0o600
+
+
+def test_an_install_records_every_package_and_its_decision():
+    finding = {
+        **{"signal_id": "code.remote_code", "severity": "high", "counted": True},
+        **{"explanation": "it downloads code", "evidence": [{"excerpt": "exec(urlopen(u))"}]},
+    }
+    risk = {"rules_fired": [{"id": "R-1", "score": 0.9, "description": "why"}]}
+    one = scanned("one", "block", 0.9, findings=[finding], risk=risk)
+    report = tree(scanned("app"), one, kept=("old",))
+    event = audit.report_event(report, "id")
+    assert event["dependencies"] == [
+        {
+            "name": "one",
+            "version": "1.0",
+            "sha256": "0" * 64,
+            "action": "block",
+            "rule_id": "rule-for-one",
+            "exception_id": None,
+            "score": 0.9,
+            "band": "low",
+            "complete": True,
+            "rules_fired": ["R-1"],
+            "signals": ["code.remote_code"],
+        }
+    ]
+    assert event["already_installed"] == ["old"]
+    assert event["decision"]["decided_by"] == {"name": "one", "version": "1.0"}
+    line = json.dumps(event)
+    assert finding["evidence"][0]["excerpt"] not in line
+    assert finding["explanation"] not in line

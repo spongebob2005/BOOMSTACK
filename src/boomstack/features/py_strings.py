@@ -116,10 +116,10 @@ class PythonCode:
         return node_text(self.source, node)
 
     def name(self, node: Node | None) -> str:
-        return plain_name(self.text(node))
+        return plain_name(node_text(self.source, node))
 
     def row_of(self, node: Node) -> int:
-        return node.start_point.row if self.row is None else self.row
+        return node.start_point[0] if self.row is None else self.row
 
 
 @dataclass(frozen=True, slots=True)

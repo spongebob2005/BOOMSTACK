@@ -20,6 +20,7 @@ from boomstack.policy.engine import (
     decide,
     detect_mode,
     load_policy,
+    strictness,
 )
 
 ID = PackageIdentity("npm", "sharp", "0.33.5", "https://registry.npmjs.org")
@@ -355,3 +356,7 @@ def test_the_built_in_policy_has_the_same_bytes_on_every_system():
     # Its sha256 is in every report, so a checkout that converts line endings would change it.
     raw = resources.files("boomstack").joinpath(DEFAULT_POLICY_RESOURCE).read_bytes()
     assert b"\r" not in raw
+
+
+def test_actions_are_ordered_by_how_strict_they_are():
+    assert sorted(["block", "allow", "warn"], key=strictness) == ["allow", "warn", "block"]

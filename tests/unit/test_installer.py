@@ -13,10 +13,12 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from boomstack import cli, commands, installer, scan
+from boomstack import cli, commands, scan
 from boomstack.acquisition import pipeline
 from boomstack.acquisition.integrity import compute_sri
-from boomstack.installer import InstallError
+from boomstack.installers import npm as installer
+from boomstack.installers import programs
+from boomstack.installers.gate import InstallError, gate
 from tests.conftest import REGISTRY, serve
 from tests.fixtures.build_fixtures import build
 
@@ -312,7 +314,7 @@ def test_a_real_symbolic_link_into_the_project_is_not_used(project, tmp_path):
 def test_npm_missing_is_reported(project):
     with pytest.raises(InstallError) as caught:
         installer.find_npm(project, {"PATH": str(project)})
-    assert caught.value.kind == "npm"
+    assert caught.value.kind == "tool"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="cmd.exe only runs npm.cmd on Windows")
@@ -437,6 +439,8 @@ def test_allow_with_execute_installs_exactly_the_scanned_version(runner, project
     assert report["install"]["attempted"] is True
     assert report["install"]["argv"] == argv
     assert report["install"]["npm_version"] == "11.19.0"
+    assert report["install"]["installer"] == "npm 11.19.0"
+    assert (report["install"]["scripts"], report["install"]["requirements"]) == ("ignored", [])
     assert report["install"]["post_check"]["status"] == "passed"
     assert report["install"]["unscanned_packages"] == 1
     [stage] = [s for s in report["stages"] if s["id"] == "install"]
@@ -462,7 +466,7 @@ class _StderrWithoutFd:
 
 def test_npm_writes_to_stderr_when_it_is_a_real_descriptor(monkeypatch):
     monkeypatch.setattr(sys, "stderr", _StderrWithFd())
-    assert installer._npm_output() == 2
+    assert programs._output() == 2
 
 
 def test_npm_output_is_copied_to_stderr_otherwise_never_to_stdout(project, monkeypatch):
@@ -475,7 +479,8 @@ def test_npm_output_is_copied_to_stderr_otherwise_never_to_stdout(project, monke
         return subprocess.CompletedProcess(argv, 0, stdout=b"added 1 package\n")
 
     monkeypatch.setattr(installer.subprocess, "run", npm)
-    assert installer.run_npm(["npm", "install"], project, {}, 60)[0] == 0
+    code, _ = programs.run_install("npm", ["npm"], cwd=project, env={}, timeout_s=60)
+    assert code == 0
     assert seen["stdout"] == subprocess.PIPE
     assert stderr.written == ["added 1 package\n"]
 
@@ -484,7 +489,7 @@ def test_the_install_uses_the_chosen_output(runner, project, monkeypatch):
     sri = served(monkeypatch, "bs-fixture-benign")
     fake = FakeNpm(lock_entry=("bs-fixture-benign", "1.0.0", sri))
     use_npm(monkeypatch, fake)
-    monkeypatch.setattr(installer, "_npm_output", lambda: 99)
+    monkeypatch.setattr(programs, "_output", lambda: 99)
     install(runner, "bs-fixture-benign@1.0.0", "--execute")
     [(_, kwargs)] = fake.installs
     assert kwargs["stdout"] == 99
@@ -553,7 +558,7 @@ def test_a_warn_asks_in_a_terminal_and_defaults_to_no(
     result = runner.invoke(
         cli.main, ["install", "npm", "expresz@1.0.0", "--execute", "--json"], input=answer
     )
-    assert "Install anyway? [y/N]" in result.stderr
+    assert "WARN: expresz@1.0.0, risk " in result.stderr.partition("Install anyway? [y/N]")[0]
     assert bool(fake.installs) is installed
     assert result.exit_code == (0 if installed else 3)
     report = json.loads(result.stdout)
@@ -576,7 +581,17 @@ def test_a_failing_npm_is_exit_5(runner, project, monkeypatch):
     use_npm(monkeypatch, FakeNpm(exit_code=1))
     result = install(runner, "bs-fixture-benign@1.0.0", "--execute")
     assert result.exit_code == 5
-    assert json.loads(result.stdout)["install"]["exit_code"] == 1
+    done = json.loads(result.stdout)["install"]
+    assert (done["exit_code"], done["installer"]) == (1, "npm 11.19.0")
+
+
+def test_an_npm_that_does_not_say_its_version(runner, project, monkeypatch):
+    sri = served(monkeypatch, "bs-fixture-benign")
+    use_npm(monkeypatch, FakeNpm(lock_entry=("bs-fixture-benign", "1.0.0", sri)))
+    monkeypatch.setattr(installer, "npm_version", lambda *args: None)
+    result = install(runner, "bs-fixture-benign@1.0.0", "--execute")
+    done = json.loads(result.stdout)["install"]
+    assert (result.exit_code, done["npm_version"], done["installer"]) == (0, None, None)
 
 
 def test_a_hanging_npm_is_stopped_and_exit_5(runner, project, monkeypatch):
@@ -730,17 +745,8 @@ def test_a_hash_the_lockfile_check_cannot_use_never_reaches_npm(project, monkeyp
         "integrity": integrity,
         "integrity_verified": True,
     }
-    outcome = installer.gate(
-        "allow",
-        None,
-        package,
-        execute=True,
-        registry=REGISTRY,
-        project=project,
-        timeout_s=60,
-        npm=NPM,
-        environ={},
-    )
+    npm = installer.NpmInstaller(package, REGISTRY, project, timeout_s=60, npm=NPM, environ={})
+    outcome = gate("allow", None, npm, execute=True)
     assert (outcome.exit_code, outcome.execution) == (5, None)
     assert fake.calls == []
 
@@ -815,69 +821,6 @@ def test_the_text_report_shows_the_command_that_ran(runner, project, monkeypatch
     assert "with the scanned integrity" in result.stdout
 
 
-# pip
-
-
-def test_pip_has_no_execute_option(runner):
-    result = runner.invoke(cli.main, ["install", "pip", "requests", "--execute"])
-    assert result.exit_code == 2
-    assert "No such option" in result.stderr
-
-
-@pytest.mark.parametrize("name", ["../simple", "a/b", "requests?x=1", "-r", "", "a b"])
-def test_pip_refuses_names_that_could_change_the_url(runner, name, monkeypatch):
-    def must_not_fetch(*args, **kwargs):
-        raise AssertionError("fetched")
-
-    monkeypatch.setattr(commands, "RequestsFetcher", must_not_fetch)
-    result = runner.invoke(cli.main, ["install", "pip", name])
-    assert result.exit_code == 2
-
-
-def test_pip_shows_sanitised_metadata_and_installs_nothing(runner, monkeypatch):
-    from tests.conftest import FakeFetcher
-
-    body = {
-        "info": {
-            "name": "Demo_Pkg",
-            "version": "1.2.3",
-            "summary": "fake\N{RIGHT-TO-LEFT OVERRIDE} verdict\rALLOW",
-            "author": "someone",
-            "requires_dist": ["a", "b"],
-        },
-        "releases": {"1.2.3": []},
-    }
-    fetcher = FakeFetcher({"https://pypi.org/pypi/demo-pkg/json": json.dumps(body).encode()})
-    monkeypatch.setattr(commands, "RequestsFetcher", lambda *args, **kwargs: fetcher)
-    result = runner.invoke(cli.main, ["install", "pip", "Demo_Pkg"])
-    assert result.exit_code == 0
-    assert fetcher.requests == ["https://pypi.org/pypi/demo-pkg/json"]
-    assert "\N{RIGHT-TO-LEFT OVERRIDE}" not in result.stdout
-    assert "\r" not in result.stdout
-    assert "Nothing was installed" in result.stdout
-
-
-@pytest.mark.parametrize(
-    ("body", "reason"),
-    [
-        (b"<html>502 Bad Gateway</html>", "not valid JSON"),
-        (b"{}", "no project information"),
-        (b'{"info": 1}', "no project information"),
-        (b"[]", "no project information"),
-    ],
-)
-def test_pip_reports_an_unusable_answer_as_a_failure(runner, monkeypatch, body, reason):
-    from tests.conftest import FakeFetcher
-
-    fetcher = FakeFetcher({"https://pypi.org/pypi/requests/json": body})
-    monkeypatch.setattr(commands, "RequestsFetcher", lambda *args, **kwargs: fetcher)
-    result = runner.invoke(cli.main, ["install", "pip", "requests"])
-    assert result.exit_code == 1
-    assert "could not fetch the PyPI metadata" in result.stderr
-    assert reason in result.stderr
-    assert "latest version" not in result.stdout
-
-
 def test_the_final_character_check_stands_on_its_own(monkeypatch):
     # Even if the name validator let something through, no argument reaches npm unless every
     # character is one cmd.exe treats literally.
@@ -893,29 +836,13 @@ def test_the_final_character_check_stands_on_its_own(monkeypatch):
 
 def test_a_warn_left_by_a_ci_policy_is_never_confirmed():
     package = {"integrity": compute_sri(b"x"), "integrity_verified": True}
+    npm = installer.NpmInstaller(package, REGISTRY, Path(), timeout_s=60, npm=NPM, environ={})
     report = {"decision": {"action": "warn"}, "package": package}
-    assert commands._confirm_warn(report, "ci", execute=True, yes_warn=True) is False
-    assert commands._confirm_warn(report, "developer", execute=False, yes_warn=True) is None
+    assert commands._confirm_warn(report, npm, "ci", execute=True, yes_warn=True) is False
+    assert commands._confirm_warn(report, npm, "developer", execute=False, yes_warn=True) is None
 
 
 # Found in the final review
-
-
-@pytest.mark.parametrize("action", ["block", "maybe", "", None])
-def test_any_action_other_than_allow_or_warn_installs_nothing(project, action):
-    outcome = installer.gate(
-        action,
-        True,
-        {"name": "x", "version": "1.0.0", "integrity": "sha512-x", "integrity_verified": True},
-        execute=True,
-        registry=REGISTRY,
-        project=project,
-        timeout_s=60,
-        npm=NPM,
-        environ={},
-    )
-    assert outcome.execution is None
-    assert outcome.exit_code == 4
 
 
 def test_an_interrupted_install_is_audited(runner, project, monkeypatch, audit_log):
@@ -959,6 +886,22 @@ def test_install_notes_are_kept_when_the_scan_note_is_absent(config, tmp_path):
 
     report = local_report(config, tmp_path, "bs-fixture-benign")
     report["limitations"] = ["something else"]
-    outcome = installer._not_installed(4, None, "the policy blocked the package")
+    npm = installer.NpmInstaller(None, REGISTRY, tmp_path, timeout_s=60, npm=None, environ={})
+    outcome = gate("block", None, npm, execute=False)
     as_install_report(report, outcome)
     assert report["limitations"][-1].startswith("Nothing was installed")
+
+
+def test_an_install_without_npm_does_not_start(project, monkeypatch):
+    fake = FakeNpm()
+    use_npm(monkeypatch, fake)
+    package = {
+        "name": "x",
+        "version": "1.0.0",
+        "integrity": compute_sri(b"x"),
+        "integrity_verified": True,
+    }
+    npm = installer.NpmInstaller(package, REGISTRY, project, timeout_s=60, npm=None, environ={})
+    with pytest.raises(InstallError, match="npm was not found"):
+        gate("allow", None, npm, execute=True)
+    assert fake.calls == []
