@@ -65,6 +65,7 @@ class Limits:
     max_code_files: int
     max_code_total_mb: int
     npm_install_timeout_s: int
+    pip_timeout_s: int
 
 
 @dataclass(frozen=True, slots=True)

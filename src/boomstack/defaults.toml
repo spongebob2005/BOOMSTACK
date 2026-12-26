@@ -32,6 +32,8 @@ max_code_files = 20000      # JavaScript or Python; one plotly wheel has 15,300 
 max_code_total_mb = 60
 # Install: npm is stopped if `install npm --execute` runs longer than this
 npm_install_timeout_s = 600
+# pip is stopped if working out or installing the packages takes longer than this, each
+pip_timeout_s = 600
 
 [advisories]
 # Known-malicious lookup in OSV (https://osv.dev) for the exact name and version, before the

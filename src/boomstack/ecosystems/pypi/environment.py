@@ -148,16 +148,20 @@ def inspect_python(python: Path, environ: Mapping[str, str]) -> PythonEnvironmen
     )
 
 
-def _ask(python: Path, environ: Mapping[str, str]) -> dict[str, Any]:
+def python_variables(environ: Mapping[str, str]) -> dict[str, str]:
+    """The variables to start another Python with."""
     # Set by the python.exe of a virtual environment for the Python it starts. Passed on, it would
     # make another Python take itself for the one in BoomStack's own environment.
-    env = {k: v for k, v in environ.items() if k.upper() != "__PYVENV_LAUNCHER__"}
+    return {k: v for k, v in environ.items() if k.upper() != "__PYVENV_LAUNCHER__"}
+
+
+def _ask(python: Path, environ: Mapping[str, str]) -> dict[str, Any]:
     folder = os.path.dirname(os.path.abspath(packaging.__file__))
     try:
         completed = subprocess.run(  # noqa: S603 - fixed arguments, a Python the person chose
             [str(python), "-I", "-S", "-B", "-c", _QUESTION, folder, *map(str, _OLDEST)],
             cwd=python.parent,  # not the project, which could change what a shim starts
-            env=env,
+            env=python_variables(environ),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=_TIMEOUT_S,
