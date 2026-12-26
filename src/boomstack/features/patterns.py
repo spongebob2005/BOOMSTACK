@@ -93,6 +93,51 @@ _INSTALL_RE = re.compile(
 _STARTUP_NAME_RE = re.compile(
     r"(?:[\w.-]*\.(?:pth|start)|(?:site|user)customize\.py)\Z", re.IGNORECASE
 )
+# Services that show their user whatever is sent to an address of theirs. Security testers and
+# thieves use them to get data out. The name alone is also in lists of what to look for, so it
+# counts only as part of an address: "x.oastify.com" or "beeceptor.com/x".
+_CAPTURE_HOST = (
+    r"(oastify\.com|burpcollaborator\.net|interact\.sh|interactsh\.com|"
+    r"oast\.(?:fun|pro|live|site|online|me)|"
+    r"requestbin\.(?:com|net)|pipedream\.net|canarytokens\.(?:com|org)|dnslog\.cn|ceye\.io|"
+    r"requestcatcher\.com|requestrepo\.com|beeceptor\.com|hookb\.in)"
+)
+_CAPTURE_HOST_RE = re.compile(
+    rf"[\w}}-]\.{_CAPTURE_HOST}(?![\w-]|\.\w)|(?<![\w.-]){_CAPTURE_HOST}/[\w$-]",
+    re.IGNORECASE | re.ASCII,
+)
+# Addresses with a part that nobody can guess, which lets anybody write to one mailbox or chat.
+# Without it, or with a made-up one, they are examples in documentation and tests.
+_CAPTURE_SECRETS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (name, re.compile(pattern, re.ASCII))
+    for name, pattern in (
+        ("webhook.site", r"(?i:webhook\.site)/(?:#!/)?([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-)"),
+        (
+            "a Discord webhook",
+            r"(?i:discord(?:app)?\.com)/api/(?:v\d{1,3}/)?webhooks/\d{15,}/([\w-]{40})",
+        ),
+        ("a Slack webhook", r"hooks\.slack\.com/services/T\w{1,20}/B\w{1,20}/(\w{20})"),
+        ("a Telegram bot", r"(?<!\w)\d{8,10}:AA([\w-]{33})(?![\w-])"),
+    )
+)
+_MIN_DIFFERENT_CHARS = 3  # of a secret that is not a placeholder such as "XXXXXXXX"
+_SHELL = r"(?<![\w-])(?:ba|z|da|k|a)?sh"
+# A shell whose input comes from another computer. Without the shell, /dev/tcp and nc are how
+# scripts wait for a server.
+_REMOTE_SHELL_RE = re.compile(
+    rf"{_SHELL}[ \t]++-i\b[^\n]{{0,200}}/dev/(?:tcp|udp)/"
+    rf"|{_SHELL}[ \t]++-i\b[^\n|]{{0,60}}\|[ \t]*+(?:nc|ncat|openssl)\b"
+    r"|(?<![\w-])nc(?:at)?(?:\.exe)?[ \t][^\n|;&]{0,200}?(?<!\S)-[a-z]{0,5}[ec][ \t]++"
+    r"[^\s|;&]{0,60}?(?:sh|cmd|powershell)(?:\.exe)?(?!\w)",
+    re.IGNORECASE,
+)
+_POWERSHELL_RE = re.compile(r"(?<![\w-])(?:powershell|pwsh)(?!\w)", re.IGNORECASE)
+# PowerShell takes any unique beginning of the name of an option.
+_HIDDEN_RE = re.compile(
+    r"(?<!\S)-w[a-z]{0,10}[ \t]++['\"]?hidden\b"
+    r"|(?<!\S)-e(?:c|n[a-z]{0,12})?[ \t]++['\"]?[A-Za-z0-9+/]{24}",
+    re.IGNORECASE,
+)
 _BASE64_RE = re.compile(r"[A-Za-z0-9+/]+={0,2}")
 MIN_BASE64_CHARS = 24
 _MAX_FILE_NAME = 100
@@ -131,6 +176,25 @@ def download_commands(text: str) -> list[str]:
 
 def has_fetch_command(text: str) -> bool:
     return bool(_FETCH_RE.search(text))
+
+
+def capture_addresses(text: str) -> list[str]:
+    """What the text names that collects whatever is sent to it."""
+    found = [(m.group(1) or m.group(2)).lower() for m in _CAPTURE_HOST_RE.finditer(text)]
+    for name, pattern in _CAPTURE_SECRETS:
+        secrets = (match.group(1) for match in pattern.finditer(text))
+        found += [name for secret in secrets if len(set(secret)) >= _MIN_DIFFERENT_CHARS]
+    return found
+
+
+def opens_remote_shell(text: str) -> bool:
+    """Whether the text holds a command that lets another computer use a shell of this one."""
+    return bool(_REMOTE_SHELL_RE.search(text))
+
+
+def hides_command(text: str) -> bool:
+    """Whether the text starts PowerShell without a window, or with an encoded command."""
+    return bool(_POWERSHELL_RE.search(text) and _HIDDEN_RE.search(text))
 
 
 def installs_packages(command: str) -> bool:

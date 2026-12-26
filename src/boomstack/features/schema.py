@@ -81,6 +81,10 @@ class Capability(StrEnum):
     ENCODED_PAYLOAD = "encoded_payload"  # a block of encoded text or code
     REMOTE_CODE = "remote_code"  # run what was just downloaded
     REMOTE_COMMAND = "remote_command"  # hold a shell command that does that
+    RECEIVED_CODE = "received_code"  # run a part of some data, such as an answer
+    CAPTURE_ADDRESS = "capture_address"  # name a place that collects whatever is sent to it
+    REMOTE_SHELL = "remote_shell"  # let another computer use a shell
+    HIDDEN_COMMAND = "hidden_command"  # start a command so that nobody sees it
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +114,11 @@ class Observation:
         return f"{self.path}:{self.line}" if self.line else self.path
 
 
+# In any language
+KIND_CAPTURE_ADDRESS = "text.capture_address"  # detail = the service
+KIND_REMOTE_SHELL = "text.remote_shell"
+KIND_HIDDEN_COMMAND = "text.hidden_command"
+
 # JavaScript observations
 KIND_MODULE = "js.module"  # detail = normalised module name
 KIND_ENV = "js.process_env"
@@ -125,6 +134,13 @@ KIND_IP = "js.ip_literal"
 KIND_URL = "js.url"
 KIND_SENSITIVE_PATH = "js.sensitive_path"
 KIND_DYNAMIC_NAME = "js.dynamic_name"  # loads a file or module; detail = what loads it
+KIND_REMOTE_COMMAND = "js.remote_command"  # runs a command that downloads something and runs it
+KIND_RECEIVED_CODE = "js.received_code"  # detail = what runs it
+KIND_SOCKET_SHELL = "js.socket_shell"  # what comes from elsewhere goes to a program
+
+# What package.json asks for; detail = the name of the dependency
+KIND_DEPENDENCY_ADDRESS = "npm.dependency_address"  # any place on the web
+KIND_DEPENDENCY_REPOSITORY = "npm.dependency_repository"
 
 # Python observations
 KIND_PY_IMPORT = "py.import"  # detail = the known name it covers, e.g. "subprocess"

@@ -44,6 +44,9 @@ def found(report):
         ("names-at-run-time", "allow", {"code.dynamic_name"}),
         ("sends-in-setup", "warn", {"net.outbound", "env.read"}),
         ("starts-programs-in-setup", "allow", {"exec.child_process"}),
+        ("opens-a-shell-in-setup", "block", {"exec.remote_shell"}),
+        ("hides-a-command-in-setup", "block", {"exec.hidden_command"}),
+        ("sends-to-a-collector", "warn", {"net.capture_address"}),
         ("starts-with-python", "allow", {"startup.runs_code"}),
         ("start-file-elsewhere", "allow", {"startup.unused_file"}),
         ("unreadable-in-setup", "block", {"hooks.runs_unreadable", "code.compiled"}),
@@ -87,6 +90,7 @@ def test_every_signal_for_python_has_a_fixture(scan):
         *("hooks.network_fetch", "hooks.remote_exec", "hooks.inline_eval"),
         *("hooks.encoded_payload", "hooks.sensitive_path", "hooks.reads_secrets"),
         *("hooks.ip_literal", "hooks.runs_external"),
+        *("deps.remote_address", "deps.repository_address", "code.received_code"),
     }
     signals = {
         *code_behaviour._SIGNALS,

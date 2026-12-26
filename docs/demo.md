@@ -250,8 +250,8 @@ echo "Mail asha.rao@college.example, password: hunter2xyz" | boomstack ai check 
 
 ### 8. Honest limits (1 minute, no commands)
 
-- There are no accuracy, precision or false-positive figures. The benchmark runs the team's own
-  test packages against the team's own rules.
+- The scanner misses a lot. In the [evaluation](evaluation.md) it warned about or blocked 63% of the
+  malicious test packages and about 1% of the harmless ones.
 - The weights and the thresholds (0.40 to warn, 0.75 to block) are placeholders that have not been
   calibrated on labelled data. Every report says so.
 - Only the named package is scanned, not its dependencies.
@@ -290,13 +290,14 @@ rm -rf demo/project
 
 ## Questions you may be asked
 
-**How accurate is it?** We have no accuracy figures. Measuring that needs labelled real packages,
-malicious and benign, that the rules were not written against. The fixture benchmark only shows
-that the rules do what they were written to do.
+**How accurate is it?** On packages that played no part in tuning, it warned about or blocked 63% of the
+malicious ones (95% margin: 57% to 68%) and 1% of the harmless ones. It blocked 33% of the malicious ones
+outright. The lookup of known malicious versions was off, because it would have recognised the
+samples. [evaluation.md](evaluation.md) has the details and says what was missed and why.
 
-**Did you use real malware?** No. Every test package is handmade and harmless, its scripts only
-print text, and it uses addresses reserved for documentation. BoomStack never runs package code
-anyway.
+**Did you use real malware?** For the evaluation, yes: 1,121 samples from a public research dataset. They
+were only read, in memory, in a sandbox without network access, and never installed or run. The packages
+in this demo and in the tests are handmade and harmless.
 
 **What if OSV has not heard of a malicious package yet?** Then the lookup finds nothing and the
 code checks decide: install scripts, what the code does, the name, and the registry history.
