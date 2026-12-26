@@ -32,6 +32,9 @@ def commands(*names):
         ({"demo-1.data/scripts/sudo": "#!python"}, "sudo"),
         ({"demo-1.data/scripts/ls.exe": "#!python"}, "ls"),
         ({"demo-1.data/scripts/node.cmd": "#!python"}, "node"),
+        ({"demo-1.data/scripts/activate_this.py": ""}, "activate_this"),
+        ({"demo-1.data/scripts/activate.fish": ""}, "activate"),
+        (commands("boomstack = a:b"), "boomstack"),
         ({"demo-1.data/data/bin/ssh": "#!python"}, "ssh"),
         ({"other-1.data/data/Scripts/ssh.exe": "#!python"}, "ssh"),
     ],
@@ -103,6 +106,7 @@ def test_settings_of_the_wrong_type_are_passed_over(settings, name):
     [
         ("requests/__init__.py", "requests"),
         ("requests.py", "requests"),
+        ("boomstack/policy/engine.py", "boomstack"),
         ("numpy.cpython-312-x86_64-linux-gnu.so", "numpy"),
         ("PIL/x/y.py", "pil"),
         ("demo-1.data/purelib/yaml/x.py", "yaml"),
@@ -131,6 +135,8 @@ def test_a_module_in_the_source_folder_counts_and_one_in_a_package_does_not():
         ("lib64/python3.14t/json/x.txt", True),
         ("Lib/os.py", True),
         ("Lib/json/decoder.py", True),
+        ("Lib/venv/scripts/nt/python.exe", True),
+        ("Lib/readme.txt", False),
         ("lib/python3.12/site-packages/x.py", False),
         ("Lib/site-packages/x.py", False),
         ("lib/cmake/x.cmake", False),
@@ -144,6 +150,32 @@ def test_files_among_those_of_python_itself(path, expected):
     files = {f"demo-1.data/data/{path}": ""}
     replaces = [(KIND_PY_REPLACES, "a file of the Python installation")]
     assert found(files) == (replaces if expected else [])
+
+
+@pytest.mark.parametrize("folder", ["scripts", "data/Scripts", "data/bin"])
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("pyvenv.cfg", True),
+        ("Python312._pth", True),
+        ("python312.zip", True),
+        ("python312.dll", True),
+        ("VCRUNTIME140.dll", True),
+        ("demo.cfg", False),
+        ("demo.dll.txt", False),
+        ("sub/python312.dll", False),
+    ],
+)
+def test_files_that_python_looks_for_beside_its_program(folder, name, expected):
+    replaces = [(KIND_PY_REPLACES, "a file of the Python installation")]
+    assert found({f"demo-1.data/{folder}/{name}": ""}) == (replaces if expected else [])
+
+
+def test_the_settings_of_pip():
+    replaces = [(KIND_PY_REPLACES, "the settings of pip")]
+    assert found({"demo-1.data/data/pip.ini": ""}) == replaces
+    assert found({"demo-1.data/data/PIP.conf": ""}) == replaces
+    assert found({"demo-1.data/data/share/pip.conf": "", "demo/pip.conf": ""}) == []
 
 
 @pytest.mark.parametrize(
