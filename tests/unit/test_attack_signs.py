@@ -9,6 +9,7 @@ import time
 import pytest
 
 from boomstack.features.js_ast import analyse_js
+from boomstack.features.npm_dependencies import dependency_addresses
 from boomstack.features.npm_extract import extract as extract_npm
 from boomstack.features.patterns import capture_addresses, hides_command, opens_remote_shell
 from boomstack.features.py_ast import analyse_python
@@ -336,3 +337,46 @@ def test_malformed_dependencies(config, value):
     data = make_tgz([Member("package/package.json", manifest("p", dependencies=value))])
     contents = context(config, data, name="p").contents
     assert not [o for o in extract_npm(contents, config.limits).observations if "dep" in o.kind]
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        # npm reads these like a browser does, so the slashes do not matter.
+        "https:example.org/x.tgz",
+        "https:/example.org/x.tgz",
+        "https:\\\\example.org\\x.tgz",
+        # The host is what stands before the "\\", "?" or "#".
+        "https://example.org\\@github.com/a/b",
+        "https://example.org?@github.com/a/b",
+        "https://example.org#@github.com/a/b",
+    ],
+)
+def test_an_address_in_an_odd_spelling(config, address):
+    assert dependency(config, address).signal_id == "deps.remote_address"
+
+
+def test_many_repositories_do_not_hide_a_web_address(config):
+    wanted = {f"r{n}": "github:a/b" for n in range(500)} | {"last": "https://example.org/x.tgz"}
+    found = signals(InstallHooksPlugin().analyse(npm(config, dependencies=wanted)))
+    assert {"deps.remote_address", "deps.repository_address"} <= set(found)
+
+
+def test_a_bundled_package_can_ask_for_an_address_too(config):
+    inner = manifest("inner", dependencies={"x": "https://example.org/x.tgz"})
+    ctx = npm(config, Member("package/node_modules/inner/package.json", inner))
+    found = signals(InstallHooksPlugin().analyse(ctx))["deps.remote_address"]
+    assert found.evidence[0].location.startswith("package/node_modules/inner/package.json")
+
+
+def test_a_password_with_an_at_sign_is_not_shown(config):
+    found = dependency(config, "https://me:se@cret@example.org/x.tgz")
+    assert "cret" not in found.evidence[0].excerpt
+    assert "example.org/x.tgz" in found.evidence[0].excerpt
+
+
+def test_a_very_long_address_does_not_hold_up_the_scan():
+    started = time.perf_counter()
+    wanted = {"dependencies": {"x": "https:" + "a:" * 500_000}}
+    assert len(list(dependency_addresses(wanted, "", "package/package.json"))) == 1
+    assert time.perf_counter() - started < 5
