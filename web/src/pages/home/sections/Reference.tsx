@@ -392,14 +392,54 @@ export function ExitCodes() {
   );
 }
 
+const AI_LEVELS = [
+  ["Trusted", "An approved service, and nothing sensitive in the call", "Forwarded as it is"],
+  ["Suspicious", "A service nobody approved, or something sensitive in the call", "Secrets and personal data become placeholders such as [EMAIL_1]"],
+  ["Threat", "Several of these together, or a private key", "Files and tools are removed too, and harmful commands and links are cut from the answer"],
+  ["Blocked", "No guardrail can help, or a check failed", "Refused, with the reason"],
+] as const;
+
+export function AiCalls() {
+  return (
+    <Section
+      id="ai"
+      title="It checks calls to AI services too."
+      lede={
+        <p>
+          <code translate="no" className="font-mono text-[0.9em] text-ink">boomstack ai serve</code> runs a gateway on your machine. Point an app at it, and each call is checked before it leaves. The answer gets the real values back, so the app works as before.
+        </p>
+      }
+    >
+      <Table className="max-w-248">
+        <TableHeader>
+          <TableRow>
+            <TableHead className="w-32">Level</TableHead>
+            <TableHead>When</TableHead>
+            <TableHead>What happens</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {AI_LEVELS.map(([level, when, then]) => (
+            <TableRow key={level}>
+              <TableCell className="font-medium">{level}</TableCell>
+              <TableCell className="whitespace-normal">{when}</TableCell>
+              <TableCell className="whitespace-normal">{then}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Section>
+  );
+}
+
 const LIMITS = [
   "No accuracy, precision or false-positive figures yet: they need an evaluation on labelled data. The fixture benchmark only shows what the handmade test packages get.",
   "The known-malicious check finds only versions OSV already lists. A local .tgz is not looked up, because its name is only its own claim.",
   "The weights and the thresholds t1 = 0.40 and t2 = 0.75 were chosen by hand, so a real package can be blocked as a false positive.",
   "There is no machine-learning model: decisions come from rules and plugins only.",
-  "Dependencies are not scanned. They are installed with scripts off, and the report counts them.",
-  "Only npm installs are gated. install pip shows PyPI metadata and installs nothing.",
-  "The Shadow AI audit is not built: boomstack ai audit is a placeholder.",
+  "For npm, dependencies are not scanned; for pip, every package the install adds is scanned.",
+  "The pip install gate accepts wheels only; source distributions are refused.",
+  "The AI gateway protects only the apps you point at it. Its patterns miss data without a fixed shape, such as a name in a sentence.",
   "On Windows, the install timeout stops cmd.exe, but a node process npm started may keep running.",
   "The test packages are handmade and harmless. No real malware was downloaded or run.",
 ] as const;

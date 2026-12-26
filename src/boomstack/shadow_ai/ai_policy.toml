@@ -1,0 +1,44 @@
+# BoomStack default policy for AI services.
+#
+# The checks give each call a level: trusted, suspicious or threat. This file says which services
+# are approved and what each level means. A copy of it can be used with --policy.
+
+version = "ai-default-0.1"
+
+# Service ids from services.toml, or of a [[service]] below. A service that is not approved can
+# still be used, but calls to it are at least suspicious. None is approved by default, because
+# approval is the decision of the people whose data it is.
+approved = []
+
+# Service ids or host names that are never used. The gateway refuses them.
+blocked = []
+
+[levels.trusted]
+guardrails = []
+
+[levels.suspicious]
+# redact: secrets, personal data and text marked confidential are replaced by placeholders such
+# as [EMAIL_1] before the call leaves this machine, and put back into the answer.
+guardrails = ["redact"]
+
+[levels.threat]
+# strip_files: images, documents and audio are removed, because they cannot be checked.
+# strip_tools: the service cannot ask the app to run anything.
+# check_answer: commands that download and run code, and links that could carry data out, are
+# removed from the answer.
+guardrails = ["redact", "strip_files", "strip_tools", "check_answer"]
+# To refuse these calls instead of guarding them, replace the line above with: block = true
+
+[limits]
+max_request_mb = 20
+max_answer_mb = 50
+connect_timeout_s = 10
+read_timeout_s = 600   # the longest silence accepted from a service
+
+# A service of your own, for example a model on this machine:
+#
+#   [[service]]
+#   id = "ollama"
+#   name = "Ollama on this machine"
+#   api = "http://127.0.0.1:11434"
+#   format = "openai"

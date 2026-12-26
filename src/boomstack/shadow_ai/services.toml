@@ -1,0 +1,119 @@
+# AI services BoomStack recognises. Being listed says nothing about approval: that is decided in
+# the policy (ai_policy.toml).
+#
+# hosts: a name also covers its subdomains; "*" stands for any text.
+# api, format: only for services the gateway can forward to. The path of a call, such as
+# /v1/chat/completions, is appended to api.
+
+[[service]]
+id = "openai"
+name = "OpenAI (API and ChatGPT)"
+hosts = ["openai.com", "chatgpt.com", "oaiusercontent.com"]
+api = "https://api.openai.com"
+format = "openai"
+
+[[service]]
+id = "anthropic"
+name = "Anthropic (API and Claude)"
+hosts = ["anthropic.com", "claude.ai", "claude.com"]
+api = "https://api.anthropic.com"
+format = "anthropic"
+
+[[service]]
+id = "groq"
+name = "Groq"
+hosts = ["groq.com"]
+api = "https://api.groq.com/openai"
+format = "openai"
+
+[[service]]
+id = "mistral"
+name = "Mistral AI"
+hosts = ["mistral.ai"]
+api = "https://api.mistral.ai"
+format = "openai"
+
+[[service]]
+id = "deepseek"
+name = "DeepSeek"
+hosts = ["deepseek.com"]
+api = "https://api.deepseek.com"
+format = "openai"
+
+[[service]]
+id = "openrouter"
+name = "OpenRouter"
+hosts = ["openrouter.ai"]
+api = "https://openrouter.ai/api"
+format = "openai"
+
+[[service]]
+id = "together"
+name = "Together AI"
+hosts = ["together.xyz", "together.ai"]
+api = "https://api.together.xyz"
+format = "openai"
+
+[[service]]
+id = "xai"
+name = "xAI (API and Grok)"
+hosts = ["x.ai", "grok.com"]
+api = "https://api.x.ai"
+format = "openai"
+
+# Recognised in logs only.
+
+[[service]]
+id = "google-gemini"
+name = "Google Gemini"
+hosts = ["generativelanguage.googleapis.com", "gemini.google.com", "aistudio.google.com", "*aiplatform.googleapis.com"]
+
+[[service]]
+id = "azure-openai"
+name = "Azure OpenAI"
+hosts = ["openai.azure.com"]
+
+[[service]]
+id = "aws-bedrock"
+name = "Amazon Bedrock"
+hosts = ["bedrock-runtime.*.amazonaws.com", "bedrock-agent-runtime.*.amazonaws.com"]
+
+[[service]]
+id = "microsoft-copilot"
+name = "Microsoft Copilot"
+hosts = ["copilot.microsoft.com"]
+
+[[service]]
+id = "github-copilot"
+name = "GitHub Copilot"
+hosts = ["githubcopilot.com"]
+
+[[service]]
+id = "perplexity"
+name = "Perplexity"
+hosts = ["perplexity.ai"]
+
+[[service]]
+id = "cohere"
+name = "Cohere"
+hosts = ["cohere.com", "cohere.ai"]
+
+[[service]]
+id = "huggingface"
+name = "Hugging Face"
+hosts = ["huggingface.co", "hf.space"]
+
+[[service]]
+id = "replicate"
+name = "Replicate"
+hosts = ["replicate.com"]
+
+[[service]]
+id = "poe"
+name = "Poe"
+hosts = ["poe.com"]
+
+[[service]]
+id = "character-ai"
+name = "Character.AI"
+hosts = ["character.ai"]
