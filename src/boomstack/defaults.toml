@@ -13,6 +13,10 @@ registry = "https://registry.npmjs.org"
 # reported and decided on, as an incomplete scan. next (43 MB, 1,800 JavaScript files) took about
 # 90 s on a laptop in Dec 2026.
 scan_timeout_s = 300
+# A package with everything it needs: all of its scans together, and how many run at the same time.
+# jupyterlab (89 packages) took 61 s on a laptop in Dec 2026. A scan can need more than 1 GB of memory.
+tree_timeout_s = 900
+parallel_scans = 4
 # Network
 connect_timeout_s = 5
 read_timeout_s = 30         # the longest wait for the next bytes, not for the whole answer
@@ -38,7 +42,7 @@ pip_timeout_s = 600
 [advisories]
 # Known-malicious lookup in OSV (https://osv.dev) for the exact name and version, before the
 # tarball is downloaded. If OSV cannot be reached, the scan is incomplete, unless an earlier
-# answer for the same version is in ~/.boomstack/osv-cache.json and at most this many hours old.
+# answer for the same version is in ~/.boomstack/osv-cache and at most this many hours old.
 enabled = true
 cache_max_age_hours = 168
 
