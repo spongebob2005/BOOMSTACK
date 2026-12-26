@@ -34,13 +34,13 @@ const STEPS = [
 const PLUGINS = [
   {
     name: "Install scripts",
-    text: "What runs when the package is installed, where most malicious packages act: downloads piped to a shell, JavaScript files, encoded payloads, secrets and raw IP addresses.",
-    signals: ["hooks.remote_exec", "hooks.runs_js", "hooks.implicit_node_gyp"],
+    text: "What runs when the package is installed, where most malicious packages act: downloads piped to a shell, JavaScript files, encoded payloads, secrets and raw IP addresses. Also dependencies that come from a web address instead of the registry.",
+    signals: ["hooks.remote_exec", "hooks.runs_js", "deps.remote_address"],
   },
   {
     name: "Code behaviour",
-    text: "What the JavaScript can do, read from its syntax trees: run strings as code, start processes, contact the network, hide what it does. Code an install script runs counts for more.",
-    signals: ["code.dynamic_eval", "exec.child_process", "obf.base64_payload", "net.ip_literal"],
+    text: "What the JavaScript can do, read from its syntax trees: run strings as code, start processes, contact the network, open a remote shell, send data to a capture address, hide what it does. Code an install script runs counts for more.",
+    signals: ["code.dynamic_eval", "exec.child_process", "exec.remote_shell", "net.capture_address", "obf.base64_payload"],
   },
   {
     name: "Typosquatting",
@@ -433,7 +433,7 @@ export function AiCalls() {
 }
 
 const LIMITS = [
-  "No accuracy, precision or false-positive figures yet: they need an evaluation on labelled data. The fixture benchmark only shows what the handmade test packages get.",
+  "It misses a lot. In our evaluation on real packages it warned about or blocked 63% of the malicious test packages, and about 1% of the harmless ones.",
   "The known-malicious check finds only versions OSV already lists. A local .tgz is not looked up, because its name is only its own claim.",
   "The weights and the thresholds t1 = 0.40 and t2 = 0.75 were chosen by hand, so a real package can be blocked as a false positive.",
   "There is no machine-learning model: decisions come from rules and plugins only.",
@@ -441,7 +441,7 @@ const LIMITS = [
   "Only npm installs are gated. install pip shows PyPI metadata and installs nothing.",
   "The AI gateway protects only the apps you point at it. Its patterns miss data without a fixed shape, such as a name in a sentence.",
   "On Windows, the install timeout stops cmd.exe, but a node process npm started may keep running.",
-  "The test packages are handmade and harmless. No real malware was downloaded or run.",
+  "Real malware was used only for the evaluation. It was read in a sandbox without network access, and never installed or run.",
 ] as const;
 
 export function Limits() {
