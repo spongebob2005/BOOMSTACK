@@ -25,8 +25,10 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 
 from packaging.version import Version
 
@@ -38,6 +40,10 @@ from .gate import InstallError
 _OLDEST_PIP = Version("23.0")
 _VERSION_RE = re.compile(r"^pip ([0-9][0-9A-Za-z.+-]{0,40}) from ")
 _VERSION_TIMEOUT_S = 60
+_REPORT = "report.json"
+# The report repeats the description of every package; 100 packages have about 5 MB.
+_MAX_REPORT_BYTES = 64 * 1024 * 1024
+_NO_FILES: Mapping[str, str] = MappingProxyType({})
 
 _RUN_PIP = """
 import runpy, sys
@@ -63,6 +69,7 @@ INSTALL_OPTIONS = (
     "--quiet",
     "--progress-bar=off",
     "--only-binary=:all:",
+    "--no-cache-dir",  # answers from earlier runs must not decide
     f"--index-url={PYPI}/simple",
 )
 
@@ -107,6 +114,37 @@ def run_pip(
         raise InstallError(f"pip could not be started: {reason}", "tool") from exc
 
 
+def install_with_report(
+    python: PythonEnvironment,
+    arguments: Sequence[str],
+    *,
+    environ: Mapping[str, str],
+    timeout_s: int,
+    files: Mapping[str, str] = _NO_FILES,
+) -> tuple[subprocess.CompletedProcess[bytes], bytes | None]:
+    """Run ``pip install``; return how it ended, and the report it wrote of what it installs.
+
+    pip has a folder to itself, with nothing in it to read but ``files``. The report is None if
+    there is none. Raises ``InstallError`` if pip does not run to its end.
+    """
+    with tempfile.TemporaryDirectory(prefix="boomstack-", ignore_cleanup_errors=True) as name:
+        folder = Path(name)
+        for file, text in files.items():
+            (folder / file).write_text(text, encoding="ascii", newline="\n")
+        arguments = [*INSTALL_OPTIONS, f"--report={folder / _REPORT}", *arguments]
+        completed = run_pip(python, arguments, folder=folder, environ=environ, timeout_s=timeout_s)
+        try:
+            with (folder / _REPORT).open("rb") as stream:
+                report = stream.read(_MAX_REPORT_BYTES + 1)
+        except OSError:
+            return completed, None
+    if len(report) > _MAX_REPORT_BYTES:
+        raise InstallError(
+            f"pip's report is larger than {_MAX_REPORT_BYTES // (1024 * 1024)} MB", "tool"
+        )
+    return completed, report
+
+
 def require_pip(python: PythonEnvironment, environ: Mapping[str, str]) -> str:
     """The version of pip in ``python``; ``InstallError`` if there is none that can be used."""
     completed = run_pip(
@@ -143,4 +181,6 @@ def failure(completed: subprocess.CompletedProcess[bytes]) -> str:
     errors = [line.removeprefix("ERROR:").strip() for line in lines if line.startswith("ERROR:")]
     # The last one sums up the others.
     reason = next((error for error in reversed(errors) if error), "")
+    if reason == "Exception:":  # pip itself broke off, and the last line of its traceback says why
+        reason = lines[-1].strip()
     return reason[:300] or f"exit code {completed.returncode}"

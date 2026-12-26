@@ -14,7 +14,7 @@ import shutil
 import tarfile
 import threading
 import venv
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -41,11 +41,19 @@ def metadata(name: str, version: str, *needs: str, extras: tuple[str, ...] = ())
     return ("\n".join(lines) + "\n").encode()
 
 
-def make_wheel(name: str, version: str, *needs: str, extras: tuple[str, ...] = ()) -> bytes:
+def make_wheel(
+    name: str,
+    version: str,
+    *needs: str,
+    extras: tuple[str, ...] = (),
+    files: Mapping[str, bytes] | None = None,
+) -> bytes:
+    """A wheel with one module, or with ``files``."""
     folder = f"{name}-{version}.dist-info"
+    contents = {f"{name}.py": b"ANSWER = 42\n"} if files is None else files
     return make_zip(
         [
-            ZipMember(f"{name}.py", b"ANSWER = 42\n"),
+            *(ZipMember(path, content) for path, content in contents.items()),
             ZipMember(f"{folder}/METADATA", metadata(name, version, *needs, extras=extras)),
             ZipMember(
                 f"{folder}/WHEEL",

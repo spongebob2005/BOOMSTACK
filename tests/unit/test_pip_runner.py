@@ -205,6 +205,7 @@ def test_a_pip_that_does_not_finish(monkeypatch, tmp_path, error, message):
         (b"WARNING: x\n", "exit code 1"),
         (b"ERROR: first\nERROR: last\n\n", "last"),
         (b"ERROR: first\nERROR:\nTraceback\n", "first"),
+        (b"ERROR: Exception:\nTraceback:\n  File x\nKeyError: 'y'\n", "KeyError: 'y'"),
         (b"ERROR: " + b"x" * 1000, "x" * 300),
         (b"ERROR: \xff\n", "\N{REPLACEMENT CHARACTER}"),
     ],

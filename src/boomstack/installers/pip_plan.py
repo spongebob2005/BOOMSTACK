@@ -16,9 +16,7 @@ version. A package that a URL names instead is refused.
 from __future__ import annotations
 
 import posixpath
-import tempfile
-from collections.abc import Iterable, Mapping
-from pathlib import Path
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -32,13 +30,10 @@ from ..ecosystems.pypi.index import MAX_FILE_NAME_LENGTH, PYPI_FILES
 from ..ecosystems.pypi.spec import ProjectSpec, canonical_name, is_exact_version, is_valid_name
 from ..untrusted import parse_json
 from .gate import InstallError
-from .pip import INSTALL_OPTIONS, failure, require_pip, run_pip
+from .pip import failure, install_with_report, require_pip
 from .plan import InstallPlan, PlannedPackage
 
-_REPORT = "report.json"
 _REPORT_VERSION = "1"
-# The report repeats the description of every package; 100 packages have about 5 MB.
-_MAX_REPORT_BYTES = 64 * 1024 * 1024
 _MAX_URL = 2000
 # The library that reads a requirement calls itself for every bracket in it.
 _MAX_REQUIREMENT = 5000
@@ -63,32 +58,17 @@ def plan_install(
     if not is_valid_name(spec.name) or not (spec.version is None or is_exact_version(spec.version)):
         raise InstallError(f"refusing to install an unexpected package: {str(spec)!r}", "usage")
     require_pip(python, environ)
-    # pip gets the folder to itself: it writes its answer there, and finds nothing to read.
-    with tempfile.TemporaryDirectory(prefix="boomstack-", ignore_cleanup_errors=True) as name:
-        folder = Path(name)
-        arguments = [
-            *INSTALL_OPTIONS,
-            "--dry-run",
-            "--no-cache-dir",  # answers from earlier runs must not decide
-            f"--report={folder / _REPORT}",
-            str(spec),
-        ]
-        completed = run_pip(python, arguments, folder=folder, environ=environ, timeout_s=timeout_s)
-        if completed.returncode != 0:
-            raise InstallError(
-                f"pip found no way to install {spec}: {failure(completed)}. Only wheels are "
-                "installed, because pip has to run a source distribution to build it",
-                "tool",
-            )
-        try:
-            with (folder / _REPORT).open("rb") as stream:
-                raw = stream.read(_MAX_REPORT_BYTES + 1)
-        except OSError as exc:
-            raise InstallError("pip did not say what it would install", "tool") from exc
-    if len(raw) > _MAX_REPORT_BYTES:
+    completed, raw = install_with_report(
+        python, ["--dry-run", str(spec)], environ=environ, timeout_s=timeout_s
+    )
+    if completed.returncode != 0:
         raise InstallError(
-            f"pip's plan is larger than {_MAX_REPORT_BYTES // (1024 * 1024)} MB", "tool"
+            f"pip found no way to install {spec}: {failure(completed)}. Only wheels are "
+            "installed, because pip has to run a source distribution to build it",
+            "tool",
         )
+    if raw is None:
+        raise InstallError("pip did not say what it would install", "tool")
     try:
         return read_report(raw, spec)
     except (ValueError, RecursionError) as exc:
@@ -96,24 +76,19 @@ def plan_install(
 
 
 def read_report(raw: bytes, spec: ProjectSpec) -> InstallPlan:
-    """Check pip's report. Raises ``ValueError`` if any part of it is not as expected."""
-    report = parse_json(raw)
-    if not isinstance(report, dict) or report.get("version") != _REPORT_VERSION:
-        raise ValueError("it has an unknown format")
-    entries, pip = report.get("install"), report.get("pip_version")
-    if not isinstance(entries, list) or not isinstance(pip, str) or not is_exact_version(pip):
+    """The plan in pip's report. Raises ``ValueError`` if any part of it is not as expected."""
+    report = _parse(raw)
+    pip = report.get("pip_version")
+    if not isinstance(pip, str) or not is_exact_version(pip):
         raise ValueError("it has an unknown format")
 
     packages: dict[str, PlannedPackage] = {}
     needs: dict[str, list[Requirement]] = {}
     total = 0
-    for entry in entries:
-        package, requirements = _read_entry(entry)
-        if package.name in packages:
-            raise ValueError(f"it lists {package.name} twice")
+    for package, metadata in _read_entries(report):
         packages[package.name] = package
-        needs[package.name] = requirements
-        total += len(requirements)
+        needs[package.name] = _requirements(package.name, metadata.get("requires_dist"))
+        total += len(needs[package.name])
         if total > _MAX_REQUIREMENTS:
             raise ValueError("its packages have too many requirements")
 
@@ -128,8 +103,36 @@ def read_report(raw: bytes, spec: ProjectSpec) -> InstallPlan:
     return InstallPlan(tuple(packages.values()), kept, f"pip {pip}")
 
 
-def _read_entry(entry: Any) -> tuple[PlannedPackage, list[Requirement]]:
-    metadata = _table(_table(entry).get("metadata"))
+def read_installed(raw: bytes) -> dict[str, PlannedPackage]:
+    """The files that pip says it installed. Raises ``ValueError`` like ``read_report``."""
+    return {package.name: package for package, _ in _read_entries(_parse(raw))}
+
+
+def _parse(raw: bytes) -> dict[str, Any]:
+    report = parse_json(raw)
+    if not isinstance(report, dict) or report.get("version") != _REPORT_VERSION:
+        raise ValueError("it has an unknown format")
+    return report
+
+
+def _read_entries(
+    report: Mapping[str, Any],
+) -> Iterator[tuple[PlannedPackage, Mapping[str, Any]]]:
+    """Every file in the report, with the metadata of its package."""
+    entries = report.get("install")
+    if not isinstance(entries, list):
+        raise ValueError("it has an unknown format")
+    seen = set()
+    for entry in entries:
+        metadata = _table(_table(entry).get("metadata"))
+        package = _read_entry(entry, metadata)
+        if package.name in seen:
+            raise ValueError(f"it lists {package.name} twice")
+        seen.add(package.name)
+        yield package, metadata
+
+
+def _read_entry(entry: Any, metadata: Mapping[str, Any]) -> PlannedPackage:
     name, version = metadata.get("name"), metadata.get("version")
     if not isinstance(name, str) or not is_valid_name(name):
         raise ValueError("it has a package without a valid name")
@@ -154,8 +157,7 @@ def _read_entry(entry: Any) -> tuple[PlannedPackage, list[Requirement]]:
     integrity = sha256_sri(digest) if isinstance(digest, str) else ""
     if not parse_sri(integrity):
         raise ValueError(f"it has no sha256 digest for {name}")
-    package = PlannedPackage(name, version, file_name, url, integrity, requested)
-    return package, _requirements(name, metadata.get("requires_dist"))
+    return PlannedPackage(name, version, file_name, url, integrity, requested)
 
 
 def _table(value: Any) -> Mapping[str, Any]:

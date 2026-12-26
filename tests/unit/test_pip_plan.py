@@ -10,7 +10,7 @@ import pytest
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.ecosystems.pypi.environment import find_environment
 from boomstack.ecosystems.pypi.spec import ProjectSpec, parse_spec
-from boomstack.installers import pip_plan
+from boomstack.installers import pip, pip_plan
 from boomstack.installers.gate import InstallError
 from boomstack.installers.pip_plan import plan_install, read_report
 from tests.fixtures.pip_environment import (
@@ -41,9 +41,9 @@ def ask(environment, monkeypatch):
     @contextmanager
     def index_only(index):
         with serving(index):
-            options = [o for o in pip_plan.INSTALL_OPTIONS if not o.startswith("--index-url")]
+            options = [o for o in pip.INSTALL_OPTIONS if not o.startswith("--index-url")]
             monkeypatch.setattr(
-                pip_plan, "INSTALL_OPTIONS", (*options, f"--index-url={index.url}/simple")
+                pip, "INSTALL_OPTIONS", (*options, f"--index-url={index.url}/simple")
             )
             monkeypatch.setattr(pip_plan, "PYPI_FILES", index.url)
             yield
@@ -185,7 +185,7 @@ def pip_that(monkeypatch, tmp_path_factory):
                 (folder / "report.json").write_bytes(report)
             return subprocess.CompletedProcess([], returncode, b"", stderr)
 
-        monkeypatch.setattr(pip_plan, "run_pip", run)
+        monkeypatch.setattr(pip, "run_pip", run)
         return seen
 
     return give
@@ -266,7 +266,7 @@ def test_a_run_without_an_answer(pip_that, run, message):
 
 
 def test_a_report_over_the_limit(pip_that, monkeypatch):
-    monkeypatch.setattr(pip_plan, "_MAX_REPORT_BYTES", 1000)
+    monkeypatch.setattr(pip, "_MAX_REPORT_BYTES", 1000)
     pip_that(report(entry()) + b" " * 1000)
     with pytest.raises(InstallError, match="larger than"):
         plan_install(DEMO, None, environ={}, timeout_s=7)
