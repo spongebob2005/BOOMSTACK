@@ -95,6 +95,26 @@ def _install(install: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+def _dependencies(dependencies: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    """Which files were allowed or not, and why. Where in them it was found is in the report."""
+    if dependencies is None:
+        return None
+    return [
+        {
+            "name": _text(found["name"]),
+            "version": _text(found["version"]),
+            "sha256": found["sha256"],
+            **found["decision"],
+            "score": found["risk"]["score"],
+            "band": found["risk"]["band"],
+            "complete": found["risk"]["complete"],
+            "rules_fired": [rule["id"] for rule in found["risk"]["rules_fired"]],
+            "signals": [finding["signal_id"] for finding in found["findings"]],
+        }
+        for found in dependencies
+    ]
+
+
 def report_event(report: dict[str, Any], event_id: str) -> dict[str, Any]:
     """The audit event for a finished report (scan or install)."""
     risk = report["risk"]
@@ -146,8 +166,11 @@ def report_event(report: dict[str, Any], event_id: str) -> dict[str, Any]:
                 "policy_sha256",
                 "exception_id",
                 "confirmed_by_user",
+                "decided_by",
             )
         },
+        "dependencies": _dependencies(report["dependencies"]),
+        "already_installed": report["already_installed"],
         "install": _install(report["install"]),
         "exit_code": report["exit_code"],
         "duration_ms": report["duration_ms"],
