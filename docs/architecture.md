@@ -136,6 +136,29 @@ code runs (`globals()[name]`), and the second needs one key for all characters. 
 back is in another file, code with noise at irregular places that a loop takes out, an order that a random
 generator with a fixed seed gives, and data that looks like ordinary sentences.
 
+## Calls to AI services
+
+`shadow_ai/` is separate from the package gate, which never imports it. It reuses the gate's severity
+weights, cut-offs and audit log. [shadow-ai.md](shadow-ai.md) describes what it does.
+
+| Step | Code |
+|---|---|
+| Receive a call, forward it, pass the reply on | `gateway.py` |
+| Walk the JSON of a call, take out files and tools | `body.py` |
+| Find secrets and personal data in a text | `detect.py` |
+| Rate the call, redact it, check it again | `guard.py` |
+| Clean the answer and put values back | `answers.py`; `replies.py` for the two API styles and their streams |
+| Which services exist, and which are approved | `services.py`, `policy.py` |
+| Find services in network logs | `logs.py` |
+
+Rules it follows:
+
+- A call that cannot be read, or a check that fails, blocks the call.
+- What is forwarded is written from what was checked, never copied from what the app sent.
+- Placeholders are numbered in document order with the messages last, so the redacted start of a chat
+  is the same on every turn, and no value is kept after its call.
+- Nothing the gateway prints or writes to the audit log quotes a call.
+
 ## Adding an ecosystem
 
 1. **Names and versions:** what is valid, and which spellings mean the same package. Add them to
