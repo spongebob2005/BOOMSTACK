@@ -15,14 +15,15 @@ from boomstack.report import (
 class FakeInstaller:
     safeguard = "with care"
 
-    def __init__(self, installable=True, exit_code=0, check="passed"):
-        self.installable = installable
+    def __init__(self, obstacle=None, exit_code=0, check="passed", needed=True):
+        self.obstacle = obstacle
+        self.needed = needed
         self.exit_code = exit_code
         self.check = check
         self.installs = 0
 
-    def planned_command(self):
-        return ["tool", "install", "x"]
+    def planned(self):
+        return InstallExecution(attempted=False, argv=("tool", "install", "x"))
 
     def install(self):
         self.installs += 1
@@ -70,11 +71,29 @@ def test_what_is_installed(action, confirmed, execute, exit_code, installs):
 
 @pytest.mark.parametrize("execute", [True, False])
 @pytest.mark.parametrize("action", ["allow", "warn"])
-def test_a_package_that_was_not_verified_is_never_installed(action, execute):
-    installer = FakeInstaller(installable=False)
+def test_what_stands_in_the_way_of_an_install_stops_it(action, execute):
+    installer = FakeInstaller(obstacle="x was not verified")
     outcome = gate(action, True, installer, execute=execute)
     assert (outcome.exit_code, outcome.effective_action) == (EXIT_INSTALL_FAILED, "block")
+    assert (outcome.stage_status, outcome.execution) == ("failed", None)
+    assert outcome.notes == ("Nothing was installed: x was not verified.",)
     assert installer.installs == 0
+
+
+@pytest.mark.parametrize("execute", [True, False])
+def test_nothing_is_run_if_everything_is_installed(execute):
+    installer = FakeInstaller(needed=False)
+    outcome = gate("allow", None, installer, execute=execute)
+    assert (outcome.exit_code, outcome.effective_action) == (EXIT_ALLOWED, "allow")
+    assert (outcome.stage_status, outcome.execution) == ("skipped", None)
+    assert outcome.notes == ("Nothing was installed: everything was installed before.",)
+    assert installer.installs == 0
+
+
+@pytest.mark.parametrize("action", ["block", "warn", "", None])
+def test_only_an_allow_can_say_that_nothing_was_needed(action):
+    outcome = gate(action, None, FakeInstaller(needed=False), execute=True)
+    assert (outcome.exit_code == EXIT_ALLOWED, outcome.effective_action) == (False, "block")
 
 
 @pytest.mark.parametrize("exit_code", [1, -9, None])

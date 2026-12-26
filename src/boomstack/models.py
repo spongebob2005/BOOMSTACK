@@ -347,11 +347,14 @@ class InstallExecution:
     attempted: bool
     argv: tuple[str, ...] = ()  # exactly as run
     exit_code: int | None = None
-    scripts: Literal["ignored"] = "ignored"
+    # "none" if packages of this kind have no scripts that run when they are installed.
+    scripts: Literal["ignored", "none"] = "ignored"
     post_check: PostCheck = PostCheck(status="skipped")
     unscanned_packages: int = 0  # lockfile entries added besides the scanned package
     npm_version: str | None = None
     detail: str = ""  # what happened, in one plain sentence
+    installer: str | None = None  # the program and its version: "pip 26.3"
+    requirements: tuple[str, ...] = ()  # the files that pip was held to, one line for each
 
 
 @dataclass(frozen=True, slots=True)

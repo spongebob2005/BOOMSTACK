@@ -28,11 +28,17 @@ class InstallError(Exception):
 
 
 class Installer(Protocol):
-    """One scanned package and the package manager that would install it."""
+    """What was scanned, and the package manager that would install it."""
 
     @property
-    def installable(self) -> bool:
-        """True if the scan verified the package, and the install can be checked against that."""
+    def needed(self) -> bool:
+        """False if everything is installed already."""
+        ...
+
+    @property
+    def obstacle(self) -> str | None:
+        """Why it cannot be installed whatever was decided, or None: the scan did not verify it, or
+        the install could not be checked against the scan."""
         ...
 
     @property
@@ -40,8 +46,8 @@ class Installer(Protocol):
         """How it installs, to complete "install ...", such as "with scripts disabled"."""
         ...
 
-    def planned_command(self) -> list[str]:
-        """The command an install would run. Raises ``InstallError`` if it would not be safe."""
+    def planned(self) -> InstallExecution:
+        """What an install would run. Raises ``InstallError`` if it would not be safe."""
         ...
 
     def install(self) -> InstallExecution:
@@ -80,14 +86,20 @@ def gate(action: Action, confirmed: bool | None, installer: Installer, *, execut
     # including a value this version does not know, is treated as a Block.
     if action not in ("allow", "warn"):
         return _not_installed(EXIT_BLOCKED, confirmed, "the policy blocked the package")
-    # Checked before the Warn, so nobody confirms a package that could not be installed anyway.
-    if not installer.installable:
-        return _not_installed(
-            EXIT_INSTALL_FAILED,
+    if action == "allow" and not installer.needed:
+        reason = "everything was installed before"
+        return Outcome(
+            "allow",
             confirmed,
-            "the package's integrity was not verified against the registry",
-            status="failed",
+            EXIT_ALLOWED,
+            None,
+            "skipped",
+            f"nothing to install: {reason}",
+            (f"Nothing was installed: {reason}.",),
         )
+    # Checked before the Warn, so nobody confirms a package that could not be installed anyway.
+    if obstacle := installer.obstacle:
+        return _not_installed(EXIT_INSTALL_FAILED, confirmed, obstacle, status="failed")
     if not execute:
         return _dry_run(action, confirmed, installer)
     if action == "warn" and not confirmed:
@@ -130,9 +142,7 @@ def gate(action: Action, confirmed: bool | None, installer: Installer, *, execut
 
 
 def _dry_run(action: Action, confirmed: bool | None, installer: Installer) -> Outcome:
-    execution = InstallExecution(
-        attempted=False, argv=tuple(installer.planned_command()), detail="dry run"
-    )
+    execution = installer.planned()
     if action == "warn":
         reason = "this was a dry run, and an install would need the Warn confirmed"
         return Outcome(

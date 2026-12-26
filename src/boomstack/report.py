@@ -173,8 +173,10 @@ def _install(execution: InstallExecution | None) -> dict[str, Any] | None:
         "attempted": execution.attempted,
         "argv": list(execution.argv),
         "npm_version": execution.npm_version,
+        "installer": execution.installer,
         "exit_code": execution.exit_code,
         "scripts": execution.scripts,
+        "requirements": list(execution.requirements),
         "post_check": {
             "status": check.status,
             "lock_version": check.lock_version,
@@ -800,13 +802,13 @@ def _wrap(pieces: list[tuple[str, str]], first: str) -> list[str]:
 def _dependency_lines(
     report: dict[str, Any], paint: Callable[[str, dict[str, Any] | None], str]
 ) -> list[str]:
-    """What would be installed with the package. Those that are allowed are only counted."""
+    """What is installed with the package. Those that are allowed are only counted."""
     s = terminal_safe
     dependencies = report["dependencies"]
     stopped = [d for d in dependencies if d["decision"]["action"] != "allow"]
     allowed = len(dependencies) - len(stopped)
     count = _plural(len(dependencies), "other package", "other packages")
-    lines = [f"Dependencies: {count} would be installed, {allowed} of them allowed"]
+    lines = [f"Dependencies: {count} in this install, {allowed} of them allowed"]
     for found in stopped[:_MAX_TERMINAL_FINDINGS]:
         action, risk = found["decision"]["action"], found["risk"]
         label = paint(f"{s(action.upper()):<8}", _VERDICT_STYLE.get(action))
@@ -821,6 +823,14 @@ def _dependency_lines(
     if len(stopped) > _MAX_TERMINAL_FINDINGS:
         lines.append(f"  ... and {len(stopped) - _MAX_TERMINAL_FINDINGS} more (use --json)")
     return lines
+
+
+def _command_line(manager: str, install: dict[str, Any]) -> str:
+    if not install["requirements"]:
+        return " ".join([manager, *install["argv"][1:]])
+    # One line for each package, which are listed above, would say little.
+    count = _plural(len(install["requirements"]), "package", "packages")
+    return f"{manager} install for {count}, each held to the sha256 of the scan"
 
 
 def render_text(report: dict[str, Any], *, color: bool = False) -> str:
@@ -940,7 +950,7 @@ def render_text(report: dict[str, Any], *, color: bool = False) -> str:
     if install is not None:
         stage = next(st for st in report["stages"] if st["id"] == "install")
         lines.append("")
-        command_line = " ".join([report["package_manager"], *install["argv"][1:]])
+        command_line = _command_line(report["package_manager"], install)
         if install["attempted"]:
             lines.append(f"Install:   ran {s(command_line)}")
             lines.append(f"           {s(stage['detail'])}")

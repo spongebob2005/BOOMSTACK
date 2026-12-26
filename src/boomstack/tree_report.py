@@ -168,7 +168,7 @@ def _notes(asked: ProjectSpec, plan: InstallPlan, scans: Sequence[PackageScan]) 
     notes = []
     if len(scans) > 1:
         notes.append(
-            f"Each of the {len(scans)} packages that would be installed was scanned on its own. "
+            f"Each of the {len(scans)} packages of this install was scanned on its own. "
             "What they do together was not looked at."
         )
     if plan.requested is None:

@@ -240,7 +240,7 @@ def test_the_report_no_longer_says_that_dependencies_were_not_scanned():
     report = tree(app, scanned("one"))
     assert report["limitations"] == [
         *GENERAL_NOTES,
-        "Each of the 2 packages that would be installed was scanned on its own. What they do "
+        "Each of the 2 packages of this install was scanned on its own. What they do "
         "together was not looked at.",
         SCAN_ONLY_NOTE,
         "Own.",
@@ -286,7 +286,7 @@ def test_the_terminal_view_names_what_stopped_the_install():
     assert "Verdict:   WARN -> BLOCK" in text
     assert "           because of two@1.0\n" in text
     assert (
-        "\n\nDependencies: 2 other packages would be installed, 1 of them allowed\n"
+        "\n\nDependencies: 2 other packages in this install, 1 of them allowed\n"
         "  WARN     two@1.0  risk 0.50, band low, rule rule-for-two\n"
         "           incomplete: it hung\n"
         "           - a\n"

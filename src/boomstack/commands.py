@@ -268,7 +268,7 @@ def _confirm_warn(
     """The answer to a Warn: None when nobody needs to answer, else whether to install."""
     if report["decision"]["action"] != "warn" or not execute:
         return None
-    if not installer.installable:
+    if installer.obstacle:
         # The gate refuses this package whatever the answer, so nobody is asked.
         return None
     if mode == "ci":

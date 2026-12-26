@@ -439,6 +439,8 @@ def test_allow_with_execute_installs_exactly_the_scanned_version(runner, project
     assert report["install"]["attempted"] is True
     assert report["install"]["argv"] == argv
     assert report["install"]["npm_version"] == "11.19.0"
+    assert report["install"]["installer"] == "npm 11.19.0"
+    assert (report["install"]["scripts"], report["install"]["requirements"]) == ("ignored", [])
     assert report["install"]["post_check"]["status"] == "passed"
     assert report["install"]["unscanned_packages"] == 1
     [stage] = [s for s in report["stages"] if s["id"] == "install"]
@@ -556,7 +558,7 @@ def test_a_warn_asks_in_a_terminal_and_defaults_to_no(
     result = runner.invoke(
         cli.main, ["install", "npm", "expresz@1.0.0", "--execute", "--json"], input=answer
     )
-    assert "Install anyway? [y/N]" in result.stderr
+    assert "WARN: expresz@1.0.0, risk " in result.stderr.partition("Install anyway? [y/N]")[0]
     assert bool(fake.installs) is installed
     assert result.exit_code == (0 if installed else 3)
     report = json.loads(result.stdout)
@@ -579,7 +581,17 @@ def test_a_failing_npm_is_exit_5(runner, project, monkeypatch):
     use_npm(monkeypatch, FakeNpm(exit_code=1))
     result = install(runner, "bs-fixture-benign@1.0.0", "--execute")
     assert result.exit_code == 5
-    assert json.loads(result.stdout)["install"]["exit_code"] == 1
+    done = json.loads(result.stdout)["install"]
+    assert (done["exit_code"], done["installer"]) == (1, "npm 11.19.0")
+
+
+def test_an_npm_that_does_not_say_its_version(runner, project, monkeypatch):
+    sri = served(monkeypatch, "bs-fixture-benign")
+    use_npm(monkeypatch, FakeNpm(lock_entry=("bs-fixture-benign", "1.0.0", sri)))
+    monkeypatch.setattr(installer, "npm_version", lambda *args: None)
+    result = install(runner, "bs-fixture-benign@1.0.0", "--execute")
+    done = json.loads(result.stdout)["install"]
+    assert (result.exit_code, done["npm_version"], done["installer"]) == (0, None, None)
 
 
 def test_a_hanging_npm_is_stopped_and_exit_5(runner, project, monkeypatch):

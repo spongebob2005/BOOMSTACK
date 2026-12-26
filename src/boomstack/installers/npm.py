@@ -313,13 +313,16 @@ class NpmInstaller:
     environ: Mapping[str, str]
 
     safeguard = "with scripts disabled"
+    needed = True  # npm itself finds out whether the package is there
 
     @property
-    def installable(self) -> bool:
-        return installable(self.package)
+    def obstacle(self) -> str | None:
+        if installable(self.package):
+            return None
+        return "the package's integrity was not verified against the registry"
 
-    def planned_command(self) -> list[str]:
-        return self._command("npm")
+    def planned(self) -> InstallExecution:
+        return InstallExecution(attempted=False, argv=tuple(self._command("npm")), detail="dry run")
 
     def _command(self, npm: str) -> list[str]:
         return install_argv(npm, self.package["name"], self.package["version"], self.registry)
@@ -331,6 +334,7 @@ class NpmInstaller:
         argv = self._command(str(self.npm))
         before, _ = read_lockfile(self.project)
         version = npm_version(self.npm, self.project, self.environ)
+        installer = f"npm {version}" if version else None
         exit_code, detail = run_install(
             "npm",
             argv,
@@ -345,6 +349,7 @@ class NpmInstaller:
                 exit_code=exit_code,
                 post_check=PostCheck("skipped", detail="post-check skipped: npm did not succeed"),
                 npm_version=version,
+                installer=installer,
                 detail=detail,
             )
         after, reason = read_lockfile(self.project)
@@ -363,6 +368,7 @@ class NpmInstaller:
             post_check=check,
             unscanned_packages=unscanned_packages(before, after, name),
             npm_version=version,
+            installer=installer,
             detail=detail,
         )
 

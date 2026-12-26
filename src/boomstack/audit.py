@@ -84,6 +84,7 @@ def _install(install: dict[str, Any] | None) -> dict[str, Any] | None:
         "attempted": install["attempted"],
         "argv": [_text(argument) for argument in install["argv"]],
         "npm_version": _text(install["npm_version"]),
+        "installer": _text(install["installer"]),
         "exit_code": install["exit_code"],
         "scripts": install["scripts"],
         "post_check": {
