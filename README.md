@@ -43,8 +43,11 @@ BOOM STACK is a pre-install security gate for packages from npm and PyPI:
 For pip, all packages that the install would add are scanned, and one that is not allowed stops the
 whole install. For npm, only the requested package is scanned, not its dependencies.
 
-**Important:** the risk weights and thresholds are placeholders that have not been
-calibrated on labelled data. Treat a decision as a strong hint, not a guarantee.
+**Important:** in an [evaluation](docs/evaluation.md) on real packages, BoomStack warned about or
+blocked 63% of the malicious test packages (95% margin: 57% to 68%), and 1.1% of the harmless ones
+(0% to 2%). These results do not establish reliable detection: the risk weights and thresholds are
+still set by hand. Only the requested npm package is scanned, not its dependencies; pip installs scan
+every package they would add. Treat a decision as a strong hint, not a guarantee.
 
 | Capability | Status |
 | --- | --- |
@@ -54,6 +57,7 @@ calibrated on labelled data. Treat a decision as a strong hint, not a guarantee.
 | Install gate for npm (scripts disabled, lockfile check) | Available |
 | Local audit log | Available |
 | [Fixture benchmark](docs/benchmark.md) (decision and scan time per handmade test package) | Available; a small fixture set, not an evaluation |
+| [Evaluation](docs/evaluation.md) on 2,317 real packages, malicious and harmless | Available; the thresholds in use are not calibrated yet |
 | PyPI package scan (`--pm pip`) with Allow / Warn / Block | Available; [known false alarms](docs/real-packages.md) |
 | Install gate for pip (every package scanned, only wheels, pinned by sha256) | Available; [some popular packages get a Warn](docs/real-packages.md#installs-with-everything-they-add) |
 | Dependency (transitive) scanning | Available for pip installs; planned for npm |
@@ -358,6 +362,12 @@ scan times it measured (`--offline` leaves out express and needs no network).
 `python -m tools.ai_benchmark` does the same for the AI checks and rewrites
 [docs/ai-benchmark.md](docs/ai-benchmark.md); it needs no network.
 
+`python -m tools.evaluation` measures the package scanner on real malicious and harmless packages, in the
+steps `select`, `fetch`, `scan` and `report`. **`fetch` downloads real malware.** It stays in encrypted archives
+in `~/.cache/boomstack-evaluation`, and `scan` opens it only in memory, in a sandbox without network
+access that needs Linux and bubblewrap. Never unpack these files yourself. `report` needs no downloads: it reads
+`evaluation/results.jsonl`.
+
 ## Project layout
 
 ```text
@@ -409,7 +419,9 @@ package ecosystem has to provide.
 - [ ] Scan the dependencies of npm packages before installing them.
 - [x] Build Shadow AI log analysis and a gateway that guards AI calls.
 - [ ] Add a plugin interface for risk scorers.
-- [ ] Evaluate detection quality, false positives, and latency.
+- [x] Evaluate detection quality, false positives, and latency.
+- [x] Add signs for what the first evaluation missed.
+- [ ] Find hijacked packages more often: the evaluation still misses most of them.
 
 ## About
 

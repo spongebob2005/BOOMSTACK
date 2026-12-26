@@ -115,6 +115,32 @@ _SIGNALS: dict[str, tuple[Capability, Severity, Severity, str]] = {
         Severity.HIGH,
         "The code holds a shell command that downloads something and runs it.",
     ),
+    # What browsers and workers send each other is data as well, so this alone does not block.
+    "code.received_code": (
+        Capability.RECEIVED_CODE,
+        Severity.HIGH,
+        Severity.CRITICAL,
+        "The code runs a part of some data as code, such as the answer of a server.",
+    ),
+    "net.capture_address": (
+        Capability.CAPTURE_ADDRESS,
+        Severity.HIGH,
+        Severity.CRITICAL,
+        "The code names an address that collects whatever is sent to it, such as one of "
+        "webhook.site or a chat webhook. Stolen data is often sent to one.",
+    ),
+    "exec.remote_shell": (
+        Capability.REMOTE_SHELL,
+        Severity.HIGH,
+        Severity.CRITICAL,
+        "The code can let another computer run commands on this one.",
+    ),
+    "exec.hidden_command": (
+        Capability.HIDDEN_COMMAND,
+        Severity.HIGH,
+        Severity.CRITICAL,
+        "The code holds a PowerShell command that runs without a window or is encoded.",
+    ),
     # Minifiers shorten names but never produce _0x names, nor letters written as escapes;
     # obfuscators do, so this is high.
     "obf.identifier_mangling": (

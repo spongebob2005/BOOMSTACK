@@ -12,6 +12,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 
 from ...features.schema import (
+    KIND_DEPENDENCY_ADDRESS,
+    KIND_DEPENDENCY_REPOSITORY,
     KIND_HOOK,
     KIND_IMPLICIT_GYP,
     KIND_PY_AT_START,
@@ -162,6 +164,20 @@ _SIGNALS: dict[str, tuple[str, Severity, float, str]] = {
         Severity.MEDIUM,
         _PATTERN,
         "An install script contains a public IP address.",
+    ),
+    KIND_DEPENDENCY_ADDRESS: (
+        "deps.remote_address",
+        Severity.HIGH,
+        _STRUCTURAL,
+        "Installing the package also installs something from an address on the web instead of the "
+        "registry. That code was not analysed here, and it can change at any time.",
+    ),
+    KIND_DEPENDENCY_REPOSITORY: (
+        "deps.repository_address",
+        Severity.MEDIUM,
+        _STRUCTURAL,
+        "Installing the package also installs something from a source repository instead of the "
+        "registry. That code was not analysed here.",
     ),
     KIND_PY_REPLACES: (
         "files.replaces_other",
