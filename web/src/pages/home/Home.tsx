@@ -5,7 +5,7 @@ import { Header } from "@/components/site/Header";
 import { Hero } from "./sections/Hero";
 import { Walkthrough } from "./sections/Walkthrough";
 import { usePaperMotion } from "./usePaperMotion";
-import { HowItWorks, Decides, Gate, Outcomes, ExitCodes, Limits } from "./sections/Reference";
+import { HowItWorks, Decides, Gate, Outcomes, ExitCodes, AiCalls, Limits } from "./sections/Reference";
 
 export function Home() {
   const paper = useRef<HTMLDivElement>(null);
@@ -27,6 +27,7 @@ export function Home() {
             <Gate />
             <Outcomes />
             <ExitCodes />
+            <AiCalls />
             <Limits />
           </div>
         </main>

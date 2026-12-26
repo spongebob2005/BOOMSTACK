@@ -4,7 +4,9 @@ Commands:
   boomstack scan <spec | ./file> [--pm npm|pip] [--json] [--json-out FILE] [--ci]
   boomstack install npm <spec> [--execute] [--yes-warn] [--json] [--json-out FILE] [--ci]
   boomstack install pip <name>     (PyPI metadata only; pip installs are not gated)
-  boomstack ai audit <logfile>     (not implemented yet)
+  boomstack ai serve [--port N] [--policy FILE]      (local gateway that guards AI calls)
+  boomstack ai check <request.json | -> [--service ID] [--json]
+  boomstack ai audit <logfile> [--json]              (AI services in a network log)
   boomstack plugin list            (built-in plugins; adding plugins is not supported yet)
 """
 
@@ -14,6 +16,7 @@ import click
 
 from . import __version__
 from .commands import install, plugin, scan
+from .shadow_ai.commands import ai
 
 
 @click.group()
@@ -30,19 +33,7 @@ def main():
 main.add_command(scan)
 main.add_command(install)
 main.add_command(plugin)
-
-
-@main.group()
-def ai():
-    """Shadow AI detection commands."""
-    pass
-
-
-@ai.command("audit")
-@click.argument("logfile", type=click.Path(exists=True))
-def ai_audit(logfile):
-    """Scan a proxy/DNS/API log for unapproved AI endpoints (not implemented yet)."""
-    click.echo(f"[boomstack] ai audit is not implemented yet; would scan: {logfile}")
+main.add_command(ai)
 
 
 if __name__ == "__main__":
