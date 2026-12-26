@@ -36,6 +36,8 @@ section populated).
 | `duration_ms` | integer | Whole run |
 | `dependencies` | array \| null | 6.10; the other packages that an install would add. Null if they were not looked at, which is not the same as an empty array. Reports written before this field was added do not have it |
 | `already_installed` | string[] \| null | 6.10; packages that would be used as they are, and were **not scanned**. Null like `dependencies` |
+| `replaced` | array \| null | 6.10; `{ name, from, to }` for every package of which another version is installed now. Null like `dependencies` |
+| `conflicts` | array \| null | 6.10; packages that would change files of another one. Null like `dependencies` |
 
 ### 6.2 `package`
 
@@ -145,8 +147,15 @@ such a report `dependencies` is an array. The other fields keep their meaning:
 | `duration_ms` | integer | |
 
 - `already_installed` names packages that are installed before and would be kept. Nobody scanned them.
-- A package in `dependencies[]` can take the place of another version that is installed. The report does not
-  say so.
+- `replaced[]` names the packages that take the place of another version, which can be the one that was asked
+  for: `from` is the version that is installed now and `to` the one that would be.
+- `conflicts[]` says which packages would put different content in the same place, so that one of them
+  changes what another does. Each entry is `{ name, version, other, what, count }`: the package, the name of
+  the project that has the same place (planned or installed, and not replaced), the first such place, such as
+  `"module helper"` or `"command demo"`, and how many there are. This takes two packages, so the scan of
+  neither shows it. A conflict makes an Allow a Warn with the rule `files-of-another-package`, for which
+  `decided_by` is the package of the first entry. As with any Warn, the policy decides in CI. A Warn or a
+  Block for another reason stays what it is.
 - If the package that was asked for is installed already, `package` is null, the `resolution` stage is `ok`,
   `risk.band` is `unknown` and the decision is about the dependencies that are new. If there are none either,
   nothing would be installed: the decision is `allow` with the rule `nothing-to-install`. That is **not** a
@@ -262,8 +271,9 @@ text above leaves a choice:
   settings of a git, Mercurial or Jujutsu repository, which can name commands). `startup.*` findings
   are about code that runs whenever Python starts: `startup.runs_code` (medium), `startup.runs_unreadable`
   (high), `startup.runs_native` (medium), and as info `startup.unused_file` and `startup.tool_plugin`.
-  `files.replaces_other` (high) is a file that takes the place of another package's or of Python's own, and
-  `files.hidden` (high) one that Windows attaches to another file.
+  `files.replaces_other` (high) is a file that takes the place of another package's or of Python's own, or
+  that Python or pip would read as its settings, and `files.hidden` (high) one that Windows attaches to
+  another file.
 - **Code in the settings of a build.** Some tools run code or commands that `pyproject.toml`, `hatch.toml` or
   `setup.cfg` hold. It is analysed like the code of `setup.py`: the finding names the file with the settings,
   and `in_script` is true.
@@ -275,6 +285,11 @@ text above leaves a choice:
   compiled file that Python makes again or ignores, and `code.not_analysed` (low) another file that can hold
   code. `code.unread_encoding` (high) is a file in an encoding that is not read, which also leaves the
   scan incomplete.
+- **Python code that is hidden in data.** `obf.base64_payload` is about any encoding, in spite of its id. If a
+  file runs something that it first makes out of data in the package (by decoding, by arithmetic with the
+  numbers of characters, with a table of letters or by changing their order), it is reported together with
+  `code.dynamic_eval` for the line that runs it. Values are followed inside one file. What a program puts
+  together from what others give it, as a template engine does, does not count.
 - **Pickles in Python code.** Loading a pickle calls the functions it names, so one in a string counts as an
   encoded payload (`obf.base64_payload`), unless it only makes objects of the package's own classes and the
   file has no other way to run a text as code. What it calls in the package is followed like any other call.

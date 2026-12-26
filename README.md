@@ -253,11 +253,13 @@ boomstack install pip requests==2.34.2 --execute
 2. Every package that pip would add is scanned, a few at a time. The strictest decision is the one for all
    of them, and the report names the package that it comes from. Packages that are installed already and
    fit are listed, but not scanned, and stay as they are. If another version is needed, pip replaces the
-   one that is there; the report shows the new version, not that an older one goes.
+   one that is there, and the report names both. Two packages that would put different content in the same
+   place, such as a module `helper` in each, are a Warn: pip would let one overwrite the other without a word.
 3. After an Allow, or a Warn that you confirm, pip installs exactly those files: each one is pinned to its
    version and to the sha256 of the scan, so pip refuses a file that was exchanged since.
 4. BOOM STACK compares what pip reports, and what is in the environment afterwards, with the plan. If
-   anything else was installed or changed, the run fails with exit 5.
+   anything else was installed or changed, the run fails with exit 5. If another program changes the
+   environment while you read the report, nothing is installed.
 
 Only wheels are installed. A source distribution would have to run its own code to be built, so a package
 without a wheel for that Python is refused (exit 5). A Python that belongs to the operating system is

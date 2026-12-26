@@ -54,6 +54,7 @@ A dependency runs like the package that needs it, so `install pip` judges everyt
 |---|---|---|
 | Plan | `installers/pip_plan.py` | `InstallPlan`: every file that pip would install, with its sha256 |
 | Scan | `tree.py`, `workers.py` | One report for each file, from a process of its own |
+| Compare | `installers/conflicts.py` | Packages that would change files of each other, or of one that is installed |
 | Decide | `tree_report.py` | One report and one decision, the strictest of all |
 | Gate | `installers/gate.py` | The rules that hold for every package manager |
 | Install | `installers/pip_install.py` | Only those files, each pinned to its sha256 |
@@ -116,6 +117,24 @@ that code to run. The third only decides which evidence is shown first: nearly a
 Only Python is followed. If a build uses CMake, Meson, Cargo, make or a tool that is not known here, the
 report says so, and `features/other_builds.py` searches the files of that tool, and the scripts they name,
 for commands that download something. Machine code is reported, but not looked into.
+
+## Python code that hides in data
+
+`exec("".join(chr(n ^ 7) for n in DATA))` has no encoded text that a pattern would find, and endless other
+spellings. Two checks look at what is run instead of at how the data looks:
+
+- `features/py_decoded.py` follows a value back from the place that runs it, through variables, containers
+  and the functions of the file. It is reported if data in the package becomes the code by a step that makes
+  other characters of it. Nothing is decoded and nothing is run.
+- `features/shifted.py` looks for code of which every character was changed by the same key. The
+  difference between two neighbours stays the same, so the key does not matter. This only counts in a file
+  that runs something that is not a constant.
+
+Neither sees everything. The first does not follow values through decorators, exceptions, operators of the
+package's own classes, `if` statements that set a value, or names and encodings that are only known when the
+code runs (`globals()[name]`), and the second needs one key for all characters. Both miss a text whose way
+back is in another file, code with noise at irregular places that a loop takes out, an order that a random
+generator with a fixed seed gives, and data that looks like ordinary sentences.
 
 ## Adding an ecosystem
 

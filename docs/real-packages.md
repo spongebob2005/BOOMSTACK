@@ -37,15 +37,15 @@ Nothing was installed.
 
 | Wheel | Score | Installs with a Warn | What is reported |
 |---|---|---|---|
-| `numpy` 2.5.5 | 0.60 | `numpy`, `contourpy`, `matplotlib`, `pandas`, `pymupdf`, `scikit-learn`, `scipy` | A test file, `_core/tests/test_multiarray.py`, has stored pickles and also runs strings as code (`encoded_eval_same_file`) |
+| `numpy` 2.5.5 | 0.60 | `numpy`, `contourpy`, `matplotlib`, `pandas`, `pymupdf`, `scikit-learn`, `scipy` | A test file, `_core/tests/test_multiarray.py`, has stored pickles and also runs strings as code (`encoded_eval_same_file`). So does code that runs expressions after rewriting them, in `f2py/crackfortran.py` and another test |
 | `coverage` 7.18.0 | 0.66 | `coverage`, `pytest-cov` | A `.pth` file, see below |
 | `execnet` 2.1.2 | 0.59 | `execnet`, `pytest-xdist` | It runs code that it receives over a connection (`code.remote_code`), which is its purpose |
 | `pywin32` 312 | 0.43 | `mcp` | A `.pth` file that runs code whenever Python starts |
 | `setuptools` 84.2.1 | 0.66 | `setuptools` | A `.pth` file, see below |
 
-The Warn for `numpy` is a false alarm: its pickles only make small objects of its own classes. It stays,
-because the scanner cannot tell those from pickles of the same kind with code stored in them as numbers, and
-a command is short. After reading the reasons, accept such a Warn at the prompt or with `--yes-warn`, or
+The Warn for `numpy` is a false alarm: its pickles only make small objects of its own classes, and the
+expressions are sizes and test values. It stays, because the scanner cannot tell those pickles from others of
+the same kind with code stored in them as numbers, and a command is short. After reading the reasons, accept such a Warn at the prompt or with `--yes-warn`, or
 waive the signal (here `obf.base64_payload`) for that one version with an
 [exception in a policy file](../README.md#packages-in-a-policy-file).
 
