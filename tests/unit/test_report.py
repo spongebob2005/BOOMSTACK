@@ -51,6 +51,8 @@ TOP_LEVEL = [
     "duration_ms",
     "dependencies",
     "already_installed",
+    "replaced",
+    "conflicts",
 ]
 PACKAGE_KEYS = {
     "ecosystem",

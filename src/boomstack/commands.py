@@ -6,6 +6,7 @@ import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import click
@@ -17,9 +18,10 @@ from .ecosystems.errors import PackageNotFound, SpecError, VersionNotFound
 from .ecosystems.pypi.environment import PythonEnvironment, PythonNotUsable, find_environment
 from .ecosystems.pypi.spec import ProjectSpec, parse_spec
 from .installers import npm as npm_installer
+from .installers.conflicts import find_conflicts
 from .installers.gate import Installer, InstallError, gate
 from .installers.pip_check import find_package_folders
-from .installers.pip_install import PipInstaller
+from .installers.pip_install import PipInstaller, read_installed_packages
 from .installers.pip_plan import plan_install
 from .installers.plan import InstallPlan
 from .models import Mode, PackageManager
@@ -32,13 +34,14 @@ from .report import (
     EXIT_USAGE_ERROR,
     as_install_report,
     build_report,
+    conflict_lines,
     dump_report,
     render_text,
     terminal_safe,
 )
 from .scan import classify_target, run_scan
 from .tree import PackageScan, scan_plan
-from .tree_report import build_tree_report
+from .tree_report import FILES_OF_ANOTHER_PACKAGE, build_tree_report
 
 # Errors the person running the command must fix; all exit with the usage-error code.
 _USAGE_ERRORS = (
@@ -80,30 +83,31 @@ def _fail(code: int, message: str) -> None:
     raise SystemExit(code)
 
 
+@dataclass(slots=True)
+class _Progress:
+    """How far a run has come, for a message about what Ctrl+C can have left behind."""
+
+    may_have_installed: bool = False
+
+
 @contextmanager
 def _failures_recorded(
-    log_path: Path,
-    command: str,
-    manager: PackageManager,
-    target: str,
-    mode: Mode,
-    *,
-    interrupted: str,
-) -> Iterator[None]:
-    """End the run with an audit event and a message for whatever prevents a report.
-
-    ``interrupted`` says what Ctrl+C can have left behind.
-    """
+    log_path: Path, command: str, manager: PackageManager, target: str, mode: Mode
+) -> Iterator[_Progress]:
+    """End the run with an audit event and a message for whatever prevents a report."""
+    progress = _Progress()
 
     def fail(code: int, error: BaseException, message: str) -> None:
         _audit_error(log_path, command, manager, target, mode, code, error)
         _fail(code, message)
 
     try:
-        yield
+        yield progress
     except KeyboardInterrupt as exc:
         # Not an Exception, so without this branch a cancelled run would leave no audit event.
-        fail(EXIT_INTERNAL_ERROR, exc, f"interrupted; {interrupted}")
+        incomplete = "the install may be incomplete"
+        left = incomplete if progress.may_have_installed else "nothing was installed"
+        fail(EXIT_INTERNAL_ERROR, exc, f"interrupted; {left}")
     except InstallError as exc:
         fail(EXIT_USAGE_ERROR if exc.kind == "usage" else EXIT_INSTALL_FAILED, exc, str(exc))
     except _USAGE_ERRORS as exc:
@@ -245,9 +249,7 @@ def scan(
     """
     log_path = audit.default_log_path()
     mode = detect_mode(ci_flag, os.environ)
-    with _failures_recorded(
-        log_path, "scan", package_manager, target, mode, interrupted="nothing was installed"
-    ):
+    with _failures_recorded(log_path, "scan", package_manager, target, mode):
         config = load_config(config_path)
         policy = load_policy(policy_path)
         python = None
@@ -290,9 +292,13 @@ def _warn_summary(report) -> str:
     ]
     package, by = report["package"], report["decision"]["decided_by"]
     # There is no ``package`` if it was installed before. Then the Warn is about a dependency.
-    if by is None or (package is not None and by["name"] == package["name"]):
+    is_own = by is None or (package is not None and by["name"] == package["name"])
+    if is_own and report["decision"]["rule_id"] != FILES_OF_ANOTHER_PACKAGE:
         warned.insert(0, {**package, "risk": report["risk"], "decision": report["decision"]})
-    lines = []
+    lines = [f"WARN: {line}" for line in conflict_lines(report["conflicts"] or ())]
+    if len(lines) > _WARN_SUMMARY_REASONS:
+        rest = len(lines) - _WARN_SUMMARY_REASONS
+        lines[_WARN_SUMMARY_REASONS:] = [f"WARN: {rest} more like these (see the report)"]
     for found in warned:
         risk = found["risk"]
         lines.append(
@@ -371,9 +377,7 @@ def install_npm(
     log_path = audit.default_log_path()
     project = Path.cwd()
     mode = detect_mode(ci_flag, os.environ)
-    with _failures_recorded(
-        log_path, "install", "npm", package, mode, interrupted="the install may be incomplete"
-    ):
+    with _failures_recorded(log_path, "install", "npm", package, mode) as progress:
         config = load_config(config_path)
         policy = load_policy(policy_path)
         if classify_target(package).kind == "local":
@@ -393,6 +397,7 @@ def install_npm(
             npm=npm,
             environ=os.environ,
         )
+        progress.may_have_installed = execute
         _pass_gate(report, installer, mode, execute, yes_warn)
 
     _record_and_emit(
@@ -440,8 +445,7 @@ def install_pip(
     """
     log_path = audit.default_log_path()
     mode = detect_mode(ci_flag, os.environ)
-    left = "the install may be incomplete" if execute else "nothing was installed"
-    with _failures_recorded(log_path, "install", "pip", package, mode, interrupted=left):
+    with _failures_recorded(log_path, "install", "pip", package, mode) as progress:
         started = time.perf_counter()
         config = load_config(config_path)
         policy = load_policy(policy_path)
@@ -450,14 +454,30 @@ def install_pip(
         spec = parse_spec(package)
         python = find_environment(python_path, os.environ)
         # Checked before the scan, so a Python that cannot be installed into fails fast.
-        folders = find_package_folders(python, os.environ) if execute else None
+        folders = find_package_folders(python, os.environ, to_install=execute)
+        before = read_installed_packages(folders, python)
         timeout_s = config.limits.pip_timeout_s
         _say(f"Asking pip what {spec} needs ...")
         plan = plan_install(spec, python, environ=os.environ, timeout_s=timeout_s)
         scans = _scan_with_progress(spec, plan, python, config, policy, mode)
-        elapsed_ms = int((time.perf_counter() - started) * 1000)
-        report = build_tree_report(spec, plan, scans, config, policy, mode, duration_ms=elapsed_ms)
-        installer = PipInstaller(plan, scans, python, folders, timeout_s, os.environ, _say)
+        planned = {package.name for package in plan.packages}
+        conflicts = find_conflicts(
+            [(scan.package, scan.files) for scan in scans],
+            functools.partial(folders.owners, besides=planned),
+        )
+        report = build_tree_report(
+            spec,
+            plan,
+            scans,
+            config,
+            policy,
+            mode,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            installed=before,
+            conflicts=conflicts,
+        )
+        installer = PipInstaller(plan, scans, python, folders, before, timeout_s, os.environ, _say)
+        progress.may_have_installed = execute
         _pass_gate(report, installer, mode, execute, yes_warn)
 
     _record_and_emit(

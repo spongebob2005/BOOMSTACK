@@ -251,7 +251,7 @@
   "limitations": [
     "The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
     "No machine-learning model is used in this version: the score comes from rules and plugins only.",
-    "Each of the 4 packages of this install was scanned on its own. What they do together was not looked at.",
+    "Each of the 4 packages of this install was scanned on its own. They were compared for files that one would change of another, not for what they do together.",
     "Packages that are used, but were installed before, were not scanned: sample-old.",
     "Not everything was checked in: sample-gone@1.0.",
     "Nothing was installed: scan only downloads and reads the package.",
@@ -510,5 +510,7 @@
   ],
   "already_installed": [
     "sample-old"
-  ]
+  ],
+  "replaced": [],
+  "conflicts": []
 }

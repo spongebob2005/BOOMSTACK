@@ -175,19 +175,62 @@ def test_what_changes_while_the_scan_runs_is_not_installed_unseen(run, pypi, mon
 
 
 @needs_pip
-def test_a_copy_from_elsewhere_that_pip_would_keep_is_an_alarm(run, pypi, monkeypatch):
+def test_nothing_is_installed_if_somebody_else_did_so_meanwhile(run, pypi, monkeypatch):
     pypi.publish("app")
     scans = commands.scan_plan
 
     def scan_then_install(*args, **kwargs):
         done = scans(*args, **kwargs)
-        install_by_hand(pypi.packages, "app", "1.0")
+        install_by_hand(pypi.packages, "other", "1.0")
         return done
 
     monkeypatch.setattr(commands, "scan_plan", scan_then_install)
     done = run("app", "--execute")
-    assert done.exit_code == 5
-    assert "Integrity alarm: pip kept another file than the scanned one for app" in done.stdout
+    assert (done.exit_code, done.stdout) == (5, "")
+    assert "nothing was installed, because other changed after pip had made its plan" in done.stderr
+    assert pypi.installed() == ["other-1.0.dist-info"]
+
+
+@needs_pip
+def test_a_package_that_writes_over_files_of_another_one_is_a_warn(run, pypi):
+    pypi.publish("app", "helper", files={"app.py": b"X = 1\n", "helper.py": b"X = 2\n"})
+    pypi.publish("helper")
+    done = run("app", "--json")
+    report = json.loads(done.stdout)
+    [found] = report["conflicts"]
+    assert {found.pop("name"), found.pop("other")} == {"app", "helper"}
+    assert found == {"version": "1.0", "what": "module helper", "count": 1}
+    assert (done.exit_code, report["decision"]["rule_id"]) == (3, "files-of-another-package")
+    assert report["dependencies"][0]["decision"]["action"] == "allow"
+    assert (run("app", "--execute").exit_code, pypi.installed()) == (3, [])
+    assert (run("app", "--execute", "--ci", "--yes-warn").exit_code, pypi.installed()) == (4, [])
+    assert run("app", "--execute", "--yes-warn").exit_code == 0
+    assert len(pypi.installed()) == 2
+
+
+@needs_pip
+def test_the_same_for_a_package_that_is_there(run, pypi):
+    pypi.publish("helper")
+    assert run("helper", "--execute").exit_code == 0
+    pypi.publish("app", files={"app.py": b"X = 1\n", "helper.py": b"X = 2\n"})
+    done = run("app")
+    assert done.exit_code == 3
+    assert "Conflicts: app@1.0 and helper both have the module helper, with" in done.stdout
+    assert (pypi.packages / "helper.py").read_bytes() == b"ANSWER = 42\n"
+
+
+@needs_pip
+def test_a_version_that_is_replaced_is_named(run, pypi):
+    pypi.publish("helper")
+    assert run("helper", "--execute").exit_code == 0
+    pypi.publish("app", "helper>=2")
+    pypi.publish("helper", version="2.0")
+    done = run("app", "--execute", "--json")
+    assert done.exit_code == 0, done.output
+    report = json.loads(done.stdout)
+    assert report["replaced"] == [{"name": "helper", "from": "1.0", "to": "2.0"}]
+    assert report["conflicts"] == []
+    assert pypi.installed() == ["app-1.0.dist-info", "helper-2.0.dist-info"]
 
 
 @needs_pip
@@ -280,7 +323,9 @@ def world(monkeypatch, tmp_path):
         return InstallPlan(tuple(scan.package for scan in World.scans), (), "pip 26.3")
 
     monkeypatch.setattr(commands, "find_environment", lambda path, environ: python)
-    monkeypatch.setattr(commands, "find_package_folders", lambda *args: PackageFolders(()))
+    monkeypatch.setattr(
+        commands, "find_package_folders", lambda *args, **kwargs: PackageFolders(())
+    )
     monkeypatch.setattr(commands, "plan_install", plan)
     monkeypatch.setattr(commands, "scan_plan", lambda *args, **kwargs: World.scans)
     monkeypatch.setattr(pip_install, "install_with_report", install)
@@ -354,6 +399,25 @@ def test_only_the_dependency_is_named_if_the_package_itself_is_fine(run, world, 
     assert "WARN: odd@1.0" in asked
 
 
+def test_the_question_names_packages_with_the_same_files(run, world, monkeypatch):
+    monkeypatch.setattr(commands, "_interactive", lambda: True)
+    same = [
+        dataclasses.replace(scanned(name), files={"module x": name})
+        for name in ("app", "a", "b", "c", "d", "e")
+    ]
+    world.scans = tuple(same[:2])
+    asked = run("app", "--execute", input="n\n").stderr
+    assert asked.count("WARN: ") == 1
+    assert "WARN: a@1.0 and app both have the module x, with different content\nInstall" in asked
+    assert world.installs == 0
+
+    world.scans = (*same, WARN("odd"))
+    asked = run("app", "--execute", input="y\n").stderr
+    assert "WARN: 1 more like these (see the report)\nWARN: odd@1.0" in asked
+    assert asked.count("WARN: ") == 6
+    assert world.installs == 1
+
+
 def test_a_warn_for_what_an_installed_package_still_needs(run, world, monkeypatch):
     monkeypatch.setattr(commands, "_interactive", lambda: True)
     world.scans = (WARN("odd"),)
@@ -416,8 +480,10 @@ def test_without_an_environment_nothing_is_guessed(run, monkeypatch, audit_log):
 
 
 def test_a_python_that_cannot_be_installed_into_is_refused_before_the_scan(run, world, monkeypatch):
-    def refuse(*args):
-        raise InstallError("it belongs to the operating system", "usage")
+    def refuse(*args, to_install):
+        if to_install:
+            raise InstallError("it belongs to the operating system", "usage")
+        return PackageFolders(())
 
     monkeypatch.setattr(commands, "find_package_folders", refuse)
     assert run("app").exit_code == 0
@@ -433,7 +499,7 @@ def test_a_python_that_cannot_be_installed_into_is_refused_before_the_scan(run, 
     [
         (InstallError("pip found no way", "tool"), 5, "boomstack: pip found no way"),
         (RuntimeError("a bug"), 1, "internal error: RuntimeError: a bug"),
-        (KeyboardInterrupt(), 1, "interrupted; "),
+        (KeyboardInterrupt(), 1, "interrupted; nothing was installed"),
     ],
 )
 def test_a_run_without_a_report_leaves_an_event(
@@ -446,11 +512,20 @@ def test_a_run_without_a_report_leaves_an_event(
     done = run("app", *(["--execute"] if execute else []))
     assert (done.exit_code, done.stdout) == (exit_code, "")
     assert message in done.stderr
-    if isinstance(error, KeyboardInterrupt):
-        left = "the install may be incomplete" if execute else "nothing was installed"
-        assert left in done.stderr
     [event] = events(audit_log)
     assert (event["exit_code"], event["package_manager"]) == (exit_code, "pip")
+
+
+def test_an_interrupted_install_may_be_incomplete(run, world, monkeypatch, audit_log):
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pip_install, "install_with_report", interrupted)
+    assert run("app").exit_code == 0
+    done = run("app", "--execute")
+    assert (done.exit_code, done.stdout) == (1, "")
+    assert "interrupted; the install may be incomplete" in done.stderr
+    assert events(audit_log)[-1]["error"] == "KeyboardInterrupt"
 
 
 def test_the_named_python_is_used(run, world, monkeypatch):

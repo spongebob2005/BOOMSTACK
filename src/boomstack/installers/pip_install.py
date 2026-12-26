@@ -63,7 +63,8 @@ class PipInstaller:
     plan: InstallPlan
     scans: Sequence[PackageScan]  # of every package in the plan
     python: PythonEnvironment
-    folders: PackageFolders | None  # not needed for a dry run
+    folders: PackageFolders
+    before: Installed  # what was there when pip made the plan
     timeout_s: int
     environ: Mapping[str, str]
     say: Callable[[str], None]  # tells the person what goes on
@@ -94,11 +95,16 @@ class PipInstaller:
         )
 
     def install(self) -> InstallExecution:
-        if self.folders is None or not self.plan.packages:
+        if not self.plan.packages:
             raise InstallError("there is nothing that pip could install", "tool")
-        before = _read(self.folders)
-        if before is None:
-            raise InstallError(f"the packages of {self.python.python} cannot be read", "tool")
+        before = read_installed_packages(self.folders, self.python)
+        if meanwhile := changed(self.before, before):
+            # Scans take minutes. The plan leaves out what was there, in a version that fitted.
+            raise InstallError(
+                f"nothing was installed, because {named(meanwhile)} changed after pip had made its "
+                "plan: run the command again",
+                "tool",
+            )
         execution = self._execution(str(self.python.python), attempted=True, detail="")
         count = len(self.plan.packages)
         self.say(f"Installing {count} {'package' if count == 1 else 'packages'} ...")
@@ -154,6 +160,14 @@ class PipInstaller:
             f"Installed {what} into {self.python.root or self.python.python}, only from the files "
             "that were scanned. Wheels have no install scripts, and pip could not build anything.",
         )
+
+
+def read_installed_packages(folders: PackageFolders, python: PythonEnvironment) -> Installed:
+    """What is installed. Raises ``InstallError`` if that cannot be read."""
+    installed = _read(folders)
+    if installed is None:
+        raise InstallError(f"the packages of {python.python} cannot be read", "tool")
+    return installed
 
 
 def _read(folders: PackageFolders) -> Installed | None:

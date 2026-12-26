@@ -4,12 +4,14 @@ import copy
 import functools
 import itertools
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
 
 from boomstack.config import load_config
 from boomstack.ecosystems.pypi.spec import parse_spec
+from boomstack.installers.conflicts import Conflict
 from boomstack.installers.plan import InstallPlan, PlannedPackage
 from boomstack.models import PackageIdentity
 from boomstack.policy.engine import ACTIONS, load_policy
@@ -27,7 +29,11 @@ from boomstack.report import (
 )
 from boomstack.scan import scan_of_installed, scan_without_result
 from boomstack.tree import PackageScan
-from boomstack.tree_report import NOTHING_TO_INSTALL, build_tree_report
+from boomstack.tree_report import (
+    FILES_OF_ANOTHER_PACKAGE,
+    NOTHING_TO_INSTALL,
+    build_tree_report,
+)
 from tests.fixtures.report_sample import TREE_SAMPLE_PATH, tree_sample_report
 from tests.unit.test_report import ROOT, STAGE_STATUSES, TOP_LEVEL
 
@@ -66,9 +72,17 @@ def scanned(name: str, action: str = "allow", score: float = 0.0, **changes) -> 
     return PackageScan(package, report | changes)
 
 
-def tree(*scans: PackageScan, kept: tuple[str, ...] = (), mode="developer") -> dict:
+def tree(
+    *scans: PackageScan,
+    kept: tuple[str, ...] = (),
+    mode="developer",
+    policy=POLICY,
+    **options,
+) -> dict:
     plan = InstallPlan(tuple(scan.package for scan in scans), kept, "pip 26.3")
-    return build_tree_report(ASKED, plan, scans, CONFIG, POLICY, mode, duration_ms=1234, now=NOW)
+    return build_tree_report(
+        ASKED, plan, scans, CONFIG, policy, mode, duration_ms=1234, now=NOW, **options
+    )
 
 
 def names(report: dict) -> list[str]:
@@ -124,6 +138,81 @@ def test_a_dependency_that_nobody_checked_is_not_allowed(mode, action):
     assert found["integrity_verified"] is False
     assert found["risk"]["band"] == "unknown"
     assert "Not everything was checked in: lost@1.0." in report["limitations"]
+
+
+# What the install does to other packages
+
+
+def conflict(name: str, other: str, count: int = 1) -> Conflict:
+    return Conflict(planned(name, requested=name == "app"), other, f"module {other}", count)
+
+
+@pytest.mark.parametrize("name", ["app", "one"])
+def test_an_allowed_package_with_files_of_another_one_is_a_warn(name):
+    report = tree(scanned("app"), scanned("one"), conflicts=[conflict(name, "two", 3)])
+    decision = report["decision"]
+    assert (decision["action"], decision["effective_action"]) == ("warn", "block")
+    assert decision["rule_id"] == FILES_OF_ANOTHER_PACKAGE
+    assert decision["decided_by"] == {"name": name, "version": "1.0"}
+    assert decision["exception_id"] is None
+    assert report["exit_code"] == EXIT_WARN_NOT_CONFIRMED
+    assert report["conflicts"] == [
+        {"name": name, "version": "1.0", "other": "two", "what": "module two", "count": 3}
+    ]
+    [policy] = [stage for stage in report["stages"] if stage["id"] == "policy"]
+    assert policy["detail"] == f"warn by rule {FILES_OF_ANOTHER_PACKAGE} for {name}@1.0"
+    text = f"Conflicts: {name}@1.0 and two both have the module two and 2 other things, with"
+    assert text in render_text(report)
+    once = render_text(tree(scanned("app"), scanned("one"), conflicts=[conflict(name, "two")]))
+    assert f"{name}@1.0 and two both have the module two, with different content\n" in once
+
+
+@pytest.mark.parametrize("action", ["allow", "block"])
+def test_the_policy_decides_about_files_of_another_package_in_ci(action):
+    policy = replace(POLICY, ci_warn=action)
+    report = tree(scanned("app"), mode="ci", policy=policy, conflicts=[conflict("app", "two")])
+    assert report["decision"]["action"] == report["decision"]["effective_action"] == action
+    assert report["exit_code"] == EXIT_CODES[action]
+    by = None if action == "allow" else {"name": "app", "version": "1.0"}
+    assert report["decision"]["decided_by"] == by
+    assert len(report["conflicts"]) == 1
+
+
+@pytest.mark.parametrize("action", ["warn", "block"])
+def test_a_stricter_decision_stays_what_it_is(action):
+    report = tree(scanned("app"), scanned("one", action), conflicts=[conflict("app", "two")])
+    assert report["decision"]["action"] == action
+    assert report["decision"]["rule_id"] == "rule-for-one"
+    assert len(report["conflicts"]) == 1
+
+
+def test_replaced_versions_are_named():
+    installed = {"one": ("0.8", "0.9"), "other": ("3.0",)}
+    report = tree(scanned("app"), scanned("one"), installed=installed)
+    assert report["replaced"] == [{"name": "one", "from": "0.8, 0.9", "to": "1.0"}]
+    assert "Replaces:  one 0.8, 0.9 by 1.0\n" in render_text(report)
+    nothing = tree(scanned("app"), scanned("one"))
+    assert (nothing["replaced"], nothing["conflicts"]) == ([], [])
+    assert not any(word in render_text(nothing) for word in ("Replaces", "Conflicts"))
+
+
+def test_text_shows_only_the_first_of_many():
+    installed = {f"p{number}": ("0.9",) for number in range(40)}
+    scans = [scanned(name) for name in installed]
+    conflicts = [conflict(name, "x") for name in installed]
+    text = render_text(tree(scanned("app"), *scans, installed=installed, conflicts=conflicts))
+    assert text.count(" and x both have the module x") == text.count(" 0.9 by 1.0") < 40
+    assert text.count("more (use --json)") == 2
+
+
+def test_names_from_an_environment_are_untrusted():
+    hostile = Conflict(planned("one"), "two", "file a\x1b[31m\u202e", 1)
+    installed = {"one": ("1\x1b[2J",)}
+    text = render_text(
+        tree(scanned("app"), scanned("one"), conflicts=[hostile], installed=installed)
+    )
+    assert "\x1b" not in text
+    assert "\u202e" not in text
 
 
 # Scans that do not belong to the plan
@@ -240,8 +329,8 @@ def test_the_report_no_longer_says_that_dependencies_were_not_scanned():
     report = tree(app, scanned("one"))
     assert report["limitations"] == [
         *GENERAL_NOTES,
-        "Each of the 2 packages of this install was scanned on its own. What they do "
-        "together was not looked at.",
+        "Each of the 2 packages of this install was scanned on its own. They were compared for "
+        "files that one would change of another, not for what they do together.",
         SCAN_ONLY_NOTE,
         "Own.",
     ]

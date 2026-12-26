@@ -13,7 +13,7 @@ from __future__ import annotations
 import functools
 import os
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -27,6 +27,7 @@ from .config import Config
 from .deadline import Deadline
 from .ecosystems.pypi.spec import ProjectSpec
 from .ecosystems.pypi.target import PythonTarget
+from .installers.conflicts import Files, files_of
 from .installers.plan import InstallPlan, PlannedPackage
 from .models import Mode
 from .policy.engine import Policy
@@ -43,6 +44,7 @@ _GRACE_S = 90.0
 class PackageScan:
     package: PlannedPackage
     report: dict[str, Any]  # as from ``build_report``
+    files: Files = field(default_factory=dict)  # where they go; none if the scan has no result
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +86,7 @@ def scan_plan(
     settings = _Settings(
         asked, plan.installer, python, config, policy, mode, fetcher, advisories, now
     )
-    reports: dict[int, dict[str, Any]] = {}
+    scans: dict[int, PackageScan] = {}
     for index, answer in run_in_workers(
         _scan_one,
         settings,
@@ -94,18 +96,17 @@ def scan_plan(
         grace_s=_GRACE_S,
         deadline=Deadline(config.limits.tree_timeout_s),
     ):
+        package = plan.packages[index]
         if isinstance(answer, Failed):
-            package = plan.packages[index]
             asked_for = settings.asked_for(package)
             run = scan_without_result(
                 package, answer.reason, asked_for, config, policy, mode, now=now
             )
-            answer = build_report(run, config, policy)
-        reports[index] = answer
-        done(plan.packages[index])
-    return tuple(
-        PackageScan(package, reports[index]) for index, package in enumerate(plan.packages)
-    )
+            scans[index] = PackageScan(package, build_report(run, config, policy))
+        else:
+            scans[index] = PackageScan(package, *answer)
+        done(package)
+    return tuple(scans[index] for index in range(len(plan.packages)))
 
 
 @functools.cache
@@ -130,7 +131,10 @@ def _session(service: str) -> requests.Session:
     return session
 
 
-def _scan_one(settings: _Settings, package: PlannedPackage, seconds: float) -> dict[str, Any]:
+def _scan_one(
+    settings: _Settings, package: PlannedPackage, seconds: float
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """The report and the files of ``PackageScan``."""
     config = settings.config
     deadline = Deadline(config.limits.scan_timeout_s, at_most=seconds)
     fetcher = settings.fetcher or default_fetcher(config, "pip", deadline, _session("index"))
@@ -148,4 +152,6 @@ def _scan_one(settings: _Settings, package: PlannedPackage, seconds: float) -> d
         deadline=deadline,
         now=settings.now,
     )
-    return build_report(run, config, settings.policy, seconds=seconds)
+    contents = run.acquisition.contents
+    files = {} if contents is None else files_of(contents)
+    return build_report(run, config, settings.policy, seconds=seconds), files

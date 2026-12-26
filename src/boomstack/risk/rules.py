@@ -14,7 +14,7 @@ configuration (``[risk.rules]``).
 | startup_runs_hidden_code | Python code that runs at every start of Python is hidden |
 | build_or_startup_uses_network | code that the build or any start of Python runs uses the network |
 | build_names_startup_file | code that the build runs names a file that Python runs at its start |
-| encoded_eval_same_file | one file carries a base64 payload and runs strings as code |
+| encoded_eval_same_file | one file carries an encoded payload and runs strings as code |
 | integrity_mismatch | the downloaded bytes differ from the registry's record |
 
 Python code counts as hidden if it hides names or text, or if one file carries an encoded payload
@@ -133,7 +133,7 @@ def fired_rules(
     if payload_files & eval_files:
         fire(
             "encoded_eval_same_file",
-            "a file carries a base64 payload and runs strings as code: "
+            "a file carries an encoded payload and runs strings as code: "
             + _some(payload_files & eval_files),
         )
     return hits

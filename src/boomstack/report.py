@@ -19,7 +19,7 @@ import base64
 import json
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -138,6 +138,8 @@ def build_report(
         "duration_ms": run.duration_ms,
         "dependencies": None,  # not looked at, which an empty list would not say
         "already_installed": None,
+        "replaced": None,
+        "conflicts": None,
     }
 
 
@@ -729,6 +731,7 @@ _MAX_DEPENDENCY_REASONS = 3
 _LINE_WIDTH = 100
 _STRONGEST_ALGORITHMS = ("sha512", "sha384", "sha256", "sha1")
 _INDENT = " " * 11
+_NEXT_LINE = f"\n{_INDENT}"
 
 # Colours are ANSI names, so they follow the user's terminal theme. They only ever wrap
 # BoomStack's own words; package text is escaped and never styled.
@@ -822,7 +825,32 @@ def _dependency_lines(
         lines.extend(f"{_INDENT}- {s(reason)}" for reason in reasons)
     if len(stopped) > _MAX_TERMINAL_FINDINGS:
         lines.append(f"  ... and {len(stopped) - _MAX_TERMINAL_FINDINGS} more (use --json)")
+    if replaced := report["replaced"]:
+        changes = [f"{s(r['name'])} {s(r['from'])} by {s(r['to'])}" for r in replaced]
+        lines.append(f"Replaces:  {_first(changes)}")
+    if conflicts := report["conflicts"]:
+        lines.append(f"Conflicts: {_first(conflict_lines(conflicts), _NEXT_LINE)}")
     return lines
+
+
+def conflict_lines(conflicts: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Which packages would change what others brought, as text for a terminal."""
+    s = terminal_safe
+    lines = []
+    for found in conflicts:
+        more = found["count"] - 1
+        others = f" and {_plural(more, 'other thing', 'other things')}" if more else ""
+        lines.append(
+            f"{s(found['name'])}@{s(found['version'])} and {s(found['other'])} both have the "
+            f"{s(found['what'])}{others}, with different content"
+        )
+    return lines
+
+
+def _first(lines: Sequence[str], between: str = ", ") -> str:
+    rest = len(lines) - _MAX_TERMINAL_FINDINGS
+    more = [f"{rest} more (use --json)"] if rest > 0 else []
+    return between.join([*lines[:_MAX_TERMINAL_FINDINGS], *more])
 
 
 def _command_line(manager: str, install: dict[str, Any]) -> str:

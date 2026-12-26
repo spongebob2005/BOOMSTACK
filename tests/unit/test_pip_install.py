@@ -42,9 +42,15 @@ def scanned(package: PlannedPackage, **changes) -> PackageScan:
     return PackageScan(package, {"package": read | changes})
 
 
-def installer(plan, python, folders, environ=os.environ, timeout_s=120) -> PipInstaller:
+NOWHERE = PackageFolders(())
+
+
+def installer(
+    plan, python, folders=NOWHERE, environ=os.environ, timeout_s=120, before=None
+) -> PipInstaller:
     scans = [scanned(package) for package in plan.packages]
-    return PipInstaller(plan, scans, python, folders, timeout_s, environ, lambda text: None)
+    before = {} if before is None else before
+    return PipInstaller(plan, scans, python, folders, before, timeout_s, environ, lambda text: None)
 
 
 # With a real pip
@@ -77,7 +83,8 @@ def plan_and_install(environment, monkeypatch):
             plan = plan_install(parse_spec(spec), python, environ=os.environ, timeout_s=120)
             folders = find_package_folders(python, os.environ)
             meanwhile()
-            return installer(plan, python, folders).install()
+            # Too late to be noticed before pip is started.
+            return installer(plan, python, folders, before=folders.read()).install()
 
     return run
 
@@ -265,9 +272,9 @@ def test_nothing_is_run_for_a_package_that_could_change_the_requirements(changes
     with pytest.raises(InstallError, match="refusing to install an unexpected package"):
         requirement(plan.packages[0])
     with pytest.raises(InstallError):
-        installer(plan, PYTHON, PackageFolders(())).install()
+        installer(plan, PYTHON).install()
     with pytest.raises(InstallError):
-        installer(plan, PYTHON, None).planned()
+        installer(plan, PYTHON).planned()
 
 
 def _must_not_run(*args, **kwargs):
@@ -291,7 +298,7 @@ def test_a_file_that_the_scan_did_not_check_is_never_installed(changes, monkeypa
     good = dataclasses.replace(PACKAGE, name="good", requested=False)
     scans = [scanned(good), scanned(PACKAGE, **changes)]
     plan = InstallPlan((good, PACKAGE), (), "pip 26.3")
-    pip = PipInstaller(plan, scans, PYTHON, PackageFolders(()), 60, {}, print)
+    pip = PipInstaller(plan, scans, PYTHON, NOWHERE, {}, 60, {}, print)
     assert pip.obstacle == "the file that pip would install was not checked for demo==1.0"
     for execute in (True, False):
         outcome = gate("allow", True, pip, execute=execute)
@@ -305,7 +312,7 @@ def test_a_scan_without_a_package_checked_nothing():
 
 def test_a_dry_run_shows_the_files_and_starts_nothing(monkeypatch):
     monkeypatch.setattr(pip_install, "install_with_report", _must_not_run)
-    planned = installer(PLAN, PYTHON, None).planned()
+    planned = installer(PLAN, PYTHON).planned()
     assert (planned.attempted, planned.exit_code, planned.detail) == (False, None, "dry run")
     assert planned.argv[:2] == ("pip", "install")
     assert planned.requirements == (requirement(PACKAGE),)
@@ -314,13 +321,11 @@ def test_a_dry_run_shows_the_files_and_starts_nothing(monkeypatch):
 def test_nothing_is_needed_for_an_empty_plan(monkeypatch):
     monkeypatch.setattr(pip_install, "install_with_report", _must_not_run)
     empty = InstallPlan((), ("demo",), "pip 26.3")
-    pip = installer(empty, PYTHON, PackageFolders(()))
+    pip = installer(empty, PYTHON)
     assert not pip.needed
-    assert installer(PLAN, PYTHON, None).needed
+    assert installer(PLAN, PYTHON).needed
     with pytest.raises(InstallError, match="nothing that pip could install"):
         pip.install()
-    with pytest.raises(InstallError, match="nothing that pip could install"):
-        installer(PLAN, PYTHON, None).install()
 
 
 class Folders:
@@ -340,6 +345,22 @@ def test_nothing_is_installed_if_the_environment_cannot_be_read(monkeypatch):
     monkeypatch.setattr(pip_install, "install_with_report", _must_not_run)
     with pytest.raises(InstallError, match="cannot be read"):
         installer(PLAN, PYTHON, Folders(None)).install()
+
+
+@pytest.mark.parametrize(
+    ("before", "now", "named"),
+    [
+        ({}, {"other": ("1.0",)}, "other"),
+        ({"other": ("1.0",)}, {}, "other"),
+        ({"other": ("1.0",), "b": ("1",)}, {"other": ("2.0",)}, "b, other"),
+        ({"other": ("1.0",)}, {"other": ("1.0", "1.0")}, "other"),
+    ],
+)
+def test_a_plan_for_another_environment_is_not_installed(monkeypatch, before, now, named):
+    monkeypatch.setattr(pip_install, "install_with_report", _must_not_run)
+    message = f"nothing was installed, because {named} changed after pip had made its plan"
+    with pytest.raises(InstallError, match=message):
+        installer(PLAN, PYTHON, Folders(now), before=before).install()
 
 
 def ends_with(returncode, stderr=b"", report=None):
@@ -408,7 +429,7 @@ def test_what_the_person_is_told(monkeypatch):
     assert note.startswith(f"Installed 1 package into {Path('/env')}, only from the files")
     two = InstallPlan((PACKAGE, dataclasses.replace(PACKAGE, name="b")), (), "pip 26.3")
     system = dataclasses.replace(PYTHON, root=None)
-    pip = dataclasses.replace(installer(two, system, None), say=said.append)
+    pip = dataclasses.replace(installer(two, system), say=said.append)
     [note] = pip.installed_notes(done)
     assert note.startswith(f"Installed 2 packages into {system.python}, ")
     assert pip.left_behind() == (f"Remove these packages from {system.python} before you use it.")

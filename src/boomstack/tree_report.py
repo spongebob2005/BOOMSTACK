@@ -6,17 +6,20 @@ because the one that was asked for can be harmless itself.
 
 The report keeps the form of a scan report. ``package``, ``findings``, ``risk`` and ``stages`` are
 about the package that was asked for, ``decision`` is about all of them, and ``dependencies`` has
-what was found in the others.
+what was found in the others. ``replaced`` and ``conflicts`` say what the install would do to
+packages that are there, and to each other.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any
 
 from .config import Config
 from .ecosystems.pypi.spec import ProjectSpec
+from .installers.conflicts import Conflict
 from .installers.plan import InstallPlan
 from .models import Action, Mode
 from .policy.engine import ACTIONS, Policy, strictness
@@ -32,6 +35,9 @@ from .tree import PackageScan
 
 # In place of the rule of the policy when there is no package that it could be asked about.
 NOTHING_TO_INSTALL = "nothing-to-install"
+# The same for a Warn that no package has by itself: it takes two.
+FILES_OF_ANOTHER_PACKAGE = "files-of-another-package"
+_NONE_INSTALLED: Mapping[str, Sequence[str]] = MappingProxyType({})
 
 _RISK_OF_A_DEPENDENCY = (
     "score",
@@ -52,9 +58,14 @@ def build_tree_report(
     mode: Mode,
     *,
     duration_ms: int,
+    installed: Mapping[str, Sequence[str]] = _NONE_INSTALLED,
+    conflicts: Sequence[Conflict] = (),
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """``scans`` are those of ``scan_plan`` for ``plan``. Raises ``ValueError`` if they are not."""
+    """``scans`` are those of ``scan_plan`` for ``plan``. Raises ``ValueError`` if they are not.
+
+    ``installed`` has the versions of every project that was there when the plan was made.
+    """
     _require_all(plan, scans)
     main = next((scan.report for scan in scans if scan.package.requested), None)
     if main is None:
@@ -64,7 +75,8 @@ def build_tree_report(
         for note in main["limitations"]
         if note not in (*GENERAL_NOTES, ONE_PACKAGE_NOTE, SCAN_ONLY_NOTE)
     ]
-    decision, exit_code = _decide(main, scans)
+    on_conflict = policy.ci_warn if mode == "ci" else "warn"
+    decision, exit_code = _decide(main, scans, conflicts, on_conflict)
     others = [scan for scan in scans if not scan.package.requested]
     return {
         **main,
@@ -83,6 +95,21 @@ def build_tree_report(
             _dependency(scan) for scan in sorted(others, key=_strictest_first, reverse=True)
         ],
         "already_installed": list(plan.kept),
+        "replaced": [
+            {"name": package.name, "from": ", ".join(versions), "to": package.version}
+            for package in plan.packages
+            if (versions := installed.get(package.name))
+        ],
+        "conflicts": [
+            {
+                "name": conflict.package.name,
+                "version": conflict.package.version,
+                "other": conflict.other,
+                "what": conflict.what,
+                "count": conflict.count,
+            }
+            for conflict in conflicts
+        ],
     }
 
 
@@ -125,7 +152,12 @@ def _strictest_first(scan: PackageScan) -> tuple[int, bool, float]:
     return strictness(_action(scan)), scan.package.requested, scan.report["risk"]["score"]
 
 
-def _decide(main: dict[str, Any], scans: Sequence[PackageScan]) -> tuple[dict[str, Any], int]:
+def _decide(
+    main: dict[str, Any],
+    scans: Sequence[PackageScan],
+    conflicts: Sequence[Conflict],
+    on_conflict: Action,
+) -> tuple[dict[str, Any], int]:
     action, decided_by = "allow", None
     if scans:
         strictest = max(scans, key=_strictest_first)
@@ -134,6 +166,10 @@ def _decide(main: dict[str, Any], scans: Sequence[PackageScan]) -> tuple[dict[st
             decided_by = {"name": strictest.package.name, "version": strictest.package.version}
     else:
         decision = {**main["decision"], "rule_id": NOTHING_TO_INSTALL}
+    if action == "allow" and conflicts and on_conflict != "allow":
+        package = conflicts[0].package
+        action, decided_by = on_conflict, {"name": package.name, "version": package.version}
+        decision = {**decision, "rule_id": FILES_OF_ANOTHER_PACKAGE, "exception_id": None}
     effective, confirmed, exit_code = scan_outcome(action)
     return {
         **decision,
@@ -153,11 +189,11 @@ def _stages(
     elif by is None:
         detail = f"allow for each of {len(scans)} packages"
     else:
-        stopped = sum(1 for scan in scans if _action(scan) != "allow")
         detail = (
-            f"{decision['action']} by rule {decision['rule_id']} for {by['name']}@{by['version']}; "
-            f"{stopped} of {len(scans)} packages not allowed"
+            f"{decision['action']} by rule {decision['rule_id']} for {by['name']}@{by['version']}"
         )
+        if stopped := sum(1 for scan in scans if _action(scan) != "allow"):
+            detail += f"; {stopped} of {len(scans)} packages not allowed"
     return [
         {**stage, "detail": detail} if stage["id"] == "policy" else stage
         for stage in main["stages"]
@@ -168,8 +204,8 @@ def _notes(asked: ProjectSpec, plan: InstallPlan, scans: Sequence[PackageScan]) 
     notes = []
     if len(scans) > 1:
         notes.append(
-            f"Each of the {len(scans)} packages of this install was scanned on its own. "
-            "What they do together was not looked at."
+            f"Each of the {len(scans)} packages of this install was scanned on its own. They were "
+            "compared for files that one would change of another, not for what they do together."
         )
     if plan.requested is None:
         notes.append(f"{_was_installed(asked)}.")

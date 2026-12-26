@@ -232,7 +232,7 @@ def test_the_report_names_the_time_limit_that_ended_the_scan(
         advisories,
         NOW,
     )
-    report = tree._scan_one(settings, package, seconds)
+    report, _ = tree._scan_one(settings, package, seconds)
     [note] = [note for note in report["limitations"] if "The scan stopped at" in note]
     assert note.startswith(f"The scan stopped at {limit}, so")
     named = int(limit.split(" seconds")[0].rsplit(" ", 1)[1])
