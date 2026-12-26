@@ -49,6 +49,8 @@ TOP_LEVEL = [
     "limitations",
     "exit_code",
     "duration_ms",
+    "dependencies",
+    "already_installed",
 ]
 PACKAGE_KEYS = {
     "ecosystem",

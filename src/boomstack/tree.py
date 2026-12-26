@@ -143,4 +143,6 @@ def _scan_one(settings: _Settings, package: PlannedPackage, seconds: float) -> d
         deadline=deadline,
         now=settings.now,
     )
-    return build_report(run, config, settings.policy)
+    shortened = seconds < config.limits.scan_timeout_s
+    time_limit = "tree_timeout_s" if shortened else "scan_timeout_s"
+    return build_report(run, config, settings.policy, time_limit=time_limit)

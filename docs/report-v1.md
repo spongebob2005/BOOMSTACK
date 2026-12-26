@@ -2,8 +2,9 @@
 
 Sections 6 and 7 of the design document, kept in the repository next to the code that implements
 them (`src/boomstack/report.py`). The sample referred to below is
-[`samples/report-v1.sample.json`](../samples/report-v1.sample.json), rebuilt with
-`python -m tests.fixtures.report_sample`.
+[`samples/report-v1.sample.json`](../samples/report-v1.sample.json). A second one,
+[`samples/report-v1.tree.sample.json`](../samples/report-v1.tree.sample.json), is about a package with
+dependencies (6.10). Both are rebuilt with `python -m tests.fixtures.report_sample`.
 
 ## 6. JSON report contract: `boomstack.report/v1`
 
@@ -33,6 +34,8 @@ section populated).
 | `limitations` | string[] | Plain sentences to show as-is |
 | `exit_code` | integer | Same as the process exit code (6.8) |
 | `duration_ms` | integer | Whole run |
+| `dependencies` | array \| null | 6.10; the other packages that an install would add. Null if they were not looked at, which is not the same as an empty array. Reports written before this field was added do not have it |
+| `already_installed` | string[] \| null | 6.10; packages that would be used as they are, and were **not scanned**. Null like `dependencies` |
 
 ### 6.2 `package`
 
@@ -81,7 +84,7 @@ before it do not have that stage.)
 `action` (`"allow" | "warn" | "block"`), `rule_id`, `policy_version`, `policy_source` (`"builtin"` or the
 file path), `policy_sha256`, `exception_id` (string | null), `confirmed_by_user` (true/false for warn in an
 interactive session, null otherwise), `effective_action` (what happened after Warn handling: `"allow" |
-"block"`).
+"block"`), `decided_by` (`{ name, version }` | null: the package that the decision comes from, 6.10).
 
 ### 6.7 `install`
 
@@ -111,6 +114,37 @@ interactive session, null otherwise), `effective_action` (what happened after Wa
 - Label the thresholds as placeholders. `thresholds.calibrated` is false; never present a score as a
   measured probability or accuracy.
 - Never show unknown as safe. An incomplete scan has band `unknown`, which gets its own colour.
+
+### 6.10 A package with its dependencies
+
+An install adds a package and everything it needs, so all of them are scanned and there is one decision. In
+such a report `dependencies` is an array. The other fields keep their meaning:
+
+- `package`, `stages`, `features`, `plugins`, `findings` and `risk` are about the package that was asked for.
+- `decision` and `exit_code` are about **all** packages: the strictest decision of any of them. `rule_id` and
+  `exception_id` are those of the package named in `decided_by`, which is null if every package is allowed. If
+  several are equally strict, the package that was asked for is named, else the one with the highest score.
+  So a report can have a low `risk` and a Block: **show `decided_by` next to the verdict.**
+- `dependencies[]` has every other package that would be installed, the strictest decision first:
+
+| Field | Type | Notes |
+|---|---|---|
+| `name`, `version` | string | |
+| `tarball_url`, `integrity` | string | The file that would be installed, as in 6.2 |
+| `integrity_verified` | bool | False also if it was not downloaded |
+| `sha256` | string \| null | null if it was not downloaded |
+| `decision` | object | `{ action, rule_id, exception_id }` for this package alone |
+| `risk` | object | `{ score, band, complete, incomplete_reasons, rules_fired, reasons }`, as in 6.5. Show `reasons`: a rule can weigh more than all findings |
+| `findings` | array | As in 6.4, only those with `counted: true` |
+| `findings_total` | integer | How many there are; a scan of that package alone lists them all |
+| `limitations` | string[] | What applies to this package only |
+| `duration_ms` | integer | |
+
+- `already_installed` names packages that are installed before and would be kept. Nobody scanned them.
+- If the package that was asked for is installed already, `package` is null, the `resolution` stage is `ok`,
+  `risk.band` is `unknown` and the decision is about the dependencies that are new. If there are none either,
+  nothing would be installed: the decision is `allow` with the rule `nothing-to-install`. That is **not** a
+  statement about the package, and `limitations` says so.
 
 ## 7. Web tokens for the landing page (proposal; brand colours taken from the README badges)
 
@@ -190,7 +224,10 @@ text above leaves a choice:
   off is a `failed` stage with an `acquisition.out_of_time` finding (high), and an archive that was not
   read to its end has an `analysis.out_of_time` finding (info). When the analysis was cut off, the
   `features` stage is `warn` and its `detail` counts the files, or `failed` if it gave no result at all.
-  In every case `risk.complete` is false and `incomplete_reasons` names the time limit.
+  In every case `risk.complete` is false and `incomplete_reasons` names the time limit. All packages of an
+  install together have `limits.tree_timeout_s` seconds.
+- **A scan without a result.** With many packages, each scan is a process of its own. One that crashes, or that
+  has to be stopped, gives an `acquisition.not_finished` finding (high) and an incomplete scan. `sha256` is null then.
 - **Archives that tools read differently.** An `archive.invalid` finding (high) covers an archive that
   cannot be read, and one with entries that npm or pip could read differently from the scan, such as files
   after an empty or damaged block, or a path such as `package//package.json`. Its excerpt says what was

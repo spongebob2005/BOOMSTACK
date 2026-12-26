@@ -11,7 +11,7 @@ import pytest
 from boomstack import tree
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.advisories import Advisory, AdvisoryResult
-from boomstack.deadline import NO_DEADLINE, Deadline
+from boomstack.deadline import NO_DEADLINE, Deadline, OutOfTime
 from boomstack.ecosystems.pypi.spec import parse_spec
 from boomstack.installers.plan import InstallPlan, PlannedPackage
 from boomstack.policy.engine import load_policy
@@ -175,6 +175,39 @@ def test_packages_whose_turn_does_not_come_are_not_left_out(config):
     scans = scan(config, plan_of(WHEELS), index_with(WHEELS))
     assert actions(scans) == dict.fromkeys(WHEELS, "warn")
     assert not any(item.report["risk"]["complete"] for item in scans)
+
+
+@pytest.mark.parametrize(
+    ("seconds", "limit"),
+    [
+        (300, "its time limit of 300 seconds (limits.scan_timeout_s)"),
+        (
+            299.5,
+            "the time limit of 900 seconds for all packages together (limits.tree_timeout_s)",
+        ),
+    ],
+)
+def test_the_report_names_the_time_limit_that_ended_the_scan(config, monkeypatch, seconds, limit):
+    def out_of_time(*_):
+        raise OutOfTime
+
+    monkeypatch.setattr("boomstack.evaluate.run_extractor", out_of_time)
+    [package] = plan_of({"app": WHEELS["app"]}).packages
+    fetcher, advisories = index_with(WHEELS), StaticAdvisories()
+    settings = tree._Settings(
+        parse_spec("app"),
+        "pip 26.3",
+        TARGET,
+        config,
+        POLICY,
+        "developer",
+        fetcher,
+        advisories,
+        NOW,
+    )
+    report = tree._scan_one(settings, package, seconds)
+    [note] = [note for note in report["limitations"] if "The scan stopped at" in note]
+    assert note.startswith(f"The scan stopped at {limit}, so")
 
 
 def test_an_empty_plan_needs_no_scan(config, monkeypatch):

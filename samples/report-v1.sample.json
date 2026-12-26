@@ -496,7 +496,8 @@
     "policy_sha256": "ec23c9c4dd0628f39a902ba8a95b6cce41f9221640e5c80b4c77d1ce5e8edf2d",
     "exception_id": "reviewed-hook-present",
     "confirmed_by_user": null,
-    "effective_action": "block"
+    "effective_action": "block",
+    "decided_by": null
   },
   "install": null,
   "limitations": [
@@ -506,5 +507,7 @@
     "Nothing was installed: scan only downloads and reads the package."
   ],
   "exit_code": 4,
-  "duration_ms": 0
+  "duration_ms": 0,
+  "dependencies": null,
+  "already_installed": null
 }

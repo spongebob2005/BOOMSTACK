@@ -22,7 +22,13 @@ import requests
 
 from .acquisition.acquire import acquire_local, acquire_registry
 from .acquisition.fetch import Fetcher, RequestsFetcher
-from .acquisition.pipeline import Acquisition, LocalFileError, unfinished
+from .acquisition.pipeline import (
+    UNKNOWN,
+    Acquisition,
+    LocalFileError,
+    already_installed,
+    unfinished,
+)
 from .acquisition.pypi import acquire_local_pypi, acquire_planned, acquire_pypi
 from .advisories import AdvisoryCache, AdvisoryLookup, OsvClient, default_cache_path
 from .config import Config
@@ -226,6 +232,22 @@ def scan_without_result(
     acquisition = unfinished(PackageIdentity("pip", package.name, package.version, PYPI), reason)
     evaluation = evaluate(acquisition, config, policy, mode, now=now)
     target = _planned_target(package, asked)
+    return ScanRun(target, mode, now, now, 0, 0, acquisition, evaluation)
+
+
+def scan_of_installed(
+    asked: ProjectSpec,
+    config: Config,
+    policy: Policy,
+    mode: Mode,
+    *,
+    now: datetime | None = None,
+) -> ScanRun:
+    """For a package that is there already, so that nothing is downloaded: nobody looked at it."""
+    now = now or datetime.now(UTC)
+    acquisition = already_installed(PackageIdentity("pip", asked.name, UNKNOWN, PYPI))
+    evaluation = evaluate(acquisition, config, policy, mode, now=now)
+    target = Target("registry", str(asked), None)
     return ScanRun(target, mode, now, now, 0, 0, acquisition, evaluation)
 
 
