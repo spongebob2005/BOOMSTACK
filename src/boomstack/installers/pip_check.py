@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +21,7 @@ from ..ecosystems.pypi.environment import PythonEnvironment
 from ..ecosystems.pypi.spec import canonical_name, canonical_version, is_valid_name
 from ..models import PostCheck
 from ..untrusted import parse_json
+from .conflicts import Owner, read_record
 from .gate import InstallError
 from .pip import pip_variables
 from .pip_plan import read_installed
@@ -28,6 +29,7 @@ from .plan import InstallPlan, PlannedPackage
 
 _TIMEOUT_S = 60
 _MAX_NAMED = 3
+_MAX_RECORD_BYTES = 32 * 1024 * 1024  # of a package with 15,000 files it has 2 MB
 
 # Where pip installs to, worked out as pip does, and whether pip would refuse to.
 _QUESTION = """
@@ -54,6 +56,12 @@ class PackageFolders:
     def read(self) -> Installed:
         """What is installed. Raises ``OSError`` if a folder cannot be read."""
         found: dict[str, list[str]] = {}
+        for _, name, version in self._projects():
+            found.setdefault(name, []).append(version)
+        return {name: tuple(sorted(versions)) for name, versions in found.items()}
+
+    def _projects(self) -> Iterator[tuple[Path, str, str]]:
+        """Every folder with metadata, with the project and version in its name."""
         for path in self.paths:
             try:
                 names = os.listdir(path)
@@ -61,8 +69,26 @@ class PackageFolders:
                 continue  # pip makes it when it is needed
             for name in names:
                 if (project := _installed(name)) is not None:
-                    found.setdefault(project[0], []).append(project[1])
-        return {name: tuple(sorted(versions)) for name, versions in found.items()}
+                    yield path / name, *project
+
+    def owners(self, places: Collection[str], besides: Collection[str]) -> dict[str, Owner]:
+        """Which of ``places`` belong to a project that is installed, but not to ``besides``.
+
+        A package without a list of its files is passed over. Raises ``OSError`` like ``read``.
+        """
+        found: dict[str, Owner] = {}
+        for folder, project, _ in self._projects():
+            if project in besides:
+                continue
+            try:
+                with (folder / "RECORD").open("rb") as stream:
+                    record = stream.read(_MAX_RECORD_BYTES)
+            except OSError:
+                continue
+            for place, digest in read_record(record.decode("utf-8", "replace")).items():
+                if place in places:
+                    found[place] = (project, digest)
+        return found
 
 
 def _installed(name: str) -> tuple[str, str] | None:
@@ -79,8 +105,11 @@ def _installed(name: str) -> tuple[str, str] | None:
     return (canonical_name(project), version) if is_valid_name(project) else None
 
 
-def find_package_folders(python: PythonEnvironment, environ: Mapping[str, str]) -> PackageFolders:
-    """Where pip would install to. Raises ``InstallError`` if it may not, or there is no answer.
+def find_package_folders(
+    python: PythonEnvironment, environ: Mapping[str, str], *, to_install: bool = True
+) -> PackageFolders:
+    """Where pip would install to. Raises ``InstallError`` if there is no answer, or if pip may not
+    and that is what the answer is for.
 
     This starts the Python with all that is installed in it, as the pip that is run next does.
     """
@@ -103,7 +132,7 @@ def find_package_folders(python: PythonEnvironment, environ: Mapping[str, str]) 
         raise problem from exc
     if completed.returncode != 0 or not folders or not all(f.is_absolute() for f in folders):
         raise problem
-    if managed:
+    if managed and to_install:
         raise InstallError(
             f"{python.python} belongs to the operating system, which manages its packages: make a "
             "virtual environment and activate it, or name it with --python PATH",
@@ -155,7 +184,7 @@ def confirm(
         what = f"{package.name}=={package.version} is"
     else:
         what = f"all {len(wanted)} packages are"
-    return PostCheck("passed", detail=f"{what} in place, and nothing else has changed")
+    return PostCheck("passed", detail=f"{what} in place, and no other package has changed")
 
 
 def _is_same_file(installed: PlannedPackage, planned: PlannedPackage | None) -> bool:

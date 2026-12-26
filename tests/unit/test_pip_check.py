@@ -227,11 +227,11 @@ def test_the_mark_of_the_system_counts_outside_a_virtual_environment(
 def test_an_install_of_the_scanned_files_passes():
     check = confirm(PLAN, pip_report(APP, HELPER), BEFORE, AFTER)
     assert check.status == "passed"
-    assert check.detail == "all 2 packages are in place, and nothing else has changed"
+    assert check.detail == "all 2 packages are in place, and no other package has changed"
     one = InstallPlan((APP,), (), "pip 26.3")
     check = confirm(one, pip_report(APP), BEFORE, {**BEFORE, "app": ("1.0",)})
     assert check.status == "passed"
-    assert check.detail == "app==1.0 is in place, and nothing else has changed"
+    assert check.detail == "app==1.0 is in place, and no other package has changed"
 
 
 def test_versions_are_compared_by_what_they_mean():
