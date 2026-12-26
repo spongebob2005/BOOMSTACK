@@ -5,6 +5,8 @@
 > to the scanner. They are not a detection rate, precision or false-positive rate, and other packages can
 > give other results. The weights and thresholds are uncalibrated placeholders.
 
+## Single files
+
 On 25 December 2026, the code of 278 files of 140 widely used projects was analysed: 140 wheels and 138
 source distributions, each the newest at the time. Nothing was installed, built or run. The table counts
 the decision that the default policy gives for what is in the file. The lookups that need the network
@@ -18,6 +20,34 @@ the decision that the default policy gives for what is in the file. The lookups 
 No file made the scanner fail. The three wheels are `coverage`, `setuptools` and `twisted`. Source
 distributions warn more often for two reasons: building one runs its code, and most of them bring their
 tests, which contain what tests need, such as broken files and archives.
+
+## Installs with everything they add
+
+`install pip` scans every package that pip would add, and one Warn holds up the whole install. On
+26 December 2026, pip 26.3 was asked what each of the 200 most downloaded projects on PyPI adds to an empty
+environment (Windows, Python 3.12), and each of those files was scanned as in an install, lookups included.
+Nothing was installed.
+
+| | Allow | Warn | Block | Refused |
+|---|---|---|---|---|
+| Files | 208 | 5 | 0 | |
+| Installs | 186 | 13 | 0 | 1 |
+
+`uvloop` is refused because it has no wheel for Windows. No scan was incomplete. The five files:
+
+| Wheel | Score | Installs with a Warn | What is reported |
+|---|---|---|---|
+| `numpy` 2.5.5 | 0.60 | `numpy`, `contourpy`, `matplotlib`, `pandas`, `pymupdf`, `scikit-learn`, `scipy` | A test file, `_core/tests/test_multiarray.py`, has stored pickles and also runs strings as code (`encoded_eval_same_file`) |
+| `coverage` 7.18.0 | 0.66 | `coverage`, `pytest-cov` | A `.pth` file, see below |
+| `execnet` 2.1.2 | 0.59 | `execnet`, `pytest-xdist` | It runs code that it receives over a connection (`code.remote_code`), which is its purpose |
+| `pywin32` 312 | 0.43 | `mcp` | A `.pth` file that runs code whenever Python starts |
+| `setuptools` 84.2.1 | 0.66 | `setuptools` | A `.pth` file, see below |
+
+The Warn for `numpy` is a false alarm: its pickles only make small objects of its own classes. It stays,
+because the scanner cannot tell those from pickles of the same kind with code stored in them as numbers, and
+a command is short. After reading the reasons, accept such a Warn at the prompt or with `--yes-warn`, or
+waive the signal (here `obf.base64_payload`) for that one version with an
+[exception in a policy file](../README.md#packages-in-a-policy-file).
 
 ## Why harmless packages get a warning
 
@@ -52,7 +82,8 @@ file at a time, without the download:
 | `transformers` 5.27.1 | 53 MB | 178 s | 0.9 GB |
 | `torch` 2.16.0 | 55 MB | 232 s | 1.1 GB |
 
-A scan ends after 300 seconds, so the scanner reads at most 60 MB of code (`max_code_total_mb` in
-`src/boomstack/defaults.toml`). A package with more, such as `kubernetes` (70 MB) or
+A scan ends after 300 seconds and 5 more for every megabyte of Python code, so that a slower computer can
+finish a large package too. The scanner reads at most 60 MB of code (`max_code_total_mb` in
+`src/boomstack/defaults.toml`), which makes 600 seconds the longest. A package with more, such as `kubernetes` (70 MB) or
 `google-cloud-aiplatform` (87 MB), gets an incomplete scan and with that a warning. The same happens to a
 smaller one on a computer that is too slow for it.

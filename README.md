@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Inspect packages before they reach your environment.</strong><br>
-  A Python CLI that scans npm and PyPI packages without running them, and installs an npm package only if the policy allows.
+  A Python CLI that scans npm and PyPI packages without running them, and installs them only if the policy allows.
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/status-prototype-FF5A1F" alt="Status: prototype">
   <img src="https://img.shields.io/badge/CLI-Click-4B5563" alt="CLI built with Click">
   <a href="https://www.npmjs.com/"><img src="https://img.shields.io/badge/npm-supported-CB3837?logo=npm&amp;logoColor=white" alt="npm supported"></a>
-  <a href="https://pypi.org/"><img src="https://img.shields.io/badge/PyPI-scan%20only-3775A9?logo=pypi&amp;logoColor=white" alt="PyPI: scan only"></a>
+  <a href="https://pypi.org/"><img src="https://img.shields.io/badge/PyPI-supported-3775A9?logo=pypi&amp;logoColor=white" alt="PyPI supported"></a>
   <a href="https://github.com/spongebob2005/BOOMSTACK/commits/main"><img src="https://img.shields.io/github/last-commit/spongebob2005/BOOMSTACK?color=2EE6C5" alt="Last commit"></a>
 </p>
 
@@ -31,10 +31,10 @@ BOOM STACK is a pre-install security gate for packages from npm and PyPI:
 
 1. Resolve the requested package to an exact version and look that version up in
    [OSV](https://osv.dev). A version OSV lists as malicious is blocked before
-   anything is downloaded; otherwise its tarball is downloaded.
-2. Verify the tarball against the registry's integrity hash and read it in memory,
-   without running any of its code.
-3. Extract features (install scripts, code behaviour, obfuscation, metadata) and
+   anything is downloaded; otherwise its file is downloaded.
+2. Verify the file against the registry's hash and read it in memory, without
+   running any of its code.
+3. Extract features (what runs by itself, code behaviour, obfuscation, metadata) and
    run the built-in plugins.
 4. Combine the findings into a risk score and apply the policy: Allow, Warn or Block.
 5. Append an audit event, and only for `install ... --execute` after an Allow (or a
@@ -55,14 +55,14 @@ calibrated on labelled data. Treat a decision as a strong hint, not a guarantee.
 | Local audit log | Available |
 | [Fixture benchmark](docs/benchmark.md) (decision and scan time per handmade test package) | Available; a small fixture set, not an evaluation |
 | PyPI package scan (`--pm pip`) with Allow / Warn / Block | Available; [known false alarms](docs/real-packages.md) |
-| Install gate for pip (every package scanned, only wheels, pinned by sha256) | Available |
+| Install gate for pip (every package scanned, only wheels, pinned by sha256) | Available; [some popular packages get a Warn](docs/real-packages.md#installs-with-everything-they-add) |
 | Dependency (transitive) scanning | Available for pip installs; planned for npm |
 | Shadow AI audit and scorer plugins | Placeholder commands |
 
 ## Tutorial
 
 Follow these steps to install the CLI, scan a package and install it through
-the gate. Scanning never runs package code: the tarball is read in memory and
+the gate. Scanning never runs package code: the package is read in memory and
 nothing from it is written to disk.
 
 ### 1. Set up the project
@@ -251,8 +251,9 @@ boomstack install pip requests==2.34.2 --execute
 1. pip (23.0 or later) works out which packages are needed. BOOM STACK starts the pip of that environment
    without any pip configuration file or `PIP_*` variable, so that only pypi.org is asked.
 2. Every package that pip would add is scanned, a few at a time. The strictest decision is the one for all
-   of them, and the report names the package that it comes from. Packages that are installed already stay
-   as they are and are listed, but not scanned.
+   of them, and the report names the package that it comes from. Packages that are installed already and
+   fit are listed, but not scanned, and stay as they are. If another version is needed, pip replaces the
+   one that is there; the report shows the new version, not that an older one goes.
 3. After an Allow, or a Warn that you confirm, pip installs exactly those files: each one is pinned to its
    version and to the sha256 of the scan, so pip refuses a file that was exchanged since.
 4. BOOM STACK compares what pip reports, and what is in the environment afterwards, with the plan. If
@@ -301,8 +302,8 @@ when = { package = "left-pad" } # every version
 action = "block"
 ```
 
-A `pypi:` entry applies to `scan --pm pip` and to every package of an `install pip`. An exception waives a finding, but does not make an incomplete
-scan complete.
+A `pypi:` entry applies to `scan --pm pip` and to every package of an `install pip`. An exception waives
+a finding, but does not make an incomplete scan complete.
 
 ### Exit codes
 
@@ -323,8 +324,9 @@ pytest -q
 ruff check .
 ```
 
-The tests never use the network or run npm, and every test package is a
-handmade, harmless fixture (`tests/fixtures/build_fixtures.py`).
+The tests never leave this machine and never run npm. Some run a real pip in a
+throwaway environment, against a package index that the test serves itself. Every
+test package is handmade and harmless (`tests/fixtures/`).
 
 `python -m tools.benchmark` scans every fixture and `express@5.2.1` five times
 each and rewrites [docs/benchmark.md](docs/benchmark.md) with the decisions and

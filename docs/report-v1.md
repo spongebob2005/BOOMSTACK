@@ -145,6 +145,8 @@ such a report `dependencies` is an array. The other fields keep their meaning:
 | `duration_ms` | integer | |
 
 - `already_installed` names packages that are installed before and would be kept. Nobody scanned them.
+- A package in `dependencies[]` can take the place of another version that is installed. The report does not
+  say so.
 - If the package that was asked for is installed already, `package` is null, the `resolution` stage is `ok`,
   `risk.band` is `unknown` and the decision is about the dependencies that are new. If there are none either,
   nothing would be installed: the decision is `allow` with the rule `nothing-to-install`. That is **not** a
@@ -185,11 +187,11 @@ text above leaves a choice:
   `effective_action: "allow"`; an unconfirmed one exits 3 with `effective_action: "block"`.
 - **The `install` section.** It is null when nothing was planned (a Block, a Warn not confirmed with
   `--execute`, a package whose integrity was not verified, or if everything was installed before). A dry run
-  (`install npm` without `--execute`) has an object with `attempted: false` and the `argv` that `--execute` would run, with
-  `npm` as the program name; after a Warn the dry run still exits 3, because an install would need
-  the Warn confirmed. Additive fields: `install.detail` (one sentence on what happened) and
-  `install.post_check.detail` (why the check passed, failed or was skipped). `argv[0]` is the full
-  path of the npm that ran.
+  (an install without `--execute`) has an object with `attempted: false` and the `argv` that `--execute`
+  would run, with `npm` or `pip` as the program name; after a Warn the dry run
+  still exits 3, because an install would need the Warn confirmed. Additive fields: `install.detail` (one sentence on what happened) and
+  `install.post_check.detail` (why the check passed, failed or was skipped). After an install with npm, `argv[0]`
+  is the full path of the npm that ran.
 - **Installs with pip.** `install pip` scans every package that pip would add (6.10). `argv` has the options
   that pip is given, with `pip` as the program name in a dry run. In an install, `argv[0]` is the full path of
   the Python whose pip ran; the code that BoomStack starts pip with is left out. The files it installs are in
