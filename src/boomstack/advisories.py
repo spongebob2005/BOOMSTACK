@@ -20,11 +20,13 @@ answer is not replaced by a cached one: OSV did answer, and what it said cannot 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -46,11 +48,11 @@ MALWARE_CWE = "CWE-506"
 # OSV's own spelling, which is case-sensitive: it refuses a query for "pypi".
 _OSV_ECOSYSTEMS: Mapping[Ecosystem, str] = {"npm": "npm", "pypi": "PyPI"}
 
-# v3 keys each answer by ecosystem; v2 stored CWE ids instead of a malicious flag. Files in an
-# older format are read as empty.
-CACHE_SCHEMA = "boomstack.osv-cache/v3"
+# v4 has a file for each answer; up to v3 all of them were in one, which is not read any more.
+CACHE_SCHEMA = "boomstack.osv-cache/v4"
 # Enough for every version a team scans in a while; the oldest answers are dropped first.
-_MAX_CACHE_ENTRIES = 5000
+_MAX_CACHED_ANSWERS = 5000
+_DROPPED_AT_ONCE = 500  # so that a full cache is not sorted again for every new answer
 _MAX_ANSWER_BYTES = 8 * 1024 * 1024  # lodash 4.17.15 with five advisories was 27 KB in Dec 2026
 _MAX_PAGES = 10
 _MAX_PAGE_TOKEN_CHARS = 2000
@@ -356,7 +358,7 @@ def _failed(error: AdvisoryError) -> AdvisoryResult:
 
 
 def default_cache_path() -> Path:
-    return Path.home() / ".boomstack" / "osv-cache.json"
+    return Path.home() / ".boomstack" / "osv-cache"
 
 
 def _cache_key(identity: PackageIdentity) -> str:
@@ -366,75 +368,85 @@ def _cache_key(identity: PackageIdentity) -> str:
 
 
 class AdvisoryCache:
-    """Answers of successful lookups in one JSON file, keyed by ecosystem, name and version.
+    """Answers of successful lookups, one file in ``folder`` for each ecosystem, name and version.
 
-    Only answers that OSV actually gave are stored. An unreadable or malformed file, or entry, is
-    treated as no answer at all, so a damaged cache can make a lookup fail but never pass. Each
-    advisory keeps its id and CWE ids, and whether it marks the version as malicious is worked out
-    from them again on every read, so an entry cannot contradict itself.
+    Only answers that OSV actually gave are stored. An unreadable or malformed file is treated as
+    no answer at all, so a damaged cache can make a lookup fail but never pass. Each advisory keeps
+    its id and CWE ids, and whether it marks the version as malicious is worked out from them again
+    on every read, so an answer cannot contradict itself.
 
-    The file lives in the user's own home folder. Anyone who can write it can also write a false
+    Several scans use the folder at the same time. With a file for each answer they have nothing to
+    share: no scan can undo what another one stored, and none has to wait.
+
+    The folder lies in the user's own home folder. Anyone who can write to it can also write a false
     answer; that is why a cached answer is used only when OSV cannot be reached, only for a limited
     time, and always named as cached in the report.
     """
 
-    def __init__(self, path: Path) -> None:
-        self.path = path
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
 
     def load(self, identity: PackageIdentity) -> tuple[list[Advisory], datetime] | None:
-        entry = self._entries().get(_cache_key(identity))
-        if not isinstance(entry, dict):
-            return None
+        key = _cache_key(identity)
         try:
+            entry = parse_json(self._file(key).read_bytes())
+            if (entry["schema"], entry["package"]) != (CACHE_SCHEMA, key):
+                return None
             recorded_at = datetime.fromisoformat(entry["recorded_at"])
             items = entry["advisories"]
             if recorded_at.tzinfo is None or not isinstance(items, list):
                 return None
             advisories = [_cached_advisory(item) for item in items]
-        except (KeyError, TypeError, ValueError):
+        except (OSError, KeyError, TypeError, ValueError):
             return None
         return advisories, recorded_at
 
     def store(
         self, identity: PackageIdentity, advisories: Sequence[Advisory], now: datetime
     ) -> None:
-        entries = self._entries()
         key = _cache_key(identity)
-        entries.pop(key, None)  # re-inserted last, as the newest
-        entries[key] = {
+        entry = {
+            "schema": CACHE_SCHEMA,
+            "package": key,
             "recorded_at": now.astimezone(UTC).isoformat(),
             "advisories": [
                 {"id": a.id, "summary": a.summary, "cwe_ids": list(a.cwe_ids)} for a in advisories
             ],
         }
-        while len(entries) > _MAX_CACHE_ENTRIES:
-            entries.pop(next(iter(entries)))
-        document = {"schema": CACHE_SCHEMA, "entries": entries}
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            # Written to a temporary file and renamed, so a crash never leaves half a file.
-            fd, temp = tempfile.mkstemp(dir=self.path.parent, prefix=".osv-cache-", suffix=".tmp")
+            self.folder.mkdir(parents=True, exist_ok=True)
+            # Written to a temporary file and renamed, so a crash never leaves half an answer.
+            fd, temp = tempfile.mkstemp(dir=self.folder, suffix=".tmp")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump(document, handle, ensure_ascii=True)
-                os.replace(temp, self.path)
+                    json.dump(entry, handle, ensure_ascii=True)
+                os.replace(temp, self._file(key))
             except BaseException:
                 Path(temp).unlink(missing_ok=True)
                 raise
+            self._drop_oldest()
         except OSError:
             # The cache only helps when OSV is unreachable later; failing to write it must not
             # fail a scan whose lookup succeeded.
             return
 
-    def _entries(self) -> dict[str, Any]:
-        try:
-            document = parse_json(self.path.read_bytes())
-        except (OSError, ValueError):
-            return {}
-        if not isinstance(document, dict) or document.get("schema") != CACHE_SCHEMA:
-            return {}
-        entries = document.get("entries")
-        return dict(entries) if isinstance(entries, dict) else {}
+    def _file(self, key: str) -> Path:
+        # A name can hold characters that a file name cannot, and differ from another one only in
+        # its case, which many file systems ignore.
+        return self.folder / f"{hashlib.sha256(key.encode()).hexdigest()}.json"
+
+    def _drop_oldest(self) -> None:
+        with os.scandir(self.folder) as entries:
+            files = list(entries)
+        if len(files) <= _MAX_CACHED_ANSWERS:
+            return
+        ages = []
+        for file in files:
+            with suppress(OSError):  # another scan may be doing the same
+                ages.append((file.stat().st_mtime, file.path))
+        for _, path in sorted(ages)[: len(files) - _MAX_CACHED_ANSWERS + _DROPPED_AT_ONCE]:
+            with suppress(OSError):
+                os.unlink(path)
 
 
 def _cached_advisory(item: Any) -> Advisory:

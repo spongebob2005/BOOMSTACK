@@ -48,7 +48,7 @@ boomstack scan express@5.2.1
 - `pytest -q` should end with every test passing.
 - The fixture builder writes the handmade test packages to `demo/fixtures/`. Git ignores `demo/`.
 - The express scan checks the network path and stores OSV's answer in
-  `~/.boomstack/osv-cache.json`. If OSV cannot be reached during the demo, an answer cached in the
+  `~/.boomstack/osv-cache/`. If OSV cannot be reached during the demo, an answer cached in the
   last 7 days is used, so run this on the demo machine on the day of the demo.
 
 Build the website once, for the report viewer in step 6:

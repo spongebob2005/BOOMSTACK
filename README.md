@@ -113,7 +113,7 @@ Findings: 3 (1 counted in the score)
 
 Before downloading, `scan` asks OSV whether that exact version is a known
 malicious package. If it is, the policy blocks it and nothing is downloaded.
-Each answer is cached in `~/.boomstack/osv-cache.json`; when OSV cannot be
+Each answer is cached in `~/.boomstack/osv-cache/`; when OSV cannot be
 reached, an answer cached in the last 7 days is used and the report says so.
 With no usable answer the scan is incomplete, never reported as clean. Set
 `enabled = false` under `[advisories]` in a `--config` file to turn the lookup off.

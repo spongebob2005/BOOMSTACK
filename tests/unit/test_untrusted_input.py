@@ -323,9 +323,12 @@ def test_osv_lookup_always_ends_in_a_result(status, body):
 @FUZZ
 @given(content=st.binary(max_size=300) | json_values.map(lambda d: json.dumps(d).encode()))
 def test_advisory_cache_reader_never_raises(content, tmp_path_factory):
-    path = tmp_path_factory.mktemp("cache") / "osv-cache.json"
-    path.write_bytes(content)
-    cached = AdvisoryCache(path).load(PackageIdentity("npm", "express", "5.2.1", REGISTRY))
+    cache = AdvisoryCache(tmp_path_factory.mktemp("cache"))
+    package = PackageIdentity("npm", "express", "5.2.1", REGISTRY)
+    cache.store(package, [], datetime.now(UTC))
+    [file] = cache.folder.iterdir()
+    file.write_bytes(content)
+    cached = cache.load(package)
     assert cached is None or isinstance(cached, tuple)
 
 
