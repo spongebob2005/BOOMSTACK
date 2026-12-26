@@ -23,6 +23,7 @@ from typing import NamedTuple
 from tree_sitter import Node
 
 from ..deadline import Deadline
+from .attack_signs import SIGN_CAPABILITIES, attack_signs
 from .encoded import binary_payload, encoded_payload
 from .other_builds import (
     awaits_script,
@@ -999,6 +1000,8 @@ def signs_in_text(text: str) -> Iterator[Sign]:
         yield KIND_PY_SENSITIVE_PATH, path, Capability.SENSITIVE_PATH
     if name := startup_name(text):
         yield KIND_PY_STARTUP_NAME, name, Capability.STARTUP_FILE
+    for kind, detail in attack_signs(text):
+        yield kind, detail, SIGN_CAPABILITIES[kind]
     if download_commands(text):
         yield KIND_PY_REMOTE_COMMAND, "", Capability.REMOTE_COMMAND
     if has_fetch_command(text):

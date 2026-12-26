@@ -30,7 +30,14 @@ import tree_sitter_javascript
 from tree_sitter import Language, Node
 
 from ..deadline import NO_DEADLINE, Deadline, OutOfTime
-from .patterns import is_base64_payload, public_ipv4_literals, sensitive_paths, url_hosts
+from .attack_signs import SIGN_CAPABILITIES, attack_signs
+from .patterns import (
+    download_commands,
+    is_base64_payload,
+    public_ipv4_literals,
+    sensitive_paths,
+    url_hosts,
+)
 from .schema import (
     BASE64_MODULES,
     CRYPTO_MODULES,
@@ -47,7 +54,10 @@ from .schema import (
     KIND_MANGLED,
     KIND_MODULE,
     KIND_OS_CALL,
+    KIND_RECEIVED_CODE,
+    KIND_REMOTE_COMMAND,
     KIND_SENSITIVE_PATH,
+    KIND_SOCKET_SHELL,
     KIND_URL,
     NETWORK_MODULES,
     PROCESS_MODULES,
@@ -89,7 +99,20 @@ _KIND_CAPABILITIES: Mapping[str, Capability] = {
     KIND_BYTE_STRING: Capability.ESCAPED_TEXT,
     KIND_BASE64_STRING: Capability.ENCODED_PAYLOAD,
     KIND_DYNAMIC_NAME: Capability.DYNAMIC_NAME,
+    KIND_REMOTE_COMMAND: Capability.REMOTE_CODE,
+    KIND_RECEIVED_CODE: Capability.RECEIVED_CODE,
+    KIND_SOCKET_SHELL: Capability.REMOTE_SHELL,
+    **SIGN_CAPABILITIES,
 }
+_STARTS_PROGRAM = frozenset({"exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync"})
+_SOCKET_MODULES = frozenset({"net", "tls"})
+_SHELL_RE = re.compile(
+    r"(?:/(?:usr/)?bin/)?(?:ba|z|da)?sh|(?:cmd|powershell)(?:\.exe)?", re.IGNORECASE
+)
+# Where the answers of the usual HTTP clients have their content.
+_CONTENT_NAMES = frozenset({"data", "body", "text", "responseText"})
+_READS_CONTENT = frozenset({"text", "json"})
+_MAX_LINKS = 8  # of an expression such as r.data.cookie
 # Methods of Node's vm module that compile and run a string. Only counted on the vm module itself:
 # libraries define their own methods with these names (lodash has runInContext).
 _VM_RUNNERS = frozenset({"runInThisContext", "runInNewContext", "runInContext", "compileFunction"})
@@ -196,6 +219,7 @@ class FileAnalysis:
     relative_requires: list[str] = field(default_factory=list)  # "./x", "../y", "."
     package_requires: list[str] = field(default_factory=list)  # "name", "@scope/name/sub"
     worker_files: list[str] = field(default_factory=list)  # "./x", run by a worker thread
+    names_shell: bool = False  # a string is the name of a shell, and nothing else
     _counts: dict[str, int] = field(default_factory=dict)
     _seen_specifiers: set[str] = field(default_factory=set)
 
@@ -245,6 +269,13 @@ class FileAnalysis:
             self.observations = [
                 o for o in self.observations if (o.kind, o.detail) != (KIND_DYNAMIC_NAME, "fork")
             ]
+        # Giving a program its input is ordinary, unless it is a shell and the input comes from a
+        # socket.
+        loads_socket = any(
+            o.kind == KIND_MODULE and o.detail in _SOCKET_MODULES for o in self.observations
+        )
+        if not (loads_socket and self.names_shell):
+            self.observations = [o for o in self.observations if o.kind != KIND_SOCKET_SHELL]
         return self
 
 
@@ -495,6 +526,51 @@ def _resolves(source: bytes, call: Node) -> bool:
     )
 
 
+def _is_received(source: bytes, node: Node | None) -> bool:
+    """Whether an expression is a part of some data, such as ``r.data.x`` or ``await r.text()``."""
+    for _ in range(_MAX_LINKS):
+        node = _unwrap(node)
+        if node is not None and node.type == "await_expression":
+            node = next(iter(_operands(node)), None)
+            continue
+        if node is None:
+            return False
+        if node.type == "call_expression":
+            function = _unwrap(_callee(node))
+            name, node = _member_name(source, function), _object_of(function)
+            if name in _READS_CONTENT and node is not None:
+                return True
+            if name == "parse" and _object_name(source, node) == "JSON":
+                return True
+        elif node.type in ("member_expression", "subscript_expression"):
+            if _member_name(source, node) in _CONTENT_NAMES:
+                return True
+            node = _object_of(node)
+        else:
+            return False
+    return False
+
+
+def _last_argument(call: Node) -> Node | None:
+    arguments = call.child_by_field_name("arguments")
+    operands = _operands(arguments) if arguments is not None else []
+    return operands[-1] if operands else None
+
+
+def _runs_eval(source: bytes, name: str | None, function: Node) -> bool:
+    of = _object_of(function)
+    return name == "eval" and (of is None or _object_name(source, of) in _GLOBAL_OBJECTS)
+
+
+def _command_texts(source: bytes, call: Node) -> Iterator[str]:
+    """The strings in the arguments of a call, and in lists among them."""
+    arguments = call.child_by_field_name("arguments")
+    for argument in _operands(arguments) if arguments is not None else ():
+        for node in _operands(argument) if argument.type == "array" else (argument,):
+            if node.type in ("string", "template_string"):
+                yield decode_escapes(_string_content(source, node))
+
+
 def _makes_functions(source: bytes, name: str | None, function: Node | None) -> bool:
     """Whether ``function`` is the Function constructor, by its name or reached without it.
 
@@ -598,6 +674,7 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
                 add(KIND_MANGLED, node, decode_escapes(written)[:40])
         if kind == "call_expression":
             _check_call(source, node, add, add_module, add_unknown, compiled)
+            _check_what_runs(source, node, add)
         elif kind in ("import_statement", "export_statement"):
             name = _string_value(source, node.child_by_field_name("source"))
             if name is not None:
@@ -607,6 +684,8 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
             name = _member_name(source, constructor)
             if _makes_functions(source, name, constructor):
                 compiled(node, -1)
+                if _is_received(source, _last_argument(node)):
+                    add(KIND_RECEIVED_CODE, node, "Function")
             elif name == "Script" and _object_name(source, _object_of(constructor)) == "vm":
                 compiled(node, 0)
             elif name == "Buffer":
@@ -673,6 +752,22 @@ def _check_call(source: bytes, node: Node, add, add_module, add_unknown, compile
         _check_arguments(source, node, add_module)
 
 
+def _check_what_runs(source: bytes, node: Node, add) -> None:
+    """Calls that run something from another computer."""
+    function = _unwrap(_callee(node))
+    name = _member_name(source, function)
+    if name is None:
+        return
+    if _runs_eval(source, name, function) or _makes_functions(source, name, function):
+        if _is_received(source, _last_argument(node)):
+            add(KIND_RECEIVED_CODE, node, name)
+    elif name in _STARTS_PROGRAM:
+        if any(map(download_commands, _command_texts(source, node))):
+            add(KIND_REMOTE_COMMAND, node, name)
+    elif name == "pipe" and _member_name(source, _first_argument(node)) == "stdin":
+        add(KIND_SOCKET_SHELL, node)
+
+
 def _check_arguments(source: bytes, call: Node, add_module) -> None:
     """Find a loader under another name, such as ``r('child_process')``.
 
@@ -712,6 +807,10 @@ def _check_text(result: FileAnalysis, written: str, line: int, excerpt: str) -> 
         result.add(KIND_URL, line, excerpt, host)
     for path in sensitive_paths(value):
         result.add(KIND_SENSITIVE_PATH, line, excerpt, path)
+    for kind, detail in attack_signs(value):
+        result.add(kind, line, excerpt, detail)
+    if _SHELL_RE.fullmatch(value):
+        result.names_shell = True
 
 
 # Regex pass, for files too large for a tree. It cannot tell code from comments.

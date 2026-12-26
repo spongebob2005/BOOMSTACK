@@ -51,6 +51,6 @@ is warned or blocked on every run.
 ## What it does not show
 
 - Any accuracy figure. Measuring detection needs labelled real packages, malicious and
-  benign, that the rules were not written against; that evaluation has not been done.
+  benign, that the rules were not written against: see evaluation.md.
 - Dependencies: only the named package is scanned, never what it depends on.
 - Time on large packages: the fixtures are a few files each.

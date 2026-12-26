@@ -232,12 +232,24 @@ text above leaves a choice:
   something that no data needs, such as `os.system`.
 - **Signals for what code does.** Their ids are shared by all languages, so `exec.child_process` also covers
   `subprocess` in Python, and `net.outbound` a command that downloads something with a tool such as `curl`.
-  `code.remote_code`, `exec.remote_command` and `fs.startup_file` (low, medium if the code runs by itself: it
-  names a file that Python runs whenever it starts) are only reported for Python packages.
+  `exec.remote_command` and `fs.startup_file` (low, medium if the code runs by itself: it names a file that
+  Python runs whenever it starts) are only reported for Python packages.
+- **Signs that ordinary packages hardly ever show.** All are high, and critical if the code runs by itself, so
+  that they warn on their own and block in an install script or a build. `net.capture_address`: an address
+  that collects whatever is sent to it (`webhook.site/…`, `….oastify.com`, a complete Discord or Slack webhook, the
+  token of a Telegram bot). `exec.remote_shell`: a command such as `bash -i >& /dev/tcp/…` or `nc … -e /bin/sh`,
+  or JavaScript that gives a shell its input from a socket. `exec.hidden_command`: PowerShell without a window or
+  with an encoded command. `code.received_code` (npm only): `eval` or `Function` with a part of some data, such
+  as `eval(response.data)`. The first three are searched for in strings and install scripts, not in comments. An
+  address or a command that the code puts together while it runs is not found.
+- **Dependencies from an address (npm).** `deps.remote_address` (high) is an entry of `dependencies` or
+  `optionalDependencies` that is any place on the web, and `deps.repository_address` (medium) one in a source
+  repository. Nothing at the address is fetched or analysed. A user name or password in it is shown as `***`.
 - **Code from the network.** `code.remote_code` (high, critical if the code runs by itself) covers a download
   that the same file runs, on whichever line, as Python code or as a command, and a command that downloads
   something and runs it in a file of another build tool or in a script that the build starts. A download that
   is saved to a file which a later line starts only shows as `net.outbound` and `exec.child_process`.
+  In JavaScript it is a call such as `exec` with a command that downloads something and runs it.
 - **Names that only show at run time.** `code.dynamic_name` (info, low if the code runs by itself) is code that
   loads or looks up something by a name it puts together, so the scan cannot tell what. In JavaScript these are
   `require`, `import`, `Worker` and `fork` with such a name.

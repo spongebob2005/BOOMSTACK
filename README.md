@@ -41,8 +41,9 @@ not gate their installation yet. For npm:
 5. Append an audit event, and only for `install npm --execute` after an Allow (or a
    confirmed Warn), install that exact version with install scripts disabled.
 
-**Important:** the risk weights and thresholds are placeholders that have not been
-calibrated on labelled data, and only the requested package is scanned, not its
+**Important:** BoomStack misses a lot. In an [evaluation](docs/evaluation.md) on real packages it
+warned about or blocked 63% of the malicious test packages (95% margin: 57% to 68%), and about 1% of
+the harmless ones. The risk weights and thresholds are still placeholders set by hand, and only the requested package is scanned, not its
 dependencies. Treat a decision as a strong hint, not a guarantee.
 
 | Capability | Status |
@@ -53,6 +54,7 @@ dependencies. Treat a decision as a strong hint, not a guarantee.
 | Install gate for npm (scripts disabled, lockfile check) | Available |
 | Local audit log | Available |
 | [Fixture benchmark](docs/benchmark.md) (decision and scan time per handmade test package) | Available; a small fixture set, not an evaluation |
+| [Evaluation](docs/evaluation.md) on 2,317 real packages, malicious and harmless | Available; the thresholds in use are not calibrated yet |
 | PyPI package scan (`--pm pip`) with Allow / Warn / Block | Available; [known false alarms](docs/real-packages.md) |
 | Install gate for pip | Planned |
 | Dependency (transitive) scanning | Planned |
@@ -322,6 +324,12 @@ scan times it measured (`--offline` leaves out express and needs no network).
 `python -m tools.ai_benchmark` does the same for the AI checks and rewrites
 [docs/ai-benchmark.md](docs/ai-benchmark.md); it needs no network.
 
+`python -m tools.evaluation` measures the package scanner on real malicious and harmless packages, in the
+steps `select`, `fetch`, `scan` and `report`. **`fetch` downloads real malware.** It stays in encrypted archives
+in `~/.cache/boomstack-evaluation`, and `scan` opens it only in memory, in a sandbox without network
+access that needs Linux and bubblewrap. Never unpack these files yourself. `report` needs no downloads: it reads
+`evaluation/results.jsonl`.
+
 ## Project layout
 
 ```text
@@ -373,7 +381,9 @@ package ecosystem has to provide.
 - [ ] Scan transitive dependencies before installing them.
 - [x] Build Shadow AI log analysis and a gateway that guards AI calls.
 - [ ] Add a plugin interface for risk scorers.
-- [ ] Evaluate detection quality, false positives, and latency.
+- [x] Evaluate detection quality, false positives, and latency.
+- [x] Add signs for what the first evaluation missed.
+- [ ] Find hijacked packages more often: the evaluation still misses most of them.
 
 ## About
 
