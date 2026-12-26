@@ -233,7 +233,22 @@ shown as text.
 Finally, open [benchmark.md](benchmark.md): what each handmade test package got, and how long a
 scan took. It is labelled as a small fixture set, not an evaluation.
 
-### 7. Honest limits (1 minute, no commands)
+### 7. Guarding an AI call (2 minutes)
+
+Show what would leave the machine if someone pasted this into an AI app. Nothing is sent, and every
+value is invented:
+
+```text
+echo "Mail asha.rao@college.example, password: hunter2xyz" | boomstack ai check -
+```
+
+- The service is not approved, and the call holds an email address and a password.
+- Under **What the service would receive**, both are placeholders. The gateway puts the real values back
+  into the answer, so the user can go on working.
+
+`boomstack ai serve` does the same for real calls: it prints the address to set as an app's base URL.
+
+### 8. Honest limits (1 minute, no commands)
 
 - There are no accuracy, precision or false-positive figures. The benchmark runs the team's own
   test packages against the team's own rules.
@@ -242,7 +257,9 @@ scan took. It is labelled as a small fixture set, not an evaluation.
 - Only the named package is scanned, not its dependencies.
 - The OSV check only catches versions that have already been reported. A new attack has to be
   caught by the code checks.
-- There is no machine-learning model yet, and the Shadow AI audit is a placeholder command.
+- The AI gateway protects only apps that are pointed at it. Its patterns miss data without a fixed
+  shape, such as names.
+- There is no machine-learning model yet.
 
 ## Run it again
 

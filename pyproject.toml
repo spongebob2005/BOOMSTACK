@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "boomstack"
 version = "0.2.0"
-description = "BOOM STACK: a pre-install security gate for npm packages, with a Shadow AI audit track"
+description = "BOOM STACK: a pre-install security gate for packages, and a gateway that guards calls to AI services"
 readme = "README.md"
 # 3.10 reached end of life in October 2026, and tree-sitter 0.27 needs 3.11.
 requires-python = ">=3.11"
@@ -36,7 +36,7 @@ boomstack = "boomstack.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-boomstack = ["*.toml", "data/*.txt", "policy/*.toml"]
+boomstack = ["*.toml", "data/*.txt", "policy/*.toml", "shadow_ai/*.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

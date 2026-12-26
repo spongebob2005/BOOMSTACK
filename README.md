@@ -56,7 +56,9 @@ dependencies. Treat a decision as a strong hint, not a guarantee.
 | PyPI package scan (`--pm pip`) with Allow / Warn / Block | Available; [known false alarms](docs/real-packages.md) |
 | Install gate for pip | Planned |
 | Dependency (transitive) scanning | Planned |
-| Shadow AI audit and scorer plugins | Placeholder commands |
+| [Gateway that guards calls to AI services](docs/shadow-ai.md) (`ai serve`, `ai check`) | Available for OpenAI-style and Anthropic-style chat calls |
+| Shadow AI audit of network logs (`ai audit`) | Available |
+| Scorer plugins | Placeholder commands |
 
 ## Tutorial
 
@@ -234,6 +236,24 @@ or git. The package's dependencies are
 installed without being scanned (their install scripts do not run either); the
 report counts them.
 
+### 5. Guard calls to AI services
+
+```bash
+boomstack ai serve
+```
+
+This starts a gateway on your machine. Set the address it prints as the base URL of an app that uses an
+AI service. Each call is checked before it leaves the machine: secrets and personal data are replaced by
+placeholders such as `[EMAIL_1]`, and the answer gets the real values back. Only apps that use the
+gateway are protected, and patterns miss data without a fixed shape, such as names. To try it without
+sending anything:
+
+```bash
+echo "Mail asha.rao@college.example, password: hunter2xyz" | boomstack ai check -
+```
+
+[docs/shadow-ai.md](docs/shadow-ai.md) explains the levels, the guardrails, the policy file and the limits.
+
 ## Commands
 
 | Command | Behavior |
@@ -248,7 +268,9 @@ report counts them.
 | `--policy FILE` / `--config FILE` | Use your own policy or override the defaults in `src/boomstack/defaults.toml` |
 | `boomstack plugin list` | List the built-in plugins every scan runs |
 | `boomstack plugin add <name>` | Not supported yet (third-party plugins) |
-| `boomstack ai audit <logfile>` | Placeholder for future Shadow AI log analysis |
+| `boomstack ai serve [--port N]` | Run the local gateway that checks and guards AI calls |
+| `boomstack ai check <file> [--service ID] [--json]` | Show what the gateway would do with a call, without sending it ([exit codes](docs/shadow-ai.md#exit-codes)) |
+| `boomstack ai audit <logfile> [--json]` | List the AI services in a proxy, DNS or web server log |
 
 ### Packages in a policy file
 
@@ -297,6 +319,8 @@ handmade, harmless fixture (`tests/fixtures/build_fixtures.py`).
 `python -m tools.benchmark` scans every fixture and `express@5.2.1` five times
 each and rewrites [docs/benchmark.md](docs/benchmark.md) with the decisions and
 scan times it measured (`--offline` leaves out express and needs no network).
+`python -m tools.ai_benchmark` does the same for the AI checks and rewrites
+[docs/ai-benchmark.md](docs/ai-benchmark.md); it needs no network.
 
 ## Project layout
 
@@ -329,6 +353,7 @@ scan times it measured (`--offline` leaves out express and needs no network).
         ├── plugins/        # Built-in detection plugins
         ├── risk/           # Rules and risk score
         ├── policy/         # Policy engine and default policy
+        ├── shadow_ai/      # AI gateway, guardrails and log audit
         └── ecosystems/     # Names, versions and registry data of each ecosystem
 ```
 
@@ -346,7 +371,7 @@ package ecosystem has to provide.
 - [x] Analyse the code of Python packages.
 - [ ] Gate pip installs.
 - [ ] Scan transitive dependencies before installing them.
-- [ ] Build Shadow AI log analysis.
+- [x] Build Shadow AI log analysis and a gateway that guards AI calls.
 - [ ] Add a plugin interface for risk scorers.
 - [ ] Evaluate detection quality, false positives, and latency.
 
