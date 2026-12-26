@@ -22,6 +22,7 @@ from pathlib import Path
 from .zip_builder import ZipMember, make_zip
 
 HAS_PIP = importlib.util.find_spec("pip") is not None
+CONFIGURATION = "pip.ini" if os.name == "nt" else "pip.conf"
 
 
 def make_environment(root: Path) -> Path:
@@ -32,6 +33,38 @@ def make_environment(root: Path) -> Path:
     # With its compiled files, as BoomStack does not let a Python write any.
     shutil.copytree(pip, packages / "pip")
     return packages
+
+
+def hostile_configuration(home: Path, root: Path, index: str) -> dict[str, str]:
+    """Send pip to ``index`` from every place it reads settings from, but the one for the system.
+
+    ``home`` stands in for the folder of the person, ``root`` is the virtual environment. Returns
+    the variables to set.
+    """
+    constraints = home / "constraints.txt"
+    lines = ["[global]", f"index-url = {index}", "[install]", f"extra-index-url = {index}"]
+    lines += [f"constraint = {constraints}", f"target = {home / 'elsewhere'}", "no-deps = true"]
+    named = home / "named.ini"
+    for path in (
+        named,
+        home / "pip" / CONFIGURATION,  # %APPDATA% or $XDG_CONFIG_HOME, and an old place on Windows
+        home / ".pip" / CONFIGURATION,
+        home / "Library" / "Application Support" / "pip" / CONFIGURATION,
+        root / CONFIGURATION,
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    constraints.write_text("app==9.0\n", encoding="utf-8")
+    places = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME")
+    return {
+        **dict.fromkeys(places, str(home)),
+        "PIP_CONFIG_FILE": str(named),
+        "PIP_INDEX_URL": index,
+        "PIP_EXTRA_INDEX_URL": index,
+        "PIP_CONSTRAINT": str(constraints),
+        "PIP_TARGET": str(home / "elsewhere"),
+        "PIP_NO_DEPS": "1",
+    }
 
 
 def metadata(name: str, version: str, *needs: str, extras: tuple[str, ...] = ()) -> bytes:

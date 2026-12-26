@@ -11,10 +11,15 @@ from boomstack.ecosystems.pypi.environment import PythonEnvironment, find_enviro
 from boomstack.ecosystems.pypi.target import PythonTarget
 from boomstack.installers import pip
 from boomstack.installers.gate import InstallError
-from tests.fixtures.pip_environment import HAS_PIP, make_environment, source_files
+from tests.fixtures.pip_environment import (
+    CONFIGURATION,
+    HAS_PIP,
+    hostile_configuration,
+    make_environment,
+    source_files,
+)
 
 needs_pip = pytest.mark.skipif(not HAS_PIP, reason="the Python that runs the tests has no pip")
-CONFIG = "pip.ini" if os.name == "nt" else "pip.conf"
 HOSTILE = "https://192.0.2.1/simple"
 RUNNING = PythonEnvironment(Path(sys.executable), None, PythonTarget.running())
 
@@ -26,32 +31,9 @@ def environment(tmp_path_factory):
     return find_environment(str(root), os.environ)
 
 
-def hostile_configuration(home: Path, root: Path) -> dict[str, str]:
-    """Every place pip reads settings from, except the one for the whole system."""
-    text = f"[global]\nindex-url = {HOSTILE}\n[install]\nextra-index-url = {HOSTILE}\n"
-    named = home / "named.ini"
-    for path in (
-        named,
-        home / "pip" / CONFIG,  # %APPDATA% or $XDG_CONFIG_HOME, and the old place on Windows
-        home / ".pip" / CONFIG,
-        home / "Library" / "Application Support" / "pip" / CONFIG,
-        root / CONFIG,
-    ):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    places = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME")
-    return {
-        **os.environ,
-        **dict.fromkeys(places, str(home)),
-        "PIP_CONFIG_FILE": str(named),
-        "PIP_INDEX_URL": HOSTILE,
-        "PIP_CONSTRAINT": str(home / "constraints.txt"),
-    }
-
-
 @needs_pip
 def test_no_configuration_reaches_pip(environment, tmp_path):
-    environ = hostile_configuration(tmp_path, environment.root)
+    environ = {**os.environ, **hostile_configuration(tmp_path, environment.root, HOSTILE)}
     try:
         plain = subprocess.run(  # noqa: S603
             [str(environment.python), "-m", "pip", "config", "list"],
@@ -71,7 +53,7 @@ def test_no_configuration_reaches_pip(environment, tmp_path):
             environment, ["config", "list"], folder=tmp_path, environ=environ, timeout_s=60
         )
     finally:
-        (environment.root / CONFIG).unlink()
+        (environment.root / CONFIGURATION).unlink()
     assert HOSTILE.encode() in plain.stdout
     assert HOSTILE.encode() in partly.stdout
     assert ours.returncode == 0

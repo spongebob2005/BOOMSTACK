@@ -21,8 +21,10 @@ from tests.conftest import FakeFetcher, StaticAdvisories, serve_pypi
 from tests.fixtures.pip_environment import (
     HAS_PIP,
     LocalIndex,
+    hostile_configuration,
     install_by_hand,
     make_environment,
+    make_source,
     make_wheel,
     serving,
 )
@@ -186,6 +188,76 @@ def test_a_copy_from_elsewhere_that_pip_would_keep_is_an_alarm(run, pypi, monkey
     done = run("app", "--execute")
     assert done.exit_code == 5
     assert "Integrity alarm: pip kept another file than the scanned one for app" in done.stdout
+
+
+@needs_pip
+def test_neither_the_project_nor_the_person_can_redirect_pip(run, pypi, tmp_path, monkeypatch):
+    pypi.publish("app", "helper")
+    pypi.publish("helper")
+    project, ran = tmp_path / "project", tmp_path / "ran"
+    # What pip would be, or would install, if anybody looked in the current folder.
+    for name in ("pip", "app", "helper"):
+        (project / name).mkdir(parents=True)
+        for file in ("__init__.py", "__main__.py", "setup.py"):
+            code = f"open({str(ran)!r}, 'w')\n"
+            (project / name / file).write_text(code, encoding="utf-8")
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("PYTHONPATH", str(project))
+    theirs = {"app": {"app-9.0-py3-none-any.whl": make_wheel("app", "9.0")}}
+    with serving(LocalIndex(theirs)) as elsewhere:
+        settings = hostile_configuration(project, tmp_path / "env", f"{elsewhere.url}/simple")
+        for name, value in settings.items():
+            monkeypatch.setenv(name, value)
+        done = run("app", "--execute")
+        assert elsewhere.requests == []
+    assert done.exit_code == 0, done.output
+    assert pypi.installed() == ["app-1.0.dist-info", "helper-1.0.dist-info"]
+    assert not (project / "elsewhere").exists()
+    assert not ran.exists()
+
+
+@needs_pip
+@pytest.mark.parametrize("needed_by", [None, "app"])
+def test_a_project_without_a_wheel_is_refused_and_not_built(
+    run, pypi, audit_log, tmp_path, needed_by
+):
+    ran = tmp_path / "ran"
+    pypi.index.files["sources"] = {"sources-1.0.tar.gz": make_source("sources", ran)}
+    if needed_by:
+        pypi.publish(needed_by, "sources")
+    done = run(needed_by or "sources", "--execute", "--yes-warn")
+    assert (done.exit_code, done.stdout) == (5, "")
+    assert "No matching distribution found for sources" in done.stderr
+    assert "Only wheels" in done.stderr
+    assert not ran.exists()
+    assert pypi.installed() == []
+    [event] = events(audit_log)
+    assert event["exit_code"] == 5
+
+
+@needs_pip
+def test_an_older_wheel_is_taken_if_the_newest_version_is_only_source(run, pypi, tmp_path):
+    pypi.publish("app")
+    pypi.index.files["app"]["app-2.0.tar.gz"] = make_source("app", tmp_path / "ran")
+    done = run("app", "--execute")
+    assert done.exit_code == 0, done.output
+    assert pypi.installed() == ["app-1.0.dist-info"]
+    assert not (tmp_path / "ran").exists()
+
+
+@needs_pip
+def test_packages_that_do_not_fit_together_are_refused(run, pypi, audit_log):
+    pypi.publish("app", "left", "right")
+    pypi.publish("left", "shared==1.0")
+    pypi.publish("right", "shared==2.0")
+    pypi.publish("shared")
+    pypi.publish("shared", version="2.0")
+    done = run("app", "--execute", "--yes-warn")
+    assert (done.exit_code, done.stdout) == (5, "")
+    assert "pip found no way to install app" in done.stderr
+    assert pypi.installed() == []
+    [event] = events(audit_log)
+    assert event["exit_code"] == 5
 
 
 # With a made-up plan, scans and pip
