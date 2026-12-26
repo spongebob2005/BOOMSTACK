@@ -15,7 +15,7 @@ depend on an ecosystem, so that one can be added without rewriting them.
 | Score | `risk/` | `RiskAssessment` |
 | Decide | `policy/` | Allow, Warn or Block |
 | Report and record | `report.py`, `audit.py` | `boomstack.report/v1`, the audit log |
-| Install, if asked and allowed | `installer.py` | The scanned version, scripts disabled |
+| Install, if asked and allowed | `installers/` | The scanned version, scripts disabled |
 
 `scan.py` runs the first step and hands over to `evaluate.py`, which runs extraction to policy. Package
 code is never executed, and archives are read in memory.

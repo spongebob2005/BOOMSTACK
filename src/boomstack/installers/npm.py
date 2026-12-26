@@ -1,4 +1,4 @@
-"""Install a scanned npm package with install scripts disabled, after the policy allowed it.
+"""Install a scanned npm package with install scripts disabled.
 
 The only command this module runs is ``npm install <name>@<exact version>`` in the current
 project, plus ``npm --version``. Three things keep that command from doing anything else:
@@ -30,27 +30,21 @@ report can say so.
 
 from __future__ import annotations
 
-import io
 import os
 import re
 import subprocess
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
-from .acquisition.integrity import parse_sri
-from .config import ConfigError, validate_registry_url
-from .ecosystems.npm.spec import is_exact_version, is_valid_name
-from .models import Action, InstallExecution, PostCheck, StageStatus
-from .report import (
-    EXIT_ALLOWED,
-    EXIT_BLOCKED,
-    EXIT_INSTALL_FAILED,
-    EXIT_WARN_NOT_CONFIRMED,
-)
-from .untrusted import parse_json
+from ..acquisition.integrity import parse_sri
+from ..config import ConfigError, validate_registry_url
+from ..ecosystems.npm.spec import is_exact_version, is_valid_name
+from ..models import InstallExecution, PostCheck
+from ..untrusted import parse_json
+from .gate import InstallError
+from .programs import is_inside, outside_folders, run_install
 
 MANIFEST = "package.json"
 LOCKFILE = "package-lock.json"
@@ -85,14 +79,6 @@ _PINNED_SETTINGS = {
 }
 
 
-class InstallError(Exception):
-    """The install cannot be started. ``kind`` picks the exit code: usage error or npm problem."""
-
-    def __init__(self, message: str, kind: Literal["usage", "npm"]) -> None:
-        super().__init__(message)
-        self.kind = kind
-
-
 def require_project(project: Path) -> None:
     # Without a package.json here npm walks up the folders and installs into whichever parent
     # project it finds, which is not what the user asked for.
@@ -108,7 +94,7 @@ def find_npm(project: Path, environ: Mapping[str, str]) -> Path:
     """The npm executable from PATH, skipping relative folders and folders inside the project."""
     names = ("npm.exe", "npm.cmd") if os.name == "nt" else ("npm",)
     project = project.resolve()
-    for entry in _outside_folders(environ.get("PATH", ""), project):
+    for entry in outside_folders(environ.get("PATH", ""), project):
         folder = Path(entry)
         for name in names:
             candidate = folder / name
@@ -122,19 +108,15 @@ def find_npm(project: Path, environ: Mapping[str, str]) -> Path:
                 target = candidate.resolve()
             except OSError:
                 continue
-            if _inside(target, project):
+            if is_inside(target, project):
                 continue
             if os.name == "nt" and _UNSAFE_PATH_CHARACTERS & set(str(candidate)):
                 raise InstallError(
                     f"npm was found at a path that cmd.exe would not run safely: {candidate}",
-                    "npm",
+                    "tool",
                 )
             return candidate
-    raise InstallError("npm was not found on PATH; install Node.js and npm first", "npm")
-
-
-def _inside(path: Path, project: Path) -> bool:
-    return path == project or path.is_relative_to(project)
+    raise InstallError("npm was not found on PATH; install Node.js and npm first", "tool")
 
 
 def install_argv(npm: str, name: str, version: str, registry: str) -> list[str]:
@@ -166,27 +148,6 @@ def install_argv(npm: str, name: str, version: str, registry: str) -> list[str]:
     return [npm, *arguments]
 
 
-def _outside_folders(path_value: str, project: Path) -> list[str]:
-    """The PATH entries that are absolute folders outside the project, in their order.
-
-    A relative entry (including an empty one) is resolved against the current folder, which is
-    the project being installed into; an absolute one may still point into it, directly or
-    through a link.
-    """
-    kept = []
-    for entry in path_value.split(os.pathsep):
-        entry = entry.strip().strip('"')
-        if not entry or not os.path.isabs(entry):
-            continue
-        try:
-            resolved = Path(entry).resolve()
-        except OSError:
-            continue
-        if not _inside(resolved, project):
-            kept.append(entry)
-    return kept
-
-
 def npm_environment(environ: Mapping[str, str], project: Path) -> dict[str, str]:
     env = dict(environ)
     # npm finds node by name through PATH (``npm.cmd`` when no node.exe sits beside it, the
@@ -195,7 +156,7 @@ def npm_environment(environ: Mapping[str, str], project: Path) -> dict[str, str]
     # npm gets the same PATH that find_npm searched.
     project = project.resolve()
     for key in [k for k in env if k.upper() == "PATH"]:
-        env[key] = os.pathsep.join(_outside_folders(env[key], project))
+        env[key] = os.pathsep.join(outside_folders(env[key], project))
     pinned = {f"npm_config_{name}": value for name, value in _PINNED_SETTINGS.items()}
     # npm reads these names case-insensitively, so every spelling of a pinned one is removed
     # before the value BoomStack needs is set.
@@ -223,46 +184,6 @@ def npm_version(npm: Path, project: Path, environ: Mapping[str, str]) -> str | N
         return None
     version = completed.stdout.strip()
     return version if completed.returncode == 0 and is_exact_version(version) else None
-
-
-def _npm_output() -> int:
-    """Where npm's own output goes. Never BoomStack's stdout, which holds only the report.
-
-    npm writes straight to BoomStack's stderr when that is a real file descriptor; otherwise its
-    output is captured and copied to stderr afterwards.
-    """
-    try:
-        return sys.stderr.fileno()
-    except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
-        return subprocess.PIPE
-
-
-def run_npm(
-    argv: list[str], project: Path, environ: Mapping[str, str], timeout_s: int
-) -> tuple[int | None, str]:
-    """npm's exit code (None if it could not run or was stopped) and a description."""
-    sys.stdout.flush()
-    sys.stderr.flush()
-    output = _npm_output()
-    try:
-        completed = subprocess.run(  # noqa: S603 - every argument checked by install_argv
-            argv,
-            cwd=project,
-            env=npm_environment(environ, project),
-            stdin=subprocess.DEVNULL,
-            stdout=output,
-            timeout=timeout_s,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return None, f"npm did not finish within {timeout_s} seconds and was stopped"
-    except OSError as exc:
-        return None, f"npm could not be started: {exc.strerror or type(exc).__name__}"
-    if output == subprocess.PIPE and completed.stdout:
-        sys.stderr.write(completed.stdout.decode("utf-8", "replace"))
-    if completed.returncode != 0:
-        return completed.returncode, f"npm install failed with exit code {completed.returncode}"
-    return 0, "npm install finished"
 
 
 def lockfile_name(project: Path) -> str:
@@ -369,65 +290,6 @@ def unscanned_packages(
     return count
 
 
-@dataclass(frozen=True, slots=True)
-class Request:
-    """A package the policy allowed, and where and how to install it."""
-
-    name: str
-    version: str
-    integrity: str | None  # the SRI string the scan verified
-    registry: str
-    project: Path
-    timeout_s: int
-
-
-def install(request: Request, npm: Path, environ: Mapping[str, str]) -> InstallExecution:
-    argv = install_argv(str(npm), request.name, request.version, request.registry)
-    before, _ = read_lockfile(request.project)
-    version = npm_version(npm, request.project, environ)
-    exit_code, detail = run_npm(argv, request.project, environ, request.timeout_s)
-    if exit_code != 0:
-        return InstallExecution(
-            attempted=True,
-            argv=tuple(argv),
-            exit_code=exit_code,
-            post_check=PostCheck("skipped", detail="post-check skipped: npm did not succeed"),
-            npm_version=version,
-            detail=detail,
-        )
-    after, reason = read_lockfile(request.project)
-    check = post_check(
-        after,
-        reason,
-        request.name,
-        request.version,
-        request.integrity,
-        lockfile=lockfile_name(request.project),
-    )
-    return InstallExecution(
-        attempted=True,
-        argv=tuple(argv),
-        exit_code=0,
-        post_check=check,
-        unscanned_packages=unscanned_packages(before, after, request.name),
-        npm_version=version,
-        detail=detail,
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class Outcome:
-    """What the install gate did, in the terms of the report."""
-
-    effective_action: Action
-    confirmed_by_user: bool | None
-    exit_code: int
-    execution: InstallExecution | None  # None when no install was planned
-    stage_status: StageStatus
-    stage_detail: str
-    notes: tuple[str, ...]  # limitations that describe what was or was not installed
-
-
 def installable(package: Mapping[str, Any] | None) -> bool:
     """True if the scan verified the package against a registry hash the lockfile check can use.
 
@@ -439,135 +301,86 @@ def installable(package: Mapping[str, Any] | None) -> bool:
     return bool(parse_sri(package.get("integrity") or ""))
 
 
-def gate(
-    action: Action,
-    confirmed: bool | None,
-    package: Mapping[str, Any] | None,
-    *,
-    execute: bool,
-    registry: str,
-    project: Path,
-    timeout_s: int,
-    npm: Path | None,
-    environ: Mapping[str, str],
-) -> Outcome:
-    """Install the scanned package if, and only if, the policy decision allows it.
+@dataclass(frozen=True, slots=True)
+class NpmInstaller:
+    """A scanned npm package, and where and how to install it."""
 
-    ``confirmed`` is the answer to a Warn: True or False when one was given (or implied by a
-    non-interactive session), None when nobody was asked.
-    """
-    # Only the two actions that can lead to an install are handled below; anything else,
-    # including a value this version does not know, is treated as a Block.
-    if action not in ("allow", "warn"):
-        return _not_installed(EXIT_BLOCKED, confirmed, "the policy blocked the package")
-    # Checked before the Warn, so nobody confirms a package that could not be installed anyway.
-    if not installable(package):
-        return _not_installed(
-            EXIT_INSTALL_FAILED,
-            confirmed,
-            "the package's integrity was not verified against the registry",
-            status="failed",
+    package: Mapping[str, Any] | None  # as the report describes it
+    registry: str
+    project: Path
+    timeout_s: int
+    npm: Path | None  # not needed for a dry run
+    environ: Mapping[str, str]
+
+    safeguard = "with scripts disabled"
+
+    @property
+    def installable(self) -> bool:
+        return installable(self.package)
+
+    def planned_command(self) -> list[str]:
+        return self._command("npm")
+
+    def _command(self, npm: str) -> list[str]:
+        return install_argv(npm, self.package["name"], self.package["version"], self.registry)
+
+    def install(self) -> InstallExecution:
+        if self.npm is None:
+            raise InstallError("npm was not found on PATH; install Node.js and npm first", "tool")
+        name = self.package["name"]
+        argv = self._command(str(self.npm))
+        before, _ = read_lockfile(self.project)
+        version = npm_version(self.npm, self.project, self.environ)
+        exit_code, detail = run_install(
+            "npm",
+            argv,
+            cwd=self.project,
+            env=npm_environment(self.environ, self.project),
+            timeout_s=self.timeout_s,
         )
-
-    request = Request(
-        name=package["name"],
-        version=package["version"],
-        integrity=package.get("integrity"),
-        registry=registry,
-        project=project,
-        timeout_s=timeout_s,
-    )
-    if not execute:
-        argv = install_argv("npm", request.name, request.version, request.registry)
-        dry_run = InstallExecution(attempted=False, argv=tuple(argv), detail="dry run")
-        if action == "warn":
-            reason = "this was a dry run, and an install would need the Warn confirmed"
-            return Outcome(
-                "block",
-                confirmed,
-                EXIT_WARN_NOT_CONFIRMED,
-                dry_run,
-                "skipped",
-                f"not installed: {reason}",
-                (f"Nothing was installed: {reason}.",),
+        if exit_code != 0:
+            return InstallExecution(
+                attempted=True,
+                argv=tuple(argv),
+                exit_code=exit_code,
+                post_check=PostCheck("skipped", detail="post-check skipped: npm did not succeed"),
+                npm_version=version,
+                detail=detail,
             )
-        return Outcome(
-            "allow",
-            confirmed,
-            EXIT_ALLOWED,
-            dry_run,
-            "skipped",
-            "dry run: re-run with --execute to install with scripts disabled",
-            (
-                "Nothing was installed: this was a dry run. Re-run with --execute to install "
-                "with scripts disabled.",
-            ),
+        after, reason = read_lockfile(self.project)
+        check = post_check(
+            after,
+            reason,
+            name,
+            self.package["version"],
+            self.package.get("integrity"),
+            lockfile=lockfile_name(self.project),
         )
-    if action == "warn" and not confirmed:
-        return _not_installed(EXIT_WARN_NOT_CONFIRMED, confirmed, "the Warn was not confirmed")
-    if npm is None:
-        raise InstallError("npm was not found on PATH; install Node.js and npm first", "npm")
+        return InstallExecution(
+            attempted=True,
+            argv=tuple(argv),
+            exit_code=0,
+            post_check=check,
+            unscanned_packages=unscanned_packages(before, after, name),
+            npm_version=version,
+            detail=detail,
+        )
 
-    execution = install(request, npm, environ)
-    if execution.exit_code != 0:
-        return Outcome(
-            "allow",
-            confirmed,
-            EXIT_INSTALL_FAILED,
-            execution,
-            "failed",
-            execution.detail,
-            (f"The install did not complete: {execution.detail}.",),
+    def left_behind(self) -> str:
+        return (
+            "The package is in node_modules, but its scripts did not run; remove it with "
+            f"`npm uninstall {self.package['name']}`."
         )
-    check = execution.post_check
-    if check.status != "passed":
-        # A lockfile that cannot be read proves nothing about what npm installed, so it fails
-        # the install as a mismatch does.
-        summary = "Integrity alarm" if check.status == "failed" else "Install not verified"
-        return Outcome(
-            "allow",
-            confirmed,
-            EXIT_INSTALL_FAILED,
-            execution,
-            "failed",
-            f"{summary.lower()}: {check.detail}",
-            (
-                f"{summary}: {check.detail}. The package is in node_modules, but its scripts "
-                f"did not run; remove it with `npm uninstall {request.name}`.",
-            ),
-        )
-    notes = [f"Installed {request.name}@{request.version} with install scripts disabled."]
-    if execution.unscanned_packages:
+
+    def installed_notes(self, execution: InstallExecution) -> tuple[str, ...]:
+        name, version = self.package["name"], self.package["version"]
+        installed = f"Installed {name}@{version} with install scripts disabled."
         count = execution.unscanned_packages
+        if not count:
+            return (installed,)
         noun = "package was" if count == 1 else "packages were"
-        notes.append(
+        return (
+            installed,
             f"{count} other {noun} installed or changed without being scanned; their install "
-            "scripts did not run either."
+            "scripts did not run either.",
         )
-    return Outcome(
-        "allow",
-        confirmed,
-        EXIT_ALLOWED,
-        execution,
-        "ok",
-        f"installed with scripts disabled; {check.detail}",
-        tuple(notes),
-    )
-
-
-def _not_installed(
-    exit_code: int,
-    confirmed: bool | None,
-    reason: str,
-    *,
-    status: StageStatus = "skipped",
-) -> Outcome:
-    return Outcome(
-        "block",
-        confirmed,
-        exit_code,
-        None,
-        status,
-        f"not installed: {reason}",
-        (f"Nothing was installed: {reason}.",),
-    )

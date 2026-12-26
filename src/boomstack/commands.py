@@ -7,7 +7,7 @@ from pathlib import Path
 
 import click
 
-from . import audit, installer
+from . import audit
 from .acquisition.fetch import FetchError, NotFound, RequestsFetcher
 from .acquisition.pipeline import LocalFileError
 from .config import ConfigError, load_config
@@ -15,6 +15,8 @@ from .deadline import Deadline
 from .ecosystems.errors import PackageNotFound, SpecError, VersionNotFound
 from .ecosystems.pypi.metadata import PYPI, fetch_metadata
 from .ecosystems.pypi.spec import PypiNameError, normalise
+from .installers import npm as npm_installer
+from .installers.gate import Installer, InstallError, gate
 from .models import PackageManager
 from .plugins.registry import builtin_plugins
 from .policy.engine import PolicyError, detect_mode, load_policy
@@ -232,11 +234,13 @@ def _warn_summary(report) -> str:
     return "\n".join(lines)
 
 
-def _confirm_warn(report, mode: str, execute: bool, yes_warn: bool) -> bool | None:
+def _confirm_warn(
+    report, installer: Installer, mode: str, execute: bool, yes_warn: bool
+) -> bool | None:
     """The answer to a Warn: None when nobody needs to answer, else whether to install."""
     if report["decision"]["action"] != "warn" or not execute:
         return None
-    if not installer.installable(report["package"]):
+    if not installer.installable:
         # The gate refuses this package whatever the answer, so nobody is asked.
         return None
     if mode == "ci":
@@ -284,7 +288,7 @@ def install_npm(
         config = load_config(config_path)
         policy = load_policy(policy_path)
         if classify_target(package).kind == "local":
-            raise installer.InstallError(
+            raise InstallError(
                 "install takes a registry package such as express@5.2.1; use "
                 "`boomstack scan` for a local file",
                 "usage",
@@ -292,28 +296,26 @@ def install_npm(
         npm = None
         if execute:
             # Checked before the scan, so a missing project or npm fails fast.
-            installer.require_project(project)
-            npm = installer.find_npm(project, os.environ)
+            npm_installer.require_project(project)
+            npm = npm_installer.find_npm(project, os.environ)
         run = run_scan(package, config, policy, mode)
         report = build_report(run, config, policy)
-        confirmed = _confirm_warn(report, mode, execute, yes_warn)
-        outcome = installer.gate(
-            report["decision"]["action"],
-            confirmed,
-            report["package"],
-            execute=execute,
+        installer = npm_installer.NpmInstaller(
+            package=report["package"],
             registry=config.registry,
             project=project,
             timeout_s=config.limits.npm_install_timeout_s,
             npm=npm,
             environ=os.environ,
         )
+        confirmed = _confirm_warn(report, installer, mode, execute, yes_warn)
+        outcome = gate(report["decision"]["action"], confirmed, installer, execute=execute)
         as_install_report(report, outcome)
     except KeyboardInterrupt as exc:
         # npm may have been stopped half way, so the interruption is recorded like any failure.
         _audit_error(log_path, "install", "npm", package, mode, EXIT_INTERNAL_ERROR, exc)
         _fail(EXIT_INTERNAL_ERROR, "interrupted; the install may be incomplete")
-    except installer.InstallError as exc:
+    except InstallError as exc:
         code = EXIT_USAGE_ERROR if exc.kind == "usage" else EXIT_INSTALL_FAILED
         _audit_error(log_path, "install", "npm", package, mode, code, exc)
         _fail(code, str(exc))

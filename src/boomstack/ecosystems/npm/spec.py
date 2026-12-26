@@ -5,7 +5,7 @@ optional ``@scope/``. Version ranges are refused rather than resolved: re-implem
 resolution would mean scanning a version npm might not pick, so the user must name an exact version
 or a tag that the registry resolves to one.
 
-The same validators guard the npm command line built by the installer. On Windows, npm is a
+The same validators guard the npm command line built by the npm installer. On Windows, npm is a
 ``.cmd`` file and its arguments pass through the ``cmd.exe`` parser, so the character sets here are
 deliberately narrower than npm's own rules: nothing ``cmd.exe`` treats specially can get through.
 """

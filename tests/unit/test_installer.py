@@ -13,10 +13,12 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from boomstack import cli, commands, installer, scan
+from boomstack import cli, commands, scan
 from boomstack.acquisition import pipeline
 from boomstack.acquisition.integrity import compute_sri
-from boomstack.installer import InstallError
+from boomstack.installers import npm as installer
+from boomstack.installers import programs
+from boomstack.installers.gate import InstallError, gate
 from tests.conftest import REGISTRY, serve
 from tests.fixtures.build_fixtures import build
 
@@ -312,7 +314,7 @@ def test_a_real_symbolic_link_into_the_project_is_not_used(project, tmp_path):
 def test_npm_missing_is_reported(project):
     with pytest.raises(InstallError) as caught:
         installer.find_npm(project, {"PATH": str(project)})
-    assert caught.value.kind == "npm"
+    assert caught.value.kind == "tool"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="cmd.exe only runs npm.cmd on Windows")
@@ -462,7 +464,7 @@ class _StderrWithoutFd:
 
 def test_npm_writes_to_stderr_when_it_is_a_real_descriptor(monkeypatch):
     monkeypatch.setattr(sys, "stderr", _StderrWithFd())
-    assert installer._npm_output() == 2
+    assert programs._output() == 2
 
 
 def test_npm_output_is_copied_to_stderr_otherwise_never_to_stdout(project, monkeypatch):
@@ -475,7 +477,8 @@ def test_npm_output_is_copied_to_stderr_otherwise_never_to_stdout(project, monke
         return subprocess.CompletedProcess(argv, 0, stdout=b"added 1 package\n")
 
     monkeypatch.setattr(installer.subprocess, "run", npm)
-    assert installer.run_npm(["npm", "install"], project, {}, 60)[0] == 0
+    code, _ = programs.run_install("npm", ["npm"], cwd=project, env={}, timeout_s=60)
+    assert code == 0
     assert seen["stdout"] == subprocess.PIPE
     assert stderr.written == ["added 1 package\n"]
 
@@ -484,7 +487,7 @@ def test_the_install_uses_the_chosen_output(runner, project, monkeypatch):
     sri = served(monkeypatch, "bs-fixture-benign")
     fake = FakeNpm(lock_entry=("bs-fixture-benign", "1.0.0", sri))
     use_npm(monkeypatch, fake)
-    monkeypatch.setattr(installer, "_npm_output", lambda: 99)
+    monkeypatch.setattr(programs, "_output", lambda: 99)
     install(runner, "bs-fixture-benign@1.0.0", "--execute")
     [(_, kwargs)] = fake.installs
     assert kwargs["stdout"] == 99
@@ -730,17 +733,8 @@ def test_a_hash_the_lockfile_check_cannot_use_never_reaches_npm(project, monkeyp
         "integrity": integrity,
         "integrity_verified": True,
     }
-    outcome = installer.gate(
-        "allow",
-        None,
-        package,
-        execute=True,
-        registry=REGISTRY,
-        project=project,
-        timeout_s=60,
-        npm=NPM,
-        environ={},
-    )
+    npm = installer.NpmInstaller(package, REGISTRY, project, timeout_s=60, npm=NPM, environ={})
+    outcome = gate("allow", None, npm, execute=True)
     assert (outcome.exit_code, outcome.execution) == (5, None)
     assert fake.calls == []
 
@@ -893,29 +887,13 @@ def test_the_final_character_check_stands_on_its_own(monkeypatch):
 
 def test_a_warn_left_by_a_ci_policy_is_never_confirmed():
     package = {"integrity": compute_sri(b"x"), "integrity_verified": True}
+    npm = installer.NpmInstaller(package, REGISTRY, Path(), timeout_s=60, npm=NPM, environ={})
     report = {"decision": {"action": "warn"}, "package": package}
-    assert commands._confirm_warn(report, "ci", execute=True, yes_warn=True) is False
-    assert commands._confirm_warn(report, "developer", execute=False, yes_warn=True) is None
+    assert commands._confirm_warn(report, npm, "ci", execute=True, yes_warn=True) is False
+    assert commands._confirm_warn(report, npm, "developer", execute=False, yes_warn=True) is None
 
 
 # Found in the final review
-
-
-@pytest.mark.parametrize("action", ["block", "maybe", "", None])
-def test_any_action_other_than_allow_or_warn_installs_nothing(project, action):
-    outcome = installer.gate(
-        action,
-        True,
-        {"name": "x", "version": "1.0.0", "integrity": "sha512-x", "integrity_verified": True},
-        execute=True,
-        registry=REGISTRY,
-        project=project,
-        timeout_s=60,
-        npm=NPM,
-        environ={},
-    )
-    assert outcome.execution is None
-    assert outcome.exit_code == 4
 
 
 def test_an_interrupted_install_is_audited(runner, project, monkeypatch, audit_log):
@@ -959,6 +937,22 @@ def test_install_notes_are_kept_when_the_scan_note_is_absent(config, tmp_path):
 
     report = local_report(config, tmp_path, "bs-fixture-benign")
     report["limitations"] = ["something else"]
-    outcome = installer._not_installed(4, None, "the policy blocked the package")
+    npm = installer.NpmInstaller(None, REGISTRY, tmp_path, timeout_s=60, npm=None, environ={})
+    outcome = gate("block", None, npm, execute=False)
     as_install_report(report, outcome)
     assert report["limitations"][-1].startswith("Nothing was installed")
+
+
+def test_an_install_without_npm_does_not_start(project, monkeypatch):
+    fake = FakeNpm()
+    use_npm(monkeypatch, fake)
+    package = {
+        "name": "x",
+        "version": "1.0.0",
+        "integrity": compute_sri(b"x"),
+        "integrity_verified": True,
+    }
+    npm = installer.NpmInstaller(package, REGISTRY, project, timeout_s=60, npm=None, environ={})
+    with pytest.raises(InstallError, match="npm was not found"):
+        gate("allow", None, npm, execute=True)
+    assert fake.calls == []

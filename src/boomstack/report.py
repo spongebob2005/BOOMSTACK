@@ -125,9 +125,9 @@ def build_report(run: ScanRun, config: Config, policy: Policy) -> dict[str, Any]
 
 
 def as_install_report(report: dict[str, Any], outcome: Any) -> None:
-    """Turn a scan report into the report of ``install npm``, using the install gate's outcome.
+    """Turn a scan report into the report of an install, using the install gate's outcome.
 
-    ``outcome`` is an ``installer.Outcome``; it is not imported here because the installer
+    ``outcome`` is an ``installers.gate.Outcome``; it is not imported here because the gate
     depends on this module for the exit codes.
     """
     report["command"] = "install"

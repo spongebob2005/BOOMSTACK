@@ -323,12 +323,12 @@ scan times it measured (`--offline` leaves out express and needs no network).
         ├── advisories.py   # Known-malicious lookup in OSV, with an answer cache
         ├── report.py       # report/v1 JSON and the terminal view
         ├── audit.py        # Audit log events
-        ├── installer.py    # npm install gate (scripts disabled, lockfile check)
         ├── acquisition/    # Registry resolution, download, integrity, archive reading
         ├── features/       # Feature extraction from install scripts and code
         ├── plugins/        # Built-in detection plugins
         ├── risk/           # Rules and risk score
         ├── policy/         # Policy engine and default policy
+        ├── installers/     # The install gate, and how each package manager installs
         └── ecosystems/     # Names, versions and registry data of each ecosystem
 ```
 
