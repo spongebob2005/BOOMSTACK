@@ -3,6 +3,8 @@
 import functools
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import click
@@ -18,7 +20,7 @@ from .ecosystems.pypi.metadata import PYPI, fetch_metadata
 from .ecosystems.pypi.spec import PypiNameError, normalise
 from .installers import npm as npm_installer
 from .installers.gate import Installer, InstallError, gate
-from .models import PackageManager
+from .models import Mode, PackageManager
 from .plugins.registry import builtin_plugins
 from .policy.engine import PolicyError, detect_mode, load_policy
 from .report import (
@@ -69,6 +71,38 @@ def _audit_error(
 def _fail(code: int, message: str) -> None:
     click.echo(f"boomstack: {terminal_safe(message)}", err=True)
     raise SystemExit(code)
+
+
+@contextmanager
+def _failures_recorded(
+    log_path: Path,
+    command: str,
+    manager: PackageManager,
+    target: str,
+    mode: Mode,
+    *,
+    interrupted: str,
+) -> Iterator[None]:
+    """End the run with an audit event and a message for whatever prevents a report.
+
+    ``interrupted`` says what Ctrl+C can have left behind.
+    """
+
+    def fail(code: int, error: BaseException, message: str) -> None:
+        _audit_error(log_path, command, manager, target, mode, code, error)
+        _fail(code, message)
+
+    try:
+        yield
+    except KeyboardInterrupt as exc:
+        # Not an Exception, so without this branch a cancelled run would leave no audit event.
+        fail(EXIT_INTERNAL_ERROR, exc, f"interrupted; {interrupted}")
+    except InstallError as exc:
+        fail(EXIT_USAGE_ERROR if exc.kind == "usage" else EXIT_INSTALL_FAILED, exc, str(exc))
+    except _USAGE_ERRORS as exc:
+        fail(EXIT_USAGE_ERROR, exc, str(exc))
+    except Exception as exc:  # noqa: BLE001 - any other failure is a bug, reported as such
+        fail(EXIT_INTERNAL_ERROR, exc, f"internal error: {type(exc).__name__}: {exc}")
 
 
 def _report_options(command):
@@ -203,9 +237,10 @@ def scan(
     4 block.
     """
     log_path = audit.default_log_path()
-    mode = None
-    try:
-        mode = detect_mode(ci_flag, os.environ)
+    mode = detect_mode(ci_flag, os.environ)
+    with _failures_recorded(
+        log_path, "scan", package_manager, target, mode, interrupted="nothing was installed"
+    ):
         config = load_config(config_path)
         policy = load_policy(policy_path)
         python = None
@@ -219,17 +254,6 @@ def scan(
             python = find_environment(python_path, os.environ).target
         run = run_scan(target, config, policy, mode, package_manager=package_manager, python=python)
         report = build_report(run, config, policy)
-    except KeyboardInterrupt as exc:
-        # KeyboardInterrupt is not an Exception, so without this branch a cancelled scan would
-        # leave no audit event.
-        _audit_error(log_path, "scan", package_manager, target, mode, EXIT_INTERNAL_ERROR, exc)
-        _fail(EXIT_INTERNAL_ERROR, "interrupted; nothing was installed")
-    except _USAGE_ERRORS as exc:
-        _audit_error(log_path, "scan", package_manager, target, mode, EXIT_USAGE_ERROR, exc)
-        _fail(EXIT_USAGE_ERROR, str(exc))
-    except Exception as exc:  # noqa: BLE001 - any other failure is a bug, reported as such
-        _audit_error(log_path, "scan", package_manager, target, mode, EXIT_INTERNAL_ERROR, exc)
-        _fail(EXIT_INTERNAL_ERROR, f"internal error: {type(exc).__name__}: {exc}")
 
     _record_and_emit(
         report, log_path, as_json, json_out, no_color, command="scan", target=target, mode=mode
@@ -310,9 +334,10 @@ def install_npm(
     """
     log_path = audit.default_log_path()
     project = Path.cwd()
-    mode = None
-    try:
-        mode = detect_mode(ci_flag, os.environ)
+    mode = detect_mode(ci_flag, os.environ)
+    with _failures_recorded(
+        log_path, "install", "npm", package, mode, interrupted="the install may be incomplete"
+    ):
         config = load_config(config_path)
         policy = load_policy(policy_path)
         if classify_target(package).kind == "local":
@@ -339,20 +364,6 @@ def install_npm(
         confirmed = _confirm_warn(report, installer, mode, execute, yes_warn)
         outcome = gate(report["decision"]["action"], confirmed, installer, execute=execute)
         as_install_report(report, outcome)
-    except KeyboardInterrupt as exc:
-        # npm may have been stopped half way, so the interruption is recorded like any failure.
-        _audit_error(log_path, "install", "npm", package, mode, EXIT_INTERNAL_ERROR, exc)
-        _fail(EXIT_INTERNAL_ERROR, "interrupted; the install may be incomplete")
-    except InstallError as exc:
-        code = EXIT_USAGE_ERROR if exc.kind == "usage" else EXIT_INSTALL_FAILED
-        _audit_error(log_path, "install", "npm", package, mode, code, exc)
-        _fail(code, str(exc))
-    except _USAGE_ERRORS as exc:
-        _audit_error(log_path, "install", "npm", package, mode, EXIT_USAGE_ERROR, exc)
-        _fail(EXIT_USAGE_ERROR, str(exc))
-    except Exception as exc:  # noqa: BLE001 - any other failure is a bug, reported as such
-        _audit_error(log_path, "install", "npm", package, mode, EXIT_INTERNAL_ERROR, exc)
-        _fail(EXIT_INTERNAL_ERROR, f"internal error: {type(exc).__name__}: {exc}")
 
     _record_and_emit(
         report,
