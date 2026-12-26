@@ -320,7 +320,7 @@ def test_wherever_the_time_runs_out_the_scan_is_not_clean(config, monkeypatch, n
     outcomes = []
     for checks in range(200):
         deadline = ExpiresAfter(checks)
-        monkeypatch.setattr("boomstack.scan.Deadline", lambda seconds, d=deadline: d)
+        monkeypatch.setattr("boomstack.scan.Deadline", lambda *_, d=deadline, **__: d)
         run = run_scan(name, config, POLICY, "developer", fetcher=serve(name, {"1.0.0": data}))
         evaluation = run.evaluation
         outcomes.append(evaluation.decision.action)

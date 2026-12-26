@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from packaging.version import Version
@@ -9,13 +11,14 @@ from packaging.version import Version
 from ..advisories import AdvisoryLookup
 from ..config import Config
 from ..deadline import NO_DEADLINE, Deadline, OutOfTime
+from ..ecosystems.errors import PackageNotFound, RegistryError, VersionNotFound
 from ..ecosystems.pypi.core_metadata import (
     CoreMetadata,
     metadata_findings,
     missing_metadata,
     read_core_metadata,
 )
-from ..ecosystems.pypi.filenames import ArchiveType, archive_type
+from ..ecosystems.pypi.filenames import ArchiveType, archive_type, parse_file_name
 from ..ecosystems.pypi.history import package_history
 from ..ecosystems.pypi.index import PYPI, Project, fetch_project
 from ..ecosystems.pypi.sdist import read_sdist
@@ -23,6 +26,7 @@ from ..ecosystems.pypi.select import Resolution, resolve
 from ..ecosystems.pypi.spec import ProjectSpec, canonical_name, is_exact_version, is_valid_name
 from ..ecosystems.pypi.target import PythonTarget
 from ..ecosystems.pypi.wheel import read_wheel
+from ..installers.plan import PlannedPackage
 from ..models import ArchiveContents, PackageIdentity, PluginFinding, Severity
 from .archive import MB, finding
 from .fetch import Fetcher, FetchTimedOut
@@ -44,6 +48,14 @@ _BUILD_NOTE = (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class _Choice:
+    project: Project
+    found: Resolution
+    explained: str  # how the request led to this file, for the report
+    notes: tuple[str, ...]
+
+
 def acquire_pypi(
     spec: ProjectSpec,
     config: Config,
@@ -58,27 +70,123 @@ def acquire_pypi(
     reading the file. Raises ``PackageNotFound`` or ``VersionNotFound`` when pip would find nothing.
     """
 
-    def find_release() -> Release:
-        project = fetch_project(
-            spec.name, fetcher=fetcher, max_bytes=config.limits.max_packument_mb * MB
-        )
+    def choose() -> _Choice:
+        project = _fetch(spec.name, config, fetcher)
+        found = resolve(spec, project, target, deadline)
+        explained = f"{spec} -> {found.version}, {found.file.name} for {target.label}"
+        scope = _scope(found, f"pip without options would install on {target.label}")
+        return _Choice(project, found, explained, (scope,))
+
+    requested = PackageIdentity("pip", spec.name, UNKNOWN, PYPI)
+    return _acquire(requested, choose, config, fetcher, target, advisories, deadline)
+
+
+def acquire_planned(
+    package: PlannedPackage,
+    installer: str,
+    asked: ProjectSpec | None,
+    config: Config,
+    fetcher: Fetcher,
+    target: PythonTarget,
+    advisories: AdvisoryLookup | None = None,
+    deadline: Deadline = NO_DEADLINE,
+) -> Acquisition:
+    """Look up, download and read the file that pip put in its plan for ``target``.
+
+    It can be another file than ``acquire_pypi`` would choose, because pip also considers what
+    other packages need, and here only wheels. The index has to agree with the plan about it.
+    ``installer`` names the pip that made the plan. ``asked`` is what the person asked for, or None
+    if the package is only needed by another one.
+    """
+
+    def choose() -> _Choice:
         try:
-            found = resolve(spec, project, target, deadline)
+            project = _fetch(package.name, config, fetcher)
+        except PackageNotFound as exc:  # nobody mistyped a name here
+            raise RegistryError(f"pip chose {package.file_name}, but {exc}") from exc
+        found = _planned_file(package, project)
+        explained = f"{found.name}=={found.version}, {found.file.name} for {target.label}"
+        notes = [_scope(found, f"{installer} chose for {target.label}")]
+        if asked is not None:
+            notes += _newer_without_wheel(asked, found, project, target, deadline)
+        return _Choice(project, found, f"{installer} chose {explained}", tuple(notes))
+
+    planned = PackageIdentity("pip", package.name, package.version, PYPI)
+    return _acquire(planned, choose, config, fetcher, target, advisories, deadline)
+
+
+def _acquire(
+    requested: PackageIdentity,
+    choose: Callable[[], _Choice],
+    config: Config,
+    fetcher: Fetcher,
+    target: PythonTarget,
+    advisories: AdvisoryLookup | None,
+    deadline: Deadline,
+) -> Acquisition:
+    def find_release() -> Release:
+        try:
+            choice = choose()
         except OutOfTime as exc:
             raise FetchTimedOut("the time limit for the scan was reached") from exc
+        found = choice.found
         return Release(
             identity=PackageIdentity("pip", found.name, found.version, PYPI),
             url=found.file.url,
             integrity=sha256_sri(found.file.sha256),
             described_as=_DESCRIBED_AS[found.kind],
-            resolved=f"{spec} -> {found.version}, {found.file.name} for {target.label}",
+            resolved=choice.explained,
             check=lambda data: verify_sha256(data, found.file.sha256),
-            read=lambda data: _read_release(data, project, found, target, config, deadline),
+            read=lambda data: _read_release(data, choice, target, config, deadline),
             findings=_index_findings(found),
         )
 
-    requested = PackageIdentity("pip", spec.name, UNKNOWN, PYPI)
     return acquire_release(requested, find_release, config, fetcher, advisories)
+
+
+def _fetch(name: str, config: Config, fetcher: Fetcher) -> Project:
+    return fetch_project(name, fetcher=fetcher, max_bytes=config.limits.max_packument_mb * MB)
+
+
+def _scope(found: Resolution, chosen: str) -> str:
+    return (
+        f"Only {found.file.name} was checked, the file that {chosen}. Other files of version "
+        f"{found.version}, for other systems or Python versions, can differ."
+    )
+
+
+def _planned_file(package: PlannedPackage, project: Project) -> Resolution:
+    """The file of the plan as the index describes it."""
+    name = package.file_name
+    file = next((file for file in project.files if file.name == name), None)
+    if file is None:
+        raise RegistryError(f"pip chose {name}, which PyPI does not list")
+    if (file.url, sha256_sri(file.sha256)) != (package.url, package.integrity):
+        raise RegistryError(f"PyPI describes {name} to pip and to BoomStack in different ways")
+    parsed = parse_file_name(name, project.name)
+    if parsed is None:
+        raise RegistryError(f"pip chose a file with an unusable name: {name!r}")
+    return Resolution(project.name, str(parsed.version), file, parsed.kind)
+
+
+def _newer_without_wheel(
+    asked: ProjectSpec,
+    found: Resolution,
+    project: Project,
+    target: PythonTarget,
+    deadline: Deadline,
+) -> list[str]:
+    try:
+        newest = resolve(asked, project, target, deadline)
+    except (VersionNotFound, RegistryError):
+        return []
+    if newest.kind == "wheel" or Version(newest.version) <= Version(found.version):
+        return []
+    return [
+        f"Version {newest.version} of {found.name} is newer, but PyPI has no wheel of it for "
+        f"{target.label}. Only wheels are installed, because pip has to run a source distribution "
+        "to build it."
+    ]
 
 
 def _index_findings(found: Resolution) -> tuple[PluginFinding, ...]:
@@ -98,17 +206,17 @@ def _index_findings(found: Resolution) -> tuple[PluginFinding, ...]:
 
 def _read_release(
     data: bytes,
-    project: Project,
-    found: Resolution,
+    choice: _Choice,
     target: PythonTarget,
     config: Config,
     deadline: Deadline,
 ) -> Reading:
+    found = choice.found
     contents, metadata = _read(data, archive_type(found.file.name), config, deadline)
     problems = metadata_findings(contents, metadata, found, target)
     history = None
     try:
-        history = package_history(project, found, metadata, deadline)
+        history = package_history(choice.project, found, metadata, deadline)
     except OutOfTime:
         problems.append(
             finding(
@@ -118,14 +226,8 @@ def _read_release(
                 "The time limit for the scan was reached before the project's history was read.",
             )
         )
-    notes = [
-        f"Only {found.file.name} was checked, the file that pip without options would install on "
-        f"{target.label}. Other files of version {found.version}, for other systems or Python "
-        "versions, can differ.",
-    ]
-    if found.kind == "sdist":
-        notes.append(_BUILD_NOTE)
-    return Reading(contents, tuple(problems), not problems, history, tuple(notes))
+    build = (_BUILD_NOTE,) if found.kind == "sdist" else ()
+    return Reading(contents, tuple(problems), not problems, history, (*choice.notes, *build))
 
 
 def acquire_local_pypi(path: Path, config: Config, deadline: Deadline = NO_DEADLINE) -> Acquisition:

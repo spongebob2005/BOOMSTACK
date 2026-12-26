@@ -18,20 +18,30 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
+import requests
+
 from .acquisition.acquire import acquire_local, acquire_registry
 from .acquisition.fetch import Fetcher, RequestsFetcher
-from .acquisition.pipeline import Acquisition, LocalFileError
-from .acquisition.pypi import acquire_local_pypi, acquire_pypi
+from .acquisition.pipeline import (
+    UNKNOWN,
+    Acquisition,
+    LocalFileError,
+    already_installed,
+    unfinished,
+)
+from .acquisition.pypi import acquire_local_pypi, acquire_planned, acquire_pypi
 from .advisories import AdvisoryCache, AdvisoryLookup, OsvClient, default_cache_path
 from .config import Config
 from .deadline import Deadline
 from .ecosystems.npm.spec import parse_spec as parse_npm_spec
 from .ecosystems.pypi.filenames import archive_type
 from .ecosystems.pypi.index import PYPI, PYPI_FILES
+from .ecosystems.pypi.spec import ProjectSpec
 from .ecosystems.pypi.spec import parse_spec as parse_pypi_spec
 from .ecosystems.pypi.target import PythonTarget
 from .evaluate import Evaluation, evaluate
-from .models import Mode, PackageManager
+from .installers.plan import PlannedPackage
+from .models import Mode, PackageIdentity, PackageManager
 from .policy.engine import Policy
 
 _PATH_PREFIXES = ("./", "../", "/", "~", ".\\", "..\\")
@@ -78,7 +88,9 @@ def classify_target(text: str, package_manager: PackageManager = "npm") -> Targe
     return Target("registry", stripped, None)
 
 
-def default_advisories(config: Config, deadline: Deadline) -> AdvisoryLookup | None:
+def default_advisories(
+    config: Config, deadline: Deadline, session: requests.Session | None = None
+) -> AdvisoryLookup | None:
     """The known-malicious lookup a scan uses: OSV with the answer cache, or None if turned off."""
     if not config.advisories.enabled:
         return None
@@ -88,6 +100,25 @@ def default_advisories(config: Config, deadline: Deadline) -> AdvisoryLookup | N
         deadline=deadline,
         cache=AdvisoryCache(default_cache_path()),
         cache_max_age=timedelta(hours=config.advisories.cache_max_age_hours),
+        session=session,
+    )
+
+
+def default_fetcher(
+    config: Config,
+    package_manager: PackageManager,
+    deadline: Deadline,
+    session: requests.Session | None = None,
+) -> Fetcher:
+    """Downloads from the registry of ``package_manager``."""
+    pip = package_manager == "pip"
+    return RequestsFetcher(
+        PYPI if pip else config.registry,
+        file_host=PYPI_FILES if pip else None,
+        connect_timeout_s=config.limits.connect_timeout_s,
+        read_timeout_s=config.limits.read_timeout_s,
+        deadline=deadline,
+        session=session,
     )
 
 
@@ -111,7 +142,8 @@ def run_scan(
     """
     started_at = now or datetime.now(UTC)
     started = time.perf_counter()
-    deadline = Deadline(config.limits.scan_timeout_s)
+    limits = config.limits
+    deadline = Deadline(limits.scan_timeout_s, at_most=limits.longest_scan_s)
 
     pip = package_manager == "pip"
     target = classify_target(text, package_manager)
@@ -130,13 +162,7 @@ def run_scan(
             raise LocalFileError(f"{path} is a Python package; scan it with --pm pip")
         acquisition = (acquire_local_pypi if pip else acquire_local)(path, config, deadline)
     else:
-        fetcher = fetcher or RequestsFetcher(
-            PYPI if pip else config.registry,
-            file_host=PYPI_FILES if pip else None,
-            connect_timeout_s=config.limits.connect_timeout_s,
-            read_timeout_s=config.limits.read_timeout_s,
-            deadline=deadline,
-        )
+        fetcher = fetcher or default_fetcher(config, package_manager, deadline)
         lookup = advisories if advisories is not None else default_advisories(config, deadline)
         if pip:
             python = python or PythonTarget.running()
@@ -157,3 +183,74 @@ def run_scan(
         acquisition,
         evaluation,
     )
+
+
+def scan_planned(
+    package: PlannedPackage,
+    installer: str,
+    asked: ProjectSpec | None,
+    config: Config,
+    policy: Policy,
+    mode: Mode,
+    *,
+    python: PythonTarget,
+    fetcher: Fetcher,
+    advisories: AdvisoryLookup | None,
+    deadline: Deadline,
+    now: datetime | None = None,
+) -> ScanRun:
+    """Scan one file of pip's plan; see ``acquire_planned``."""
+    started_at = now or datetime.now(UTC)
+    started = time.perf_counter()
+    acquisition = acquire_planned(
+        package, installer, asked, config, fetcher, python, advisories, deadline
+    )
+    evaluation = evaluate(acquisition, config, policy, mode, now=started_at, deadline=deadline)
+    return ScanRun(
+        _planned_target(package, asked),
+        mode,
+        started_at,
+        now or datetime.now(UTC),
+        int((time.perf_counter() - started) * 1000),
+        0,
+        acquisition,
+        evaluation,
+    )
+
+
+def scan_without_result(
+    package: PlannedPackage,
+    reason: str,
+    asked: ProjectSpec | None,
+    config: Config,
+    policy: Policy,
+    mode: Mode,
+    *,
+    now: datetime | None = None,
+) -> ScanRun:
+    """What a scan that ended early amounts to: nothing is known, and the policy decides on that."""
+    now = now or datetime.now(UTC)
+    acquisition = unfinished(PackageIdentity("pip", package.name, package.version, PYPI), reason)
+    evaluation = evaluate(acquisition, config, policy, mode, now=now)
+    target = _planned_target(package, asked)
+    return ScanRun(target, mode, now, now, 0, 0, acquisition, evaluation)
+
+
+def scan_of_installed(
+    asked: ProjectSpec,
+    config: Config,
+    policy: Policy,
+    mode: Mode,
+    *,
+    now: datetime | None = None,
+) -> ScanRun:
+    """For a package that is there already, so that nothing is downloaded: nobody looked at it."""
+    now = now or datetime.now(UTC)
+    acquisition = already_installed(PackageIdentity("pip", asked.name, UNKNOWN, PYPI))
+    evaluation = evaluate(acquisition, config, policy, mode, now=now)
+    target = Target("registry", str(asked), None)
+    return ScanRun(target, mode, now, now, 0, 0, acquisition, evaluation)
+
+
+def _planned_target(package: PlannedPackage, asked: ProjectSpec | None) -> Target:
+    return Target("registry", str(asked or f"{package.name}=={package.version}"), None)

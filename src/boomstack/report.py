@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import re
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -82,6 +84,13 @@ _SETTINGS_FILES: dict[Ecosystem, tuple[str, str]] = {
     "npm": ("package.json", "package.json files"),
     "pypi": ("file with build settings", "files with build settings"),
 }
+GENERAL_NOTES = (
+    "The risk weights and the t1 and t2 thresholds are placeholders that have not been "
+    "calibrated on labelled data.",
+    "No machine-learning model is used in this version: the score comes from rules and "
+    "plugins only.",
+)
+ONE_PACKAGE_NOTE = "Only this package was checked; its dependencies were not scanned."
 SCAN_ONLY_NOTE = "Nothing was installed: scan only downloads and reads the package."
 
 
@@ -99,7 +108,13 @@ def scan_outcome(action: Action) -> tuple[Action, bool | None, int]:
     return "block", None, EXIT_BLOCKED
 
 
-def build_report(run: ScanRun, config: Config, policy: Policy) -> dict[str, Any]:
+def build_report(
+    run: ScanRun, config: Config, policy: Policy, *, seconds: float = math.inf
+) -> dict[str, Any]:
+    """The report of one package. ``tree_report`` makes one for a package and what it needs.
+
+    ``seconds`` is what was left for the scan of the time that all packages have together.
+    """
     evaluation = run.evaluation
     effective, confirmed, exit_code = scan_outcome(evaluation.decision.action)
     return {
@@ -118,16 +133,20 @@ def build_report(run: ScanRun, config: Config, policy: Policy) -> dict[str, Any]
         "risk": _risk(run, config),
         "decision": _decision(run, policy, effective, confirmed),
         "install": None,
-        "limitations": _limitations(run, config),
+        "limitations": _limitations(run, config, seconds),
         "exit_code": exit_code,
         "duration_ms": run.duration_ms,
+        "dependencies": None,  # not looked at, which an empty list would not say
+        "already_installed": None,
+        "replaced": None,
+        "conflicts": None,
     }
 
 
 def as_install_report(report: dict[str, Any], outcome: Any) -> None:
-    """Turn a scan report into the report of ``install npm``, using the install gate's outcome.
+    """Turn a scan report into the report of an install, using the install gate's outcome.
 
-    ``outcome`` is an ``installer.Outcome``; it is not imported here because the installer
+    ``outcome`` is an ``installers.gate.Outcome``; it is not imported here because the gate
     depends on this module for the exit codes.
     """
     report["command"] = "install"
@@ -156,8 +175,10 @@ def _install(execution: InstallExecution | None) -> dict[str, Any] | None:
         "attempted": execution.attempted,
         "argv": list(execution.argv),
         "npm_version": execution.npm_version,
+        "installer": execution.installer,
         "exit_code": execution.exit_code,
         "scripts": execution.scripts,
+        "requirements": list(execution.requirements),
         "post_check": {
             "status": check.status,
             "lock_version": check.lock_version,
@@ -610,6 +631,7 @@ def _decision(
         "exception_id": decision.exception_id,
         "confirmed_by_user": confirmed,
         "effective_action": effective,
+        "decided_by": None,
     }
 
 
@@ -617,16 +639,22 @@ def _plural(count: int, one: str, many: str) -> str:
     return f"{count} {one if count == 1 else many}"
 
 
-def _limitations(run: ScanRun, config: Config) -> list[str]:
+def _time_limit(run: ScanRun, config: Config, seconds: float) -> str:
+    limits, extra_s = config.limits, run.evaluation.extra_time_s
+    if seconds < limits.scan_timeout_s + extra_s:
+        return (
+            f"the time limit of {limits.tree_timeout_s} seconds for all packages together "
+            "(limits.tree_timeout_s)"
+        )
+    names = "limits.scan_timeout_s"
+    if extra_s >= 1:
+        names += " and limits.python_s_per_mb"
+    return f"its time limit of {limits.scan_timeout_s + extra_s:.0f} seconds ({names})"
+
+
+def _limitations(run: ScanRun, config: Config, seconds: float) -> list[str]:
     evaluation = run.evaluation
-    notes = [
-        "The risk weights and the t1 and t2 thresholds are placeholders that have not been "
-        "calibrated on labelled data.",
-        "No machine-learning model is used in this version: the score comes from rules and "
-        "plugins only.",
-        "Only this package was checked; its dependencies were not scanned.",
-        SCAN_ONLY_NOTE,
-    ]
+    notes = [*GENERAL_NOTES, ONE_PACKAGE_NOTE, SCAN_ONLY_NOTE]
     notes.extend(run.acquisition.notes)
     if run.target.kind == "local":
         manifest = "metadata" if evaluation.identity.ecosystem == "pypi" else "package.json"
@@ -646,9 +674,8 @@ def _limitations(run: ScanRun, config: Config) -> list[str]:
     extraction = evaluation.extraction
     if _analysis_ran_out_of_time(run):
         notes.append(
-            f"The scan stopped at its time limit of {config.limits.scan_timeout_s} seconds "
-            "(limits.scan_timeout_s), so what is reported is only what was found until then. Code "
-            "that runs at install time is analysed first."
+            f"The scan stopped at {_time_limit(run, config, seconds)}, so what is reported is only "
+            "what was found until then. Code that runs at install time is analysed first."
         )
     if extraction is None:
         if run.acquisition.contents is None:
@@ -700,9 +727,11 @@ _UNSAFE_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]"
 )
 _MAX_TERMINAL_FINDINGS = 10
+_MAX_DEPENDENCY_REASONS = 3
 _LINE_WIDTH = 100
 _STRONGEST_ALGORITHMS = ("sha512", "sha384", "sha256", "sha1")
 _INDENT = " " * 11
+_NEXT_LINE = f"\n{_INDENT}"
 
 # Colours are ANSI names, so they follow the user's terminal theme. They only ever wrap
 # BoomStack's own words; package text is escaped and never styled.
@@ -773,6 +802,65 @@ def _wrap(pieces: list[tuple[str, str]], first: str) -> list[str]:
     return lines
 
 
+def _dependency_lines(
+    report: dict[str, Any], paint: Callable[[str, dict[str, Any] | None], str]
+) -> list[str]:
+    """What is installed with the package. Those that are allowed are only counted."""
+    s = terminal_safe
+    dependencies = report["dependencies"]
+    stopped = [d for d in dependencies if d["decision"]["action"] != "allow"]
+    allowed = len(dependencies) - len(stopped)
+    count = _plural(len(dependencies), "other package", "other packages")
+    lines = [f"Dependencies: {count} in this install, {allowed} of them allowed"]
+    for found in stopped[:_MAX_TERMINAL_FINDINGS]:
+        action, risk = found["decision"]["action"], found["risk"]
+        label = paint(f"{s(action.upper()):<8}", _VERDICT_STYLE.get(action))
+        lines.append(
+            f"  {label} {s(found['name'])}@{s(found['version'])}  risk {risk['score']:.2f}, "
+            f"band {risk['band']}, rule {s(found['decision']['rule_id'])}"
+        )
+        lines.extend(f"{_INDENT}incomplete: {s(reason)}" for reason in risk["incomplete_reasons"])
+        # Not the findings: a rule can weigh more than all of them.
+        reasons = risk["reasons"][:_MAX_DEPENDENCY_REASONS]
+        lines.extend(f"{_INDENT}- {s(reason)}" for reason in reasons)
+    if len(stopped) > _MAX_TERMINAL_FINDINGS:
+        lines.append(f"  ... and {len(stopped) - _MAX_TERMINAL_FINDINGS} more (use --json)")
+    if replaced := report["replaced"]:
+        changes = [f"{s(r['name'])} {s(r['from'])} by {s(r['to'])}" for r in replaced]
+        lines.append(f"Replaces:  {_first(changes)}")
+    if conflicts := report["conflicts"]:
+        lines.append(f"Conflicts: {_first(conflict_lines(conflicts), _NEXT_LINE)}")
+    return lines
+
+
+def conflict_lines(conflicts: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Which packages would change what others brought, as text for a terminal."""
+    s = terminal_safe
+    lines = []
+    for found in conflicts:
+        more = found["count"] - 1
+        others = f" and {_plural(more, 'other thing', 'other things')}" if more else ""
+        lines.append(
+            f"{s(found['name'])}@{s(found['version'])} and {s(found['other'])} both have the "
+            f"{s(found['what'])}{others}, with different content"
+        )
+    return lines
+
+
+def _first(lines: Sequence[str], between: str = ", ") -> str:
+    rest = len(lines) - _MAX_TERMINAL_FINDINGS
+    more = [f"{rest} more (use --json)"] if rest > 0 else []
+    return between.join([*lines[:_MAX_TERMINAL_FINDINGS], *more])
+
+
+def _command_line(manager: str, install: dict[str, Any]) -> str:
+    if not install["requirements"]:
+        return " ".join([manager, *install["argv"][1:]])
+    # One line for each package, which are listed above, would say little.
+    count = _plural(len(install["requirements"]), "package", "packages")
+    return f"{manager} install for {count}, each held to the sha256 of the scan"
+
+
 def render_text(report: dict[str, Any], *, color: bool = False) -> str:
     """A short human summary of a report dict.
 
@@ -797,6 +885,9 @@ def render_text(report: dict[str, Any], *, color: bool = False) -> str:
     manager = report["package_manager"]
     lines.append(f"BOOM STACK {command}: {identity} ({manager}, {where}, {report['mode']} mode)")
     integrity_text, integrity_style = _integrity_line(package)
+    resolution = next((st for st in report["stages"] if st["id"] == "resolution"), None)
+    if package is None and resolution is not None and resolution["status"] == "ok":
+        integrity_text = "not checked: it was installed before"
     lines.append(f"Integrity: {paint(integrity_text, integrity_style)}")
     advisory = next((st for st in report["stages"] if st["id"] == "advisories"), None)
     if advisory is not None:
@@ -816,6 +907,9 @@ def render_text(report: dict[str, Any], *, color: bool = False) -> str:
         f"Verdict:   {verdict}   rule {s(decision['rule_id'])}, "
         f"policy {s(decision['policy_version'])} ({s(decision['policy_source'])})"
     )
+    decided_by = decision["decided_by"]
+    if decided_by is not None:
+        lines.append(f"{_INDENT}because of {s(decided_by['name'])}@{s(decided_by['version'])}")
     if decision["exception_id"]:
         lines.append(f"           exception applied: {s(decision['exception_id'])}")
 
@@ -876,11 +970,15 @@ def render_text(report: dict[str, Any], *, color: bool = False) -> str:
         lines.append("Top reasons:")
         lines.extend(f"  - {s(reason)}" for reason in risk["reasons"][:5])
 
+    if report["dependencies"] is not None:
+        lines.append("")
+        lines.extend(_dependency_lines(report, paint))
+
     install = report["install"]
     if install is not None:
         stage = next(st for st in report["stages"] if st["id"] == "install")
         lines.append("")
-        command_line = " ".join([report["package_manager"], *install["argv"][1:]])
+        command_line = _command_line(report["package_manager"], install)
         if install["attempted"]:
             lines.append(f"Install:   ran {s(command_line)}")
             lines.append(f"           {s(stage['detail'])}")

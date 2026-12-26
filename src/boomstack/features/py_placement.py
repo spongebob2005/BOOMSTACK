@@ -33,9 +33,14 @@ _DATA_RE = re.compile(r"[^/]+\.data/data/(?P<path>.+)", re.IGNORECASE)
 # Windows looks for a program in the current folder first, which is this one when pip builds the
 # package. A "make.bat" is there to be called by its name.
 _PROGRAM_RE = re.compile(r"(?!make\.bat\Z)[^/]+\.(?:exe|com|bat|cmd)", re.IGNORECASE)
-_COMMAND_SUFFIX_RE = re.compile(r"\.(?:exe|com|bat|cmd|ps1|pyw?|sh)\Z")
+_COMMAND_SUFFIX_RE = re.compile(r"\.(?:exe|com|bat|cmd|ps1|pyw?|sh|fish|csh|nu)\Z")
 _LIBRARY_RE = re.compile(r"lib(?:64)?/python[0-9.]+t?/(?!(?:site|dist)-packages/)(?P<path>.+)")
 _SETTINGS_RE = re.compile(r"pyvenv\.cfg|python[^/]*\._pth|python[^/]*\.(?:dll|zip)|dlls/.+")
+# On Windows, "python.exe" is in the folder for commands and looks for these beside it, for any
+# library before it looks in the folders of Windows.
+_BESIDE_PYTHON_RE = re.compile(r"pyvenv\.cfg|python[^/]*\.(?:_pth|zip)|[^/]+\.dll")
+# With the first line of this file, pip takes every package from another server.
+_PIP_SETTINGS = frozenset({"pip.ini", "pip.conf"})
 _COMMAND_GROUPS = ("console_scripts", "gui_scripts")
 _MAX_PER_KIND = 50
 _MAX_EXCERPT = 160
@@ -45,7 +50,8 @@ _MAX_EXCERPT = 160
 _COMMANDS: Mapping[str, frozenset[str]] = {
     name: frozenset(owners.split())
     for names, owners in (
-        ("python python2 python3 pythonw py activate deactivate", ""),
+        ("python python2 python3 pythonw py activate activate_this deactivate", ""),
+        ("boomstack", "boomstack"),
         ("pip pip3", "pip"),
         ("uv uvx", "uv"),
         ("conda mamba", "conda mamba"),
@@ -79,8 +85,9 @@ _MODULES: Mapping[str, frozenset[str]] = {
     **{
         name: frozenset({name})
         for name in (
-            *("aiohttp", "boto3", "botocore", "certifi", "cffi", "click", "colorama", "coverage"),
-            *("cryptography", "django", "fastapi", "flask", "httpx", "idna", "jinja2", "keyring"),
+            *("aiohttp", "boomstack", "boto3", "botocore", "certifi", "cffi", "click"),
+            *("colorama", "coverage", "cryptography", "django", "fastapi", "flask", "httpx"),
+            *("idna", "jinja2", "keyring"),
             *("matplotlib", "numpy", "packaging", "pandas", "paramiko", "pip", "pluggy"),
             *("psutil", "pydantic", "pygments", "requests", "rich", "s3transfer", "scipy", "six"),
             *("setuptools", "sqlalchemy", "tomli", "torch", "tqdm", "transformers", "twine"),
@@ -244,6 +251,9 @@ def _modules(files: PythonFiles, project: str, is_wheel: bool) -> Iterator[Obser
 def _installation(contents: ArchiveContents) -> Iterator[Observation]:
     """Files that a wheel puts among those of Python itself, where they come first."""
     for file in contents.files:
+        command = _COMMAND_RE.fullmatch(file.path)
+        if command and _BESIDE_PYTHON_RE.fullmatch(command["name"].casefold()):
+            yield _observation(KIND_PY_REPLACES, file.path, "a file of the Python installation")
         match = _DATA_RE.fullmatch(file.path)
         if match is None:
             continue
@@ -251,14 +261,18 @@ def _installation(contents: ArchiveContents) -> Iterator[Observation]:
         library = _LIBRARY_RE.fullmatch(path)
         if library or _SETTINGS_RE.fullmatch(path) or _is_in_library(path):
             yield _observation(KIND_PY_REPLACES, file.path, "a file of the Python installation")
+        elif path in _PIP_SETTINGS:
+            yield _observation(KIND_PY_REPLACES, file.path, "the settings of pip")
 
 
 def _is_in_library(path: str) -> bool:
     """On Windows, the modules of Python itself are in "Lib", which other files are put in too."""
     folder, _, rest = path.partition("/")
-    if folder != "lib" or not path.endswith((*SOURCE_SUFFIXES, *COMPILED_SUFFIXES, ".pyd")):
+    if folder != "lib":
         return False
-    return "/" not in rest or rest.partition("/")[0] in sys.stdlib_module_names
+    if "/" in rest:
+        return rest.partition("/")[0] in sys.stdlib_module_names
+    return rest.endswith((*SOURCE_SUFFIXES, *COMPILED_SUFFIXES, ".pyd"))
 
 
 def _hidden(contents: ArchiveContents) -> Iterator[Observation]:

@@ -8,11 +8,12 @@ from boomstack.acquisition import pypi
 from boomstack.acquisition.fetch import FetchError, UrlRefused
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.acquisition.pipeline import LocalFileError
-from boomstack.acquisition.pypi import acquire_local_pypi, acquire_pypi
+from boomstack.acquisition.pypi import acquire_local_pypi, acquire_planned, acquire_pypi
 from boomstack.advisories import Advisory, AdvisoryResult
 from boomstack.deadline import Deadline, OutOfTime
 from boomstack.ecosystems.errors import PackageNotFound, VersionNotFound
 from boomstack.ecosystems.pypi.spec import parse_spec
+from boomstack.installers.plan import PlannedPackage
 from tests.conftest import ExpiresAfter, FakeFetcher, StaticAdvisories, serve_pypi
 from tests.fixtures.python_packages import (
     SDIST,
@@ -253,3 +254,117 @@ def test_limits_apply_to_local_files(config, tmp_path):
     small = dataclasses.replace(config, limits=dataclasses.replace(config.limits, max_tarball_mb=1))
     with pytest.raises(LocalFileError, match="larger than"):
         acquire_local_pypi(path, small, Deadline(60))
+
+
+# A file from pip's plan
+
+
+PLANNED = PlannedPackage(
+    "demo", "1.0", WHEEL_NAME, file_url(WHEEL_NAME), compute_sri(WHEEL, "sha256"), requested=True
+)
+NEWER_SDIST = "demo-2.0.tar.gz"
+
+
+def acquire_plan(config, fetcher, package=PLANNED, asked="demo", **kwargs):
+    spec = asked and parse_spec(asked)
+    return acquire_planned(package, "pip 26.3", spec, config, fetcher, TARGET, **kwargs)
+
+
+def newer_versions(result) -> list[str]:
+    return [note for note in result.notes if "is newer" in note]
+
+
+def test_the_file_of_the_plan_is_the_one_that_is_read(config):
+    # Without a plan, the wheel of the newest version would be taken.
+    newer = "demo-3.0-py3-none-any.whl"
+    fetcher = serve_pypi("demo", {WHEEL_NAME: WHEEL, newer: WHEEL})
+    result = acquire_plan(config, fetcher)
+    assert result.complete and result.findings == ()
+    assert (result.identity.spec, result.release.url) == ("demo@1.0", file_url(WHEEL_NAME))
+    assert result.artifact.integrity == PLANNED.integrity
+    assert file_url(newer) not in fetcher.requests
+    chosen = f"demo==1.0, {WHEEL_NAME} for CPython 3.12.2 on win-amd64"
+    assert result.stages[0].detail == f"pip 26.3 chose {chosen}"
+    [note] = result.notes
+    assert note.startswith(f"Only {WHEEL_NAME} was checked, the file that pip 26.3 chose for ")
+
+
+@pytest.mark.parametrize(
+    ("asked", "said"),
+    [("demo", True), ("demo==1.0", False), (None, False)],
+)
+def test_a_newer_version_without_a_wheel_is_mentioned_to_whoever_asked(config, asked, said):
+    fetcher = serve_pypi("demo", {WHEEL_NAME: WHEEL, NEWER_SDIST: SDIST})
+    notes = newer_versions(acquire_plan(config, fetcher, asked=asked))
+    assert bool(notes) == said
+    if said:
+        assert "Version 2.0 of demo is newer, but PyPI has no wheel of it" in notes[0]
+
+
+@pytest.mark.parametrize(
+    "others",
+    [
+        {"demo-0.9.tar.gz": SDIST},
+        {"demo-2.0-py3-none-any.whl": WHEEL},  # left out by pip for another reason
+        {"demo-2.0-cp39-cp39-win_amd64.whl": WHEEL},
+    ],
+)
+def test_other_versions_are_not_mentioned(config, others):
+    fetcher = serve_pypi("demo", {WHEEL_NAME: WHEEL, **others})
+    assert newer_versions(acquire_plan(config, fetcher)) == []
+
+
+def test_the_same_version_is_never_called_newer(config):
+    # A wheel that pip takes and BoomStack does not think fits, beside the source of that version.
+    name = "demo-1.0-cp312-cp312-win_amd64.whl"
+    package = dataclasses.replace(PLANNED, file_name=name, url=file_url(name))
+    fetcher = serve_pypi("demo", {name: WHEEL, SDIST_NAME: SDIST})
+    result = acquire_plan(config, fetcher, package)
+    assert result.contents is not None
+    assert newer_versions(result) == []
+
+
+OTHER = compute_sri(SDIST, "sha256")
+
+
+@pytest.mark.parametrize(
+    ("changed", "detail"),
+    [
+        ({"file_name": "demo-1.0-py2-none-any.whl"}, "which PyPI does not list"),
+        ({"integrity": OTHER}, "in different ways"),
+        ({"url": file_url(f"other/{WHEEL_NAME}")}, "in different ways"),
+    ],
+)
+def test_an_index_that_contradicts_the_plan_leaves_the_package_unchecked(config, changed, detail):
+    fetcher = serve_pypi("demo", {WHEEL_NAME: WHEEL})
+    result = acquire_plan(config, fetcher, dataclasses.replace(PLANNED, **changed))
+    assert not result.complete and result.contents is None
+    assert signals(result) == ["acquisition.registry_invalid"]
+    assert detail in result.stages[0].detail
+    assert result.identity.spec == "demo@1.0"
+    assert fetcher.requests == [INDEX]
+
+
+def test_an_index_without_a_digest_for_the_planned_file_is_no_confirmation(config):
+    fetcher = serve_pypi("demo", {WHEEL_NAME: WHEEL}, hashes={})
+    assert signals(acquire_plan(config, fetcher)) == ["acquisition.registry_invalid"]
+
+
+def test_a_planned_project_that_is_gone_is_a_failed_stage_and_no_wrong_name(config):
+    result = acquire_plan(config, FakeFetcher())
+    assert signals(result) == ["acquisition.registry_invalid"]
+    assert f"pip chose {WHEEL_NAME}, but project not found" in result.stages[0].detail
+
+
+def test_bytes_that_differ_from_the_plan_are_not_read(config):
+    fetcher = serve_pypi("demo", {WHEEL_NAME: WHEEL})
+    fetcher.responses[file_url(WHEEL_NAME)] = SDIST
+    result = acquire_plan(config, fetcher)
+    assert signals(result) == ["integrity.mismatch"]
+    assert result.contents is None and not result.complete
+
+
+def test_the_time_limit_holds_while_the_planned_file_is_compared(config):
+    fetcher = serve_pypi("demo", {WHEEL_NAME: WHEEL, NEWER_SDIST: SDIST})
+    result = acquire_plan(config, fetcher, deadline=ExpiresAfter(1))
+    assert signals(result) == ["acquisition.out_of_time"]

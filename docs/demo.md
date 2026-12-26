@@ -48,7 +48,7 @@ boomstack scan express@5.2.1
 - `pytest -q` should end with every test passing.
 - The fixture builder writes the handmade test packages to `demo/fixtures/`. Git ignores `demo/`.
 - The express scan checks the network path and stores OSV's answer in
-  `~/.boomstack/osv-cache.json`. If OSV cannot be reached during the demo, an answer cached in the
+  `~/.boomstack/osv-cache/`. If OSV cannot be reached during the demo, an answer cached in the
   last 7 days is used, so run this on the demo machine on the day of the demo.
 
 Build the website once, for the report viewer in step 6:
@@ -79,9 +79,9 @@ Run every command from the repository folder with the virtual environment active
   code.
 - Malicious packages rely on that: an install script that downloads and runs a program, or a name
   one letter away from a popular package.
-- BoomStack stands in front of npm. It looks the exact version up in OSV, downloads it, reads it in
-  memory without running it, and decides Allow, Warn or Block. Only then does npm install the
-  bytes that were scanned, with install scripts turned off.
+- BoomStack stands in front of npm, and of pip in the same way. It looks the exact version up in OSV,
+  downloads it, reads it in memory without running it, and decides Allow, Warn or Block. Only then
+  does npm install the bytes that were scanned, with install scripts turned off.
 
 ### 2. A real package passes (1 minute, needs network)
 
@@ -200,8 +200,8 @@ Point at:
   `npm_config_ignore_scripts=true` in its environment).
 - Afterwards BoomStack checked that `package-lock.json` records the exact version and hash it
   scanned. If it did not, the run would fail with exit code 5.
-- Dependencies are not scanned yet. They are installed with scripts off, and the report counts
-  them.
+- The dependencies of an npm package are not scanned yet. They are installed with scripts off, and
+  the report counts them. `install pip` scans everything that it installs.
 
 ### 6. The evidence (1 minute)
 
@@ -254,7 +254,7 @@ echo "Mail asha.rao@college.example, password: hunter2xyz" | boomstack ai check 
   test packages against the team's own rules.
 - The weights and the thresholds (0.40 to warn, 0.75 to block) are placeholders that have not been
   calibrated on labelled data. Every report says so.
-- Only the named package is scanned, not its dependencies.
+- For npm, only the named package is scanned, not its dependencies. For pip, all of them are.
 - The OSV check only catches versions that have already been reported. A new attack has to be
   caught by the code checks.
 - The AI gateway protects only apps that are pointed at it. Its patterns miss data without a fixed

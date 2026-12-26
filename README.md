@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Inspect packages before they reach your environment.</strong><br>
-  A Python CLI that scans npm and PyPI packages without running them, and installs an npm package only if the policy allows.
+  A Python CLI that scans npm and PyPI packages without running them, and installs them only if the policy allows.
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/status-prototype-FF5A1F" alt="Status: prototype">
   <img src="https://img.shields.io/badge/CLI-Click-4B5563" alt="CLI built with Click">
   <a href="https://www.npmjs.com/"><img src="https://img.shields.io/badge/npm-supported-CB3837?logo=npm&amp;logoColor=white" alt="npm supported"></a>
-  <a href="https://pypi.org/"><img src="https://img.shields.io/badge/PyPI-scan%20only-3775A9?logo=pypi&amp;logoColor=white" alt="PyPI: scan only"></a>
+  <a href="https://pypi.org/"><img src="https://img.shields.io/badge/PyPI-supported-3775A9?logo=pypi&amp;logoColor=white" alt="PyPI supported"></a>
   <a href="https://github.com/spongebob2005/BOOMSTACK/commits/main"><img src="https://img.shields.io/github/last-commit/spongebob2005/BOOMSTACK?color=2EE6C5" alt="Last commit"></a>
 </p>
 
@@ -27,23 +27,24 @@ To run the live demo yourself from a fresh clone, follow [docs/demo.md](docs/dem
 
 ## What it does today
 
-BOOM STACK is a pre-install security gate for npm packages. It also scans packages from PyPI, but does
-not gate their installation yet. For npm:
+BOOM STACK is a pre-install security gate for packages from npm and PyPI:
 
 1. Resolve the requested package to an exact version and look that version up in
    [OSV](https://osv.dev). A version OSV lists as malicious is blocked before
-   anything is downloaded; otherwise its tarball is downloaded.
-2. Verify the tarball against the registry's integrity hash and read it in memory,
-   without running any of its code.
-3. Extract features (install scripts, code behaviour, obfuscation, metadata) and
+   anything is downloaded; otherwise its file is downloaded.
+2. Verify the file against the registry's hash and read it in memory, without
+   running any of its code.
+3. Extract features (what runs by itself, code behaviour, obfuscation, metadata) and
    run the built-in plugins.
 4. Combine the findings into a risk score and apply the policy: Allow, Warn or Block.
-5. Append an audit event, and only for `install npm --execute` after an Allow (or a
-   confirmed Warn), install that exact version with install scripts disabled.
+5. Append an audit event, and only for `install ... --execute` after an Allow (or a
+   confirmed Warn), install exactly what was scanned, with install scripts disabled.
+
+For pip, all packages that the install would add are scanned, and one that is not allowed stops the
+whole install. For npm, only the requested package is scanned, not its dependencies.
 
 **Important:** the risk weights and thresholds are placeholders that have not been
-calibrated on labelled data, and only the requested package is scanned, not its
-dependencies. Treat a decision as a strong hint, not a guarantee.
+calibrated on labelled data. Treat a decision as a strong hint, not a guarantee.
 
 | Capability | Status |
 | --- | --- |
@@ -54,8 +55,8 @@ dependencies. Treat a decision as a strong hint, not a guarantee.
 | Local audit log | Available |
 | [Fixture benchmark](docs/benchmark.md) (decision and scan time per handmade test package) | Available; a small fixture set, not an evaluation |
 | PyPI package scan (`--pm pip`) with Allow / Warn / Block | Available; [known false alarms](docs/real-packages.md) |
-| Install gate for pip | Planned |
-| Dependency (transitive) scanning | Planned |
+| Install gate for pip (every package scanned, only wheels, pinned by sha256) | Available; [some popular packages get a Warn](docs/real-packages.md#installs-with-everything-they-add) |
+| Dependency (transitive) scanning | Available for pip installs; planned for npm |
 | [Gateway that guards calls to AI services](docs/shadow-ai.md) (`ai serve`, `ai check`) | Available for OpenAI-style and Anthropic-style chat calls |
 | Shadow AI audit of network logs (`ai audit`) | Available |
 | Scorer plugins | Placeholder commands |
@@ -63,7 +64,7 @@ dependencies. Treat a decision as a strong hint, not a guarantee.
 ## Tutorial
 
 Follow these steps to install the CLI, scan a package and install it through
-the gate. Scanning never runs package code: the tarball is read in memory and
+the gate. Scanning never runs package code: the package is read in memory and
 nothing from it is written to disk.
 
 ### 1. Set up the project
@@ -115,16 +116,17 @@ Findings: 3 (1 counted in the score)
 
 Before downloading, `scan` asks OSV whether that exact version is a known
 malicious package. If it is, the policy blocks it and nothing is downloaded.
-Each answer is cached in `~/.boomstack/osv-cache.json`; when OSV cannot be
+Each answer is cached in `~/.boomstack/osv-cache/`; when OSV cannot be
 reached, an answer cached in the last 7 days is used and the report says so.
 With no usable answer the scan is incomplete, never reported as clean. Set
 `enabled = false` under `[advisories]` in a `--config` file to turn the lookup off.
 
-A scan stops gathering evidence after 5 minutes, downloads included, so that neither
+A scan stops gathering evidence after 5 minutes, downloads included, plus 5 seconds for
+every MB of Python code in the package (10 minutes at most), so that neither
 a slow server nor a package built to be slow to analyse can hold up a build. Code that
 runs at install time is analysed first. A scan that was cut off is incomplete: the
-built-in policy warns, or blocks in CI. Set `scan_timeout_s` under `[limits]` in a
-`--config` file to change the limit.
+built-in policy warns, or blocks in CI. Set `scan_timeout_s` and `python_s_per_mb` under
+`[limits]` in a `--config` file to change the limit.
 
 A local tarball is scanned by its path, for example
 `boomstack scan ./some-package-1.0.0.tgz`; its name and version are then only
@@ -161,9 +163,11 @@ not followed. If a file that Python would run cannot be read, that is a finding,
 and never a clean result.
 
 One version often has many files, for different systems and Python versions. The scan covers the one for
-the Python that runs BOOM STACK, and the report names both. It follows pip's rules without options, so a
+the Python that runs BOOM STACK, and the report names both. To check the file for another one, give the path
+of that Python or of its virtual environment with `--python`, for example `--python ./.venv`. BOOM STACK runs
+that Python (3.10 or later) to ask which files fit, without loading anything installed in it. The scan follows pip's rules without options, so a
 different file can be installed with `--pre`, `--no-binary`, `--platform`, a constraint, another index or
-a pip configuration file, and in an environment with another Python. Only pypi.org is supported. Give a
+a pip configuration file, and in an environment with a Python other than the one checked. Only pypi.org is supported. Give a
 name or `name==version`; ranges, extras, markers and URLs are refused.
 
 pip builds a source distribution before installing it, which runs code of the package. What that build
@@ -178,10 +182,11 @@ command it would run, without running it:
 boomstack install npm express@5.2.1
 ```
 
-`install pip` only shows PyPI metadata. pip installs are not gated yet; use `scan --pm pip`:
+`install pip` asks pip which packages the install would add to the active virtual environment, scans each
+of them, and shows the decision for all. Nothing is installed:
 
 ```bash
-boomstack install pip requests
+boomstack install pip requests==2.34.2
 ```
 
 Check the available commands and options:
@@ -203,7 +208,7 @@ Each line is a separate JSON event. The log is local to the current user's
 home directory; on Linux and macOS the log and its folder are readable by that
 user only.
 
-Every `scan` and `install npm` appends one event (schema `boomstack.audit/v2`), including
+Every `scan` and `install` appends one event (schema `boomstack.audit/v2`), including
 runs that stop with an error or are interrupted with Ctrl+C. An event records the package identity and hashes,
 plugin statuses, which signals fired and where, the risk score, the policy
 decision and the exit code. It never records code excerpts, explanations, error
@@ -236,6 +241,33 @@ or git. The package's dependencies are
 installed without being scanned (their install scripts do not run either); the
 report counts them.
 
+#### Python packages
+
+Activate the virtual environment to install into, or name it with `--python PATH`. Without either, BOOM
+STACK refuses: it never picks a Python on its own.
+
+```bash
+boomstack install pip requests==2.34.2 --execute
+```
+
+1. pip (23.0 or later) works out which packages are needed. BOOM STACK starts the pip of that environment
+   without any pip configuration file or `PIP_*` variable, so that only pypi.org is asked.
+2. Every package that pip would add is scanned, a few at a time. The strictest decision is the one for all
+   of them, and the report names the package that it comes from. Packages that are installed already and
+   fit are listed, but not scanned, and stay as they are. If another version is needed, pip replaces the
+   one that is there, and the report names both. Two packages that would put different content in the same
+   place, such as a module `helper` in each, are a Warn: pip would let one overwrite the other without a word.
+3. After an Allow, or a Warn that you confirm, pip installs exactly those files: each one is pinned to its
+   version and to the sha256 of the scan, so pip refuses a file that was exchanged since.
+4. BOOM STACK compares what pip reports, and what is in the environment afterwards, with the plan. If
+   anything else was installed or changed, the run fails with exit 5. If another program changes the
+   environment while you read the report, nothing is installed.
+
+Only wheels are installed. A source distribution would have to run its own code to be built, so a package
+without a wheel for that Python is refused (exit 5). A Python that belongs to the operating system is
+refused as well. With `--no-deps`, which this needs, pip does not warn if a new version does not fit
+another package that was installed before.
+
 ### 5. Guard calls to AI services
 
 ```bash
@@ -259,12 +291,15 @@ echo "Mail asha.rao@college.example, password: hunter2xyz" | boomstack ai check 
 | Command | Behavior |
 | --- | --- |
 | `boomstack scan <name[@version]> \| <./file.tgz>` | Download and analyse a package without installing it; prints Allow, Warn or Block (exit 0, 3 or 4) |
-| `boomstack scan <name[==version]> --pm pip` | The same for a project on PyPI, or a local `.whl` or source distribution; installing it is not gated yet |
+| `boomstack scan <name[==version]> --pm pip` | The same for a project on PyPI, or a local `.whl` or source distribution |
+| `boomstack scan ... --pm pip --python PATH` | Check the file for that Python or virtual environment, not for the Python that runs BOOM STACK |
 | `boomstack scan ... --json` / `--json-out FILE` | Emit the `boomstack.report/v1` JSON report ([contract](docs/report-v1.md), [sample](samples/report-v1.sample.json)) |
 | `boomstack scan ... --ci` | CI mode (also when `CI=true`): a Warn is decided by the policy, Block by default |
 | `boomstack install npm <name[@version]>` | Scan, then show the npm command an install would run (dry run) |
 | `boomstack install npm ... --execute` | Scan, then install that exact version with scripts disabled if the policy allows it (exit 5 if npm fails, or the lockfile is missing or does not match the scan) |
-| `boomstack install pip <name>` | Show PyPI metadata only; nothing is installed |
+| `boomstack install pip <name[==version]>` | Scan the package and everything pip would add with it, then show the decision for all (dry run) |
+| `boomstack install pip ... --execute` | The same, then install exactly the scanned files if the policy allows it (exit 5 if pip fails, or anything else is in place afterwards) |
+| `boomstack install pip ... --python PATH` | Install into that Python or virtual environment, not into the active one |
 | `--policy FILE` / `--config FILE` | Use your own policy or override the defaults in `src/boomstack/defaults.toml` |
 | `boomstack plugin list` | List the built-in plugins every scan runs |
 | `boomstack plugin add <name>` | Not supported yet (third-party plugins) |
@@ -291,19 +326,19 @@ when = { package = "left-pad" } # every version
 action = "block"
 ```
 
-A `pypi:` entry applies to `scan --pm pip`. An exception waives a finding, but does not make an incomplete
-scan complete.
+A `pypi:` entry applies to `scan --pm pip` and to every package of an `install pip`. An exception waives
+a finding, but does not make an incomplete scan complete.
 
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Allowed (with `install npm --execute`: installed and the lockfile check passed) |
+| 0 | Allowed (with `install ... --execute`: installed, and what was installed is what was scanned) |
 | 1 | Internal error, or an install whose audit event could not be written |
-| 2 | Usage error: bad package name, version range, missing file, invalid policy, no `package.json` |
+| 2 | Usage error: bad package name, version range, missing file, invalid policy, no `package.json`, no virtual environment |
 | 3 | Warn that was not confirmed |
 | 4 | Blocked by the policy |
-| 5 | npm missing or failed, or the lockfile does not match the scanned package or could not be checked |
+| 5 | npm or pip is missing or failed, or what was installed does not match the scan or could not be checked |
 
 ## Development
 
@@ -313,8 +348,9 @@ pytest -q
 ruff check .
 ```
 
-The tests never use the network or run npm, and every test package is a
-handmade, harmless fixture (`tests/fixtures/build_fixtures.py`).
+The tests never leave this machine and never run npm. Some run a real pip in a
+throwaway environment, against a package index that the test serves itself. Every
+test package is handmade and harmless (`tests/fixtures/`).
 
 `python -m tools.benchmark` scans every fixture and `express@5.2.1` five times
 each and rewrites [docs/benchmark.md](docs/benchmark.md) with the decisions and
@@ -347,12 +383,12 @@ scan times it measured (`--offline` leaves out express and needs no network).
         ├── advisories.py   # Known-malicious lookup in OSV, with an answer cache
         ├── report.py       # report/v1 JSON and the terminal view
         ├── audit.py        # Audit log events
-        ├── installer.py    # npm install gate (scripts disabled, lockfile check)
         ├── acquisition/    # Registry resolution, download, integrity, archive reading
         ├── features/       # Feature extraction from install scripts and code
         ├── plugins/        # Built-in detection plugins
         ├── risk/           # Rules and risk score
         ├── policy/         # Policy engine and default policy
+        ├── installers/     # The install gate, and how each package manager installs
         ├── shadow_ai/      # AI gateway, guardrails and log audit
         └── ecosystems/     # Names, versions and registry data of each ecosystem
 ```
@@ -369,8 +405,8 @@ package ecosystem has to provide.
 - [x] Measure decisions and scan time on the handmade fixtures.
 - [x] Fetch, verify and read PyPI packages without installing them.
 - [x] Analyse the code of Python packages.
-- [ ] Gate pip installs.
-- [ ] Scan transitive dependencies before installing them.
+- [x] Gate pip installs, with every package that they add.
+- [ ] Scan the dependencies of npm packages before installing them.
 - [x] Build Shadow AI log analysis and a gateway that guards AI calls.
 - [ ] Add a plugin interface for risk scorers.
 - [ ] Evaluate detection quality, false positives, and latency.

@@ -397,7 +397,7 @@
         {
           "id": "encoded_eval_same_file",
           "score": 0.6,
-          "description": "a file carries a base64 payload and runs strings as code: package/install.js"
+          "description": "a file carries an encoded payload and runs strings as code: package/install.js"
         }
       ],
       "thresholds": {
@@ -409,7 +409,7 @@
       "reasons": [
         "rule install_hook_remote_exec: an install script downloads code and runs it",
         "rule install_hook_runs_obfuscated_js: install-time JavaScript is obfuscated or runs strings as code: package/install.js",
-        "rule encoded_eval_same_file: a file carries a base64 payload and runs strings as code: package/install.js",
+        "rule encoded_eval_same_file: a file carries an encoded payload and runs strings as code: package/install.js",
         "hooks.remote_exec (critical) at package/package.json:6",
         "code.dynamic_eval (high) at package/install.js:2",
         "obf.base64_payload (high) at package/install.js:1"
@@ -475,7 +475,7 @@
     "Top reasons:",
     "  - rule install_hook_remote_exec: an install script downloads code and runs it",
     "  - rule install_hook_runs_obfuscated_js: install-time JavaScript is obfuscated or runs strings as code: package/install.js",
-    "  - rule encoded_eval_same_file: a file carries a base64 payload and runs strings as code: package/install.js",
+    "  - rule encoded_eval_same_file: a file carries an encoded payload and runs strings as code: package/install.js",
     "  - hooks.remote_exec (critical) at package/package.json:6",
     "  - code.dynamic_eval (high) at package/install.js:2",
     "",

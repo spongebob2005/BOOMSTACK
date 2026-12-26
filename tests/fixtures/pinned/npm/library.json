@@ -531,7 +531,7 @@
         {
           "id": "encoded_eval_same_file",
           "score": 0.6,
-          "description": "a file carries a base64 payload and runs strings as code: package/index.js"
+          "description": "a file carries an encoded payload and runs strings as code: package/index.js"
         }
       ],
       "thresholds": {
@@ -541,7 +541,7 @@
         "calibrated": false
       },
       "reasons": [
-        "rule encoded_eval_same_file: a file carries a base64 payload and runs strings as code: package/index.js",
+        "rule encoded_eval_same_file: a file carries an encoded payload and runs strings as code: package/index.js",
         "obf.identifier_mangling (high) at package/index.js:15",
         "code.dynamic_eval (low) at package/index.js:14",
         "exec.child_process (low) at package/index.js:1"
@@ -611,7 +611,7 @@
     "  ... and 3 more (use --json for all of them)",
     "",
     "Top reasons:",
-    "  - rule encoded_eval_same_file: a file carries a base64 payload and runs strings as code: package/index.js",
+    "  - rule encoded_eval_same_file: a file carries an encoded payload and runs strings as code: package/index.js",
     "  - obf.identifier_mangling (high) at package/index.js:15",
     "  - code.dynamic_eval (low) at package/index.js:14",
     "  - exec.child_process (low) at package/index.js:1",

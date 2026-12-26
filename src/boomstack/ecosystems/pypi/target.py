@@ -32,12 +32,15 @@ class PythonTarget:
         ranks = {tag: rank for rank, tag in enumerate(supported)}
         return cls(label, Version(".".join(map(str, version))), MappingProxyType(ranks))
 
+    @staticmethod
+    def describe(implementation: str, version: str, platform: str) -> str:
+        return f"{implementation} {version} on {platform}"
+
     @classmethod
     def running(cls) -> PythonTarget:
         """The Python that runs BoomStack."""
-        label = (
-            f"{platform.python_implementation()} {platform.python_version()} "
-            f"on {sysconfig.get_platform()}"
+        label = cls.describe(
+            platform.python_implementation(), platform.python_version(), sysconfig.get_platform()
         )
         return cls.of(label, sys.version_info[:3], sys_tags())
 

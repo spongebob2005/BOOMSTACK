@@ -57,7 +57,7 @@ POLICY_PLUGIN_ID = "policy"
 POLICY_ENGINE_VERSION = "0.1.0"
 DEFAULT_POLICY_RESOURCE = "policy/default_policy.toml"
 
-ACTIONS: tuple[str, ...] = ("allow", "warn", "block")
+ACTIONS: tuple[str, ...] = ("allow", "warn", "block")  # from the least to the most strict
 BANDS: tuple[str, ...] = ("low", "medium", "high", "critical", "unknown")
 # Facts about the bytes and the scan rather than behaviour a reviewer can accept: a tampered or
 # hostile archive, a mismatched identity, a published advisory, or a scan that could not finish.
@@ -206,6 +206,11 @@ def decide(
             )
     # Unreachable for a validated policy, whose last rule has no condition; kept as a safe stop.
     raise PolicyError(f"{policy.source}: no rule matched")
+
+
+def strictness(action: Action) -> int:
+    """The larger, the stricter."""
+    return ACTIONS.index(action)
 
 
 def _rule_matches(rule: PolicyRule, assessment: RiskAssessment, *, package_allowed: bool) -> bool:

@@ -32,9 +32,18 @@ class OutOfTime(Exception):
 class Deadline:
     """The moment by which a scan has to stop gathering evidence."""
 
-    def __init__(self, seconds: float, *, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        seconds: float,
+        *,
+        at_most: float = math.inf,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """``at_most`` is how many seconds from now it can be put off to with ``extend``."""
         self._clock = clock
-        self._end = clock() + seconds
+        now = clock()
+        self._end = now + min(seconds, at_most)
+        self._latest = now + at_most
 
     def remaining(self) -> float:
         """Seconds left, negative once the deadline has passed."""
@@ -47,6 +56,9 @@ class Deadline:
     def check(self) -> None:
         if self.expired:
             raise OutOfTime
+
+    def extend(self, seconds: float) -> None:
+        self._end = min(self._end + seconds, self._latest)
 
     def sooner(self, seconds: float) -> Deadline:
         """A deadline for one step: ``seconds`` from now, but never later than this one."""

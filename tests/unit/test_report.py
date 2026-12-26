@@ -49,6 +49,10 @@ TOP_LEVEL = [
     "limitations",
     "exit_code",
     "duration_ms",
+    "dependencies",
+    "already_installed",
+    "replaced",
+    "conflicts",
 ]
 PACKAGE_KEYS = {
     "ecosystem",
@@ -247,7 +251,7 @@ def test_an_unread_manifest_inside_the_package_is_never_allowed(config, tmp_path
 def test_a_scan_that_ran_out_of_time_says_so(config, tmp_path, monkeypatch):
     def report_after(checks):
         deadline = ExpiresAfter(checks)
-        monkeypatch.setattr("boomstack.scan.Deadline", lambda seconds: deadline)
+        monkeypatch.setattr("boomstack.scan.Deadline", lambda *_, **__: deadline)
         report = local_report(config, tmp_path, "bs-fixture-install-remote")
         assert_contract(report)
         return report, deadline.checked

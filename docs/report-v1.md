@@ -2,12 +2,13 @@
 
 Sections 6 and 7 of the design document, kept in the repository next to the code that implements
 them (`src/boomstack/report.py`). The sample referred to below is
-[`samples/report-v1.sample.json`](../samples/report-v1.sample.json), rebuilt with
-`python -m tests.fixtures.report_sample`.
+[`samples/report-v1.sample.json`](../samples/report-v1.sample.json). A second one,
+[`samples/report-v1.tree.sample.json`](../samples/report-v1.tree.sample.json), is about a package with
+dependencies (6.10). Both are rebuilt with `python -m tests.fixtures.report_sample`.
 
 ## 6. JSON report contract: `boomstack.report/v1`
 
-Produced by `boomstack scan --json`, `boomstack install npm ... --json`, or `--json-out FILE`. One JSON
+Produced by `boomstack scan --json`, `boomstack install npm|pip ... --json`, or `--json-out FILE`. One JSON
 object, UTF-8, keys in snake_case. Sample: `../samples/report-v1.sample.json` (a block case with every
 section populated).
 
@@ -33,6 +34,10 @@ section populated).
 | `limitations` | string[] | Plain sentences to show as-is |
 | `exit_code` | integer | Same as the process exit code (6.8) |
 | `duration_ms` | integer | Whole run |
+| `dependencies` | array \| null | 6.10; the other packages that an install would add. Null if they were not looked at, which is not the same as an empty array. Reports written before this field was added do not have it |
+| `already_installed` | string[] \| null | 6.10; packages that would be used as they are, and were **not scanned**. Null like `dependencies` |
+| `replaced` | array \| null | 6.10; `{ name, from, to }` for every package of which another version is installed now. Null like `dependencies` |
+| `conflicts` | array \| null | 6.10; packages that would change files of another one. Null like `dependencies` |
 
 ### 6.2 `package`
 
@@ -81,12 +86,16 @@ before it do not have that stage.)
 `action` (`"allow" | "warn" | "block"`), `rule_id`, `policy_version`, `policy_source` (`"builtin"` or the
 file path), `policy_sha256`, `exception_id` (string | null), `confirmed_by_user` (true/false for warn in an
 interactive session, null otherwise), `effective_action` (what happened after Warn handling: `"allow" |
-"block"`).
+"block"`), `decided_by` (`{ name, version }` | null: the package that the decision comes from, 6.10).
 
 ### 6.7 `install`
 
-`attempted` (bool), `argv` (string[]), `npm_version`, `exit_code`, `scripts` (`"ignored"`), `post_check`
-(`{ status: "passed" | "failed" | "skipped", lock_version, lock_integrity }`), `unscanned_packages` (int).
+`attempted` (bool), `argv` (string[]), `npm_version`, `exit_code`, `scripts` (`"ignored"`, or `"none"` if
+packages of this kind have no install scripts, as wheels), `post_check`
+(`{ status: "passed" | "failed" | "skipped", lock_version, lock_integrity }`), `unscanned_packages` (int),
+`installer` (string \| null: the program and its version, `"pip 26.3"`), `requirements` (string[]: for pip,
+one `name==version --hash=sha256:...` for each file; empty for npm). Reports written before the last two
+were added do not have them.
 
 ### 6.8 Exit codes
 
@@ -112,6 +121,46 @@ interactive session, null otherwise), `effective_action` (what happened after Wa
   measured probability or accuracy.
 - Never show unknown as safe. An incomplete scan has band `unknown`, which gets its own colour.
 
+### 6.10 A package with its dependencies
+
+An install adds a package and everything it needs, so all of them are scanned and there is one decision. In
+such a report `dependencies` is an array. The other fields keep their meaning:
+
+- `package`, `stages`, `features`, `plugins`, `findings` and `risk` are about the package that was asked for.
+- `decision` and `exit_code` are about **all** packages: the strictest decision of any of them. `rule_id` and
+  `exception_id` are those of the package named in `decided_by`, which is null if every package is allowed. If
+  several are equally strict, the package that was asked for is named, else the one with the highest score.
+  So a report can have a low `risk` and a Block: **show `decided_by` next to the verdict.**
+- `dependencies[]` has every other package that would be installed, the strictest decision first:
+
+| Field | Type | Notes |
+|---|---|---|
+| `name`, `version` | string | |
+| `tarball_url`, `integrity` | string | The file that would be installed, as in 6.2 |
+| `integrity_verified` | bool | False also if it was not downloaded |
+| `sha256` | string \| null | null if it was not downloaded |
+| `decision` | object | `{ action, rule_id, exception_id }` for this package alone |
+| `risk` | object | `{ score, band, complete, incomplete_reasons, rules_fired, reasons }`, as in 6.5. Show `reasons`: a rule can weigh more than all findings |
+| `findings` | array | As in 6.4, only those with `counted: true` |
+| `findings_total` | integer | How many there are; a scan of that package alone lists them all |
+| `limitations` | string[] | What applies to this package only |
+| `duration_ms` | integer | |
+
+- `already_installed` names packages that are installed before and would be kept. Nobody scanned them.
+- `replaced[]` names the packages that take the place of another version, which can be the one that was asked
+  for: `from` is the version that is installed now and `to` the one that would be.
+- `conflicts[]` says which packages would put different content in the same place, so that one of them
+  changes what another does. Each entry is `{ name, version, other, what, count }`: the package, the name of
+  the project that has the same place (planned or installed, and not replaced), the first such place, such as
+  `"module helper"` or `"command demo"`, and how many there are. This takes two packages, so the scan of
+  neither shows it. A conflict makes an Allow a Warn with the rule `files-of-another-package`, for which
+  `decided_by` is the package of the first entry. As with any Warn, the policy decides in CI. A Warn or a
+  Block for another reason stays what it is.
+- If the package that was asked for is installed already, `package` is null, the `resolution` stage is `ok`,
+  `risk.band` is `unknown` and the decision is about the dependencies that are new. If there are none either,
+  nothing would be installed: the decision is `allow` with the rule `nothing-to-install`. That is **not** a
+  statement about the package, and `limitations` says so.
+
 ## 7. Web tokens for the landing page (proposal; brand colours taken from the README badges)
 
 | Token | On white (light theme) | Contrast | On navy `#0B1220` (dark theme) | Contrast |
@@ -135,23 +184,29 @@ signal, location, explanation, excerpt in monospace as text); "Not checked" pane
 
 ## Implementation notes (version 0.2.0)
 
-`boomstack scan` and `boomstack install npm` write reports. How they fill the contract where the
+`boomstack scan` and `boomstack install` write reports. How they fill the contract where the
 text above leaves a choice:
 
 - **Warn in a scan.** A scan installs nothing, so there is nothing to confirm: a Warn exits 3, with
   `confirmed_by_user: null` and `effective_action: "block"`. In CI mode the policy has already turned
   a Warn into Allow or Block.
-- **Warn in an install.** `install npm --execute` asks `Install anyway? [y/N]` only in an
+- **Warn in an install.** `install ... --execute` asks `Install anyway? [y/N]` only in an
   interactive developer session; `confirmed_by_user` is the answer (Enter and anything except `y` or
   `yes` mean no). Without a terminal it is `false` unless `--yes-warn` was given. A confirmed Warn has
   `effective_action: "allow"`; an unconfirmed one exits 3 with `effective_action: "block"`.
 - **The `install` section.** It is null when nothing was planned (a Block, a Warn not confirmed with
-  `--execute`, or a package whose integrity was not verified). A dry run (`install npm` without
-  `--execute`) has an object with `attempted: false` and the `argv` that `--execute` would run, with
-  `npm` as the program name; after a Warn the dry run still exits 3, because an install would need
-  the Warn confirmed. Additive fields: `install.detail` (one sentence on what happened) and
-  `install.post_check.detail` (why the check passed, failed or was skipped). `argv[0]` is the full
-  path of the npm that ran.
+  `--execute`, a package whose integrity was not verified, or if everything was installed before). A dry run
+  (an install without `--execute`) has an object with `attempted: false` and the `argv` that `--execute`
+  would run, with `npm` or `pip` as the program name; after a Warn the dry run
+  still exits 3, because an install would need the Warn confirmed. Additive fields: `install.detail` (one sentence on what happened) and
+  `install.post_check.detail` (why the check passed, failed or was skipped). After an install with npm, `argv[0]`
+  is the full path of the npm that ran.
+- **Installs with pip.** `install pip` scans every package that pip would add (6.10). `argv` has the options
+  that pip is given, with `pip` as the program name in a dry run. In an install, `argv[0]` is the full path of
+  the Python whose pip ran; the code that BoomStack starts pip with is left out. The files it installs are in
+  `requirements`. `npm_version`, `lock_version` and `lock_integrity` are null, `scripts` is `"none"`, and
+  `unscanned_packages` counts the packages that changed besides the planned ones. `duration_ms` covers
+  pip's plan and the scans, not the install.
 - **Usage errors produce no report.** An unknown package or version, a version range, an unreadable
   file, an invalid policy or a `--json-out` file that cannot be created prints a message on stderr
   and exits 2; the audit event records exit code 2. If `--json-out` fails part way through writing,
@@ -186,11 +241,15 @@ text above leaves a choice:
   that cannot be read (`advisory.invalid_answer`) is never replaced by a cached one. A local file is never
   looked up (stage `skipped`), and the stage is `disabled` when the lookup is turned off in
   configuration. Advisory findings cannot be waived by a policy exception.
-- **Time limit.** Gathering evidence stops after `limits.scan_timeout_s` seconds. A download that was cut
+- **Time limit.** Gathering evidence stops after `limits.scan_timeout_s` seconds, for a Python package plus
+  `limits.python_s_per_mb` for every MB of Python code in it. A download that was cut
   off is a `failed` stage with an `acquisition.out_of_time` finding (high), and an archive that was not
   read to its end has an `analysis.out_of_time` finding (info). When the analysis was cut off, the
   `features` stage is `warn` and its `detail` counts the files, or `failed` if it gave no result at all.
-  In every case `risk.complete` is false and `incomplete_reasons` names the time limit.
+  In every case `risk.complete` is false and `incomplete_reasons` names the time limit. All packages of an
+  install together have `limits.tree_timeout_s` seconds.
+- **A scan without a result.** With many packages, each scan is a process of its own. One that crashes, or that
+  has to be stopped, gives an `acquisition.not_finished` finding (high) and an incomplete scan. `sha256` is null then.
 - **Archives that tools read differently.** An `archive.invalid` finding (high) covers an archive that
   cannot be read, and one with entries that npm or pip could read differently from the scan, such as files
   after an empty or damaged block, or a path such as `package//package.json`. Its excerpt says what was
@@ -212,8 +271,9 @@ text above leaves a choice:
   settings of a git, Mercurial or Jujutsu repository, which can name commands). `startup.*` findings
   are about code that runs whenever Python starts: `startup.runs_code` (medium), `startup.runs_unreadable`
   (high), `startup.runs_native` (medium), and as info `startup.unused_file` and `startup.tool_plugin`.
-  `files.replaces_other` (high) is a file that takes the place of another package's or of Python's own, and
-  `files.hidden` (high) one that Windows attaches to another file.
+  `files.replaces_other` (high) is a file that takes the place of another package's or of Python's own, or
+  that Python or pip would read as its settings, and `files.hidden` (high) one that Windows attaches to
+  another file.
 - **Code in the settings of a build.** Some tools run code or commands that `pyproject.toml`, `hatch.toml` or
   `setup.cfg` hold. It is analysed like the code of `setup.py`: the finding names the file with the settings,
   and `in_script` is true.
@@ -225,6 +285,11 @@ text above leaves a choice:
   compiled file that Python makes again or ignores, and `code.not_analysed` (low) another file that can hold
   code. `code.unread_encoding` (high) is a file in an encoding that is not read, which also leaves the
   scan incomplete.
+- **Python code that is hidden in data.** `obf.base64_payload` is about any encoding, in spite of its id. If a
+  file runs something that it first makes out of data in the package (by decoding, by arithmetic with the
+  numbers of characters, with a table of letters or by changing their order), it is reported together with
+  `code.dynamic_eval` for the line that runs it. Values are followed inside one file. What a program puts
+  together from what others give it, as a template engine does, does not count.
 - **Pickles in Python code.** Loading a pickle calls the functions it names, so one in a string counts as an
   encoded payload (`obf.base64_payload`), unless it only makes objects of the package's own classes and the
   file has no other way to run a text as code. What it calls in the package is followed like any other call.
@@ -258,9 +323,10 @@ text above leaves a choice:
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
   `audit` is `ok` when the CLI wrote the audit event (its `detail` names the event id) and `failed`
   when it could not; a report built outside the CLI leaves it `skipped`. `install` is `ok` when the
-  lockfile check passed, `failed` when npm failed or the lockfile did not match or could not be read
-  (`post_check.status` is `failed` for a mismatch and `skipped` otherwise), and `skipped` when
-  nothing was installed.
+  check after the install passed, `failed` when npm or pip failed, or what they installed was not what was
+  scanned or could not be checked (`post_check.status` is `failed` for a mismatch and `skipped` otherwise),
+  and `skipped` when nothing was installed. It is also `failed` if the scan did not verify a file, so that
+  nothing could be installed.
 - **Text safety.** The JSON is written with all non-ASCII characters escaped (`\u....`), so raw
   report text cannot carry terminal control sequences. The terminal view escapes control and
   bidirectional-override characters in everything that comes from a package.

@@ -7,7 +7,8 @@ and the policy still decides, so a tampered package is blocked rather than left 
 Each ecosystem has its own extractor, for the language its packages are written in.
 
 The deadline of the scan only ever cuts the analysis short. Plugins, risk and policy take little
-time and always run, on whatever was found until then, and the scan is then incomplete.
+time and always run, on whatever was found until then, and the scan is then incomplete. A package
+with much Python code gets more time (``limits.python_s_per_mb``).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from .acquisition.archive import MB
 from .acquisition.pipeline import Acquisition
 from .config import Config, Limits
 from .deadline import NO_DEADLINE, Deadline, OutOfTime
@@ -56,6 +58,18 @@ class Evaluation:
     decision: PolicyDecision
     # Milliseconds spent in each step that ran: features, plugins, risk (rules included), policy.
     durations_ms: Mapping[str, int] = field(default_factory=dict)
+    extra_time_s: float = 0.0  # what the scan had beyond ``limits.scan_timeout_s``
+
+
+def _extra_time_s(contents: ArchiveContents, ecosystem: Ecosystem, limits: Limits) -> float:
+    if ecosystem != "pypi":
+        return 0.0
+    # Only what was read, which the limits on the size bound. The size that an archive states for
+    # any other file could be made up.
+    size = sum(
+        file.size for file in contents.files if file.path.endswith(".py") and file.text is not None
+    )
+    return size / MB * limits.python_s_per_mb
 
 
 def _elapsed_ms(started: float) -> int:
@@ -79,8 +93,11 @@ def evaluate(
     extraction = None
     plugin_run = None
     durations: dict[str, int] = {}
+    extra_time_s = 0.0
 
     if acquisition.contents is not None:
+        extra_time_s = _extra_time_s(acquisition.contents, identity.ecosystem, config.limits)
+        deadline.extend(extra_time_s)
         started = time.perf_counter()
         extract = _EXTRACTORS[identity.ecosystem]
         try:
@@ -124,4 +141,13 @@ def evaluate(
     started = time.perf_counter()
     decision = decide(policy, assessment, mode, exceptions.applied, identity_verified=verified)
     durations["policy"] = _elapsed_ms(started)
-    return Evaluation(identity, extraction, plugin_run, exceptions, assessment, decision, durations)
+    return Evaluation(
+        identity,
+        extraction,
+        plugin_run,
+        exceptions,
+        assessment,
+        decision,
+        durations,
+        extra_time_s,
+    )

@@ -125,6 +125,7 @@ class Reach:
         self._by_name: dict[str, set[int]] = {}  # the files that have it at the top level
         self._set_attributes: dict[str, list[_Name]] = {}  # and what they are given
         self._star_files: dict[int, set[int] | None] = {}
+        self._module_numbers: dict[int, tuple[frozenset[int], tuple[int, ...]]] = {}
         for number, source in enumerate(self._sources):
             self._index(source, own)
             outline = source.analysis.outline
@@ -145,6 +146,20 @@ class Reach:
         files = self._star_files[number]
         having = self._by_name.get(name, set())
         return having if files is None else having & files
+
+    def modules_with(self, number: int, name: str) -> Iterable[int]:
+        """The files that this one has loaded and that can have the name at their top level.
+
+        Looked up from the name, because a file of a large package can load hundreds of others, and
+        next to none of them have what one attribute is called.
+        """
+        if number not in self._module_numbers:
+            paths = self._sources[number].modules
+            loaded = frozenset(n for path in paths for n in self._by_path.get(path, ()))
+            with_stars = tuple(n for n in loaded if self._sources[n].takes_all)
+            self._module_numbers[number] = loaded, with_stars
+        loaded, with_stars = self._module_numbers[number]
+        return chain(loaded.intersection(self._by_name.get(name, ())), with_stars)
 
     def _reached_by_stars(self, number: int) -> set[int] | None:
         found: set[int] = set()
@@ -318,7 +333,6 @@ class _Run:
                 self._follow_in(loaded.files, loaded.rest[0])
 
     def _attribute(self, number: int, name: str) -> None:
-        source = self._sources[number]
         if name not in self._attributes:
             self._attributes.add(name)
             for block in self._methods.pop(name, ()):
@@ -326,37 +340,45 @@ class _Run:
             self._names += self._reach._set_attributes.get(name, ())
         if name == "__subclasses__":
             self._use_any(number)
-        if name in self._reach._by_name:
-            for path in source.modules:
-                self._names += [(n, TOP, name) for n in self._reach._by_path.get(path, ())]
+        self._follow_in_modules(number, "", name)
+
+    def _is_new(self, number: int, block: int, name: str) -> bool:
+        if (number, block, name) in self._done:
+            return False
+        self._done.add((number, block, name))
+        return True
 
     def _follow(self, number: int, block: int, name: str) -> None:
         """What a name that is used in a block stands for."""
-        if (number, block, name) in self._done:
-            return
-        self._done.add((number, block, name))
-        source = self._sources[number]
-        outline = source.analysis.outline
         prefix, plain = split_prefix(name)
         if not plain.isidentifier():
-            given = outline.shared.get(plain, ())
-            self._names += [(number, at, _through(prefix, source)) for at, source in given]
-            if name.startswith("."):
-                self._attribute(number, name[1:])
-            elif plain.startswith("."):
-                self._follow_in(source.modules, prefix + plain[1:])
-            elif prefix and not plain:
-                self._use_all(number)
-            elif plain == "=":
-                self._use_any(number)
+            # These stand for the same in every block. A large package uses the same few thousand
+            # attributes in tens of thousands of blocks.
+            if self._is_new(number, TOP, name):
+                self._follow_shared(number, name, prefix, plain)
             return
-        while not self._follow_here(number, block, name):
+        source = self._sources[number]
+        while self._is_new(number, block, name) and not self._follow_here(number, block, name):
             if block == TOP:
                 if source.takes_all:
                     found = self._reach.through_stars(number, plain) - {number}
                     self._names += [(n, TOP, name) for n in found]
                 return
-            block = outline.blocks[block].around
+            block = source.analysis.outline.blocks[block].around
+
+    def _follow_shared(self, number: int, name: str, prefix: str, plain: str) -> None:
+        """The same for an attribute or an expression."""
+        source = self._sources[number]
+        given = source.analysis.outline.shared.get(plain, ())
+        self._names += [(number, at, _through(prefix, value)) for at, value in given]
+        if name.startswith("."):
+            self._attribute(number, name[1:])
+        elif plain.startswith("."):
+            self._follow_in_modules(number, prefix, plain[1:])
+        elif prefix and not plain:
+            self._use_all(number)
+        elif plain == "=":
+            self._use_any(number)
 
     def _follow_here(self, number: int, block: int, name: str) -> bool:
         """The same, if the name belongs to this very block."""
@@ -385,6 +407,10 @@ class _Run:
     def _follow_in(self, paths: Iterable[str], name: str) -> None:
         for path in paths:
             self._names += [(number, TOP, name) for number in self._reach._by_path.get(path, ())]
+
+    def _follow_in_modules(self, number: int, prefix: str, name: str) -> None:
+        found = self._reach.modules_with(number, name)
+        self._names += [(n, TOP, prefix + name) for n in found]
 
     def _use_class(self, number: int, scope: int, which: int, prefix: str) -> None:
         found = self._sources[number].analysis.outline.classes[which]
@@ -437,7 +463,7 @@ class _Run:
             if len(base) == 1:
                 self._names.append((number, scope, prefix + base[0]))
             else:
-                self._follow_in(self._sources[number].modules, prefix + base[-1])
+                self._follow_in_modules(number, prefix, base[-1])
 
     def reached(self) -> Iterator[tuple[Source, set[int]]]:
         """Each source of which something runs, with its blocks that do."""

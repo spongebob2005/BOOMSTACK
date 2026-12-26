@@ -41,6 +41,7 @@ from .patterns import (
     startup_name,
 )
 from .pickles import HasModule, read_pickle
+from .py_decoded import Decoded
 from .py_flow import (
     ANY_MODULE,
     JUDGED_BY_CALL,
@@ -82,6 +83,7 @@ from .py_strings import (
     telling_words,
 )
 from .schema import (
+    KIND_PY_DYNAMIC_CODE,
     KIND_PY_FETCH_COMMAND,
     KIND_PY_HIDDEN_NAME,
     KIND_PY_IP,
@@ -92,6 +94,7 @@ from .schema import (
     KIND_PY_STARTUP_NAME,
     Capability,
 )
+from .shifted import hides_shifted_code
 from .syntax_tree import in_time
 
 _MAX_ROUNDS = 10
@@ -193,6 +196,8 @@ class _Arguments:
     def of(cls, site: _Site) -> _Arguments:
         found = cls()
         arguments = site.node.child_by_field_name("arguments")
+        if arguments is not None and arguments.type == "generator_expression":
+            found.positional.append(arguments)
         if arguments is None or arguments.type != "argument_list":
             return found
         for node in operands_of(arguments):
@@ -221,6 +226,7 @@ class Lookups:
 
     def __init__(
         self,
+        text: str,
         names: NameFlow,
         report: Report,
         chain_of: Callable[[PythonCode, Node], Chain],
@@ -230,9 +236,11 @@ class Lookups:
         has_module: HasModule,
         deadline: Deadline,
     ) -> None:
+        self._text = text
         self.names = names
         self.strings = StringFolder(self._functions, deadline)
         self.paths = FilePaths(self.strings, self._functions)
+        self.decoded = Decoded(self.strings, self._functions)
         self.file_runs: dict[tuple[int, str], tuple[str, str, int]] = {}
         self._use_name = use_name
         self._repeat = repeat  # told the first row that runs a text, and any other one that does
@@ -674,6 +682,7 @@ class Lookups:
                     nodes = [given.get(p) for name in functions for p in CODE_RUNNERS[name]]
                     runners.append((site, functions[0], [node for node in nodes if node]))
         self._check_commands([site for site, _, _ in programs], deadline)
+        self._report_hidden([*programs, *runners], deadline)
         if not (programs or runners) or not self.names.uses_network(deadline):
             return
         self._pass_on_origin([*self._made, *self.strings.bound()], deadline)
@@ -682,6 +691,22 @@ class Lookups:
         if runners:
             self._pass_on_origin(self._arguments(lambda name: name not in _DECODES), deadline)
             self._report_fetched(runners, deadline)
+
+    def _report_hidden(self, runs: list[tuple[_Site, str, list[Node]]], deadline: Deadline) -> None:
+        """Calls that run something that the file puts together from characters."""
+        given = [(site.code, site.node, node) for site, _, nodes in runs for node in nodes]
+        found = self.decoded.find(given, deadline)
+        unknown = {
+            call.id for code, call, node in given if self.strings.fold(code, node).only is None
+        }
+        if unknown - found and hides_shifted_code(self._text, deadline):
+            found |= unknown
+        for site, function, _ in runs:
+            if site.node.id in found:
+                self._report(
+                    KIND_PY_PAYLOAD, site.row, "decoded and run", Capability.ENCODED_PAYLOAD
+                )
+                self._report(KIND_PY_DYNAMIC_CODE, site.row, function, Capability.DYNAMIC_CODE)
 
     def _check_commands(self, sites: list[_Site], deadline: Deadline) -> None:
         """Commands that get something from elsewhere or start a build tool or a script."""
