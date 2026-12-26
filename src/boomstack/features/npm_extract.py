@@ -36,6 +36,7 @@ from .entry_points import entry_points
 from .extraction import Extraction
 from .js_ast import FileAnalysis, analyse_js
 from .module_loading import ModuleLoading
+from .npm_dependencies import dependency_addresses
 from .package_files import PackageFiles, installed_path
 from .schema import (
     BASE64_MODULES,
@@ -117,7 +118,8 @@ def extract(
             manifests.append(_Manifest(parsed, entry.text or "", entry.path, package_root))
 
     # The last readable copy, as an installer would keep it.
-    own = [item.content for item in manifests if item.package_root == root]
+    kept = [item for item in manifests if item.package_root == root]
+    own = [item.content for item in kept]
     name = own[-1].get("name") if own else None
     files = PackageFiles.from_entries(
         root, contents.files, name if isinstance(name, str) and is_valid_name(name) else None
@@ -159,6 +161,8 @@ def extract(
 
     script_files = {copy.path for path in reached for copy in files.copies(path)}
     observations = list(script_observations)
+    if kept:
+        observations.extend(dependency_addresses(kept[-1].content, kept[-1].text, kept[-1].path))
     observations.extend(unscanned)
     for analysis in analyses:
         in_script = analysis.path in script_files

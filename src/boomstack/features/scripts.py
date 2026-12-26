@@ -35,6 +35,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..deadline import NO_DEADLINE, Deadline, OutOfTime
+from .attack_signs import SIGN_CAPABILITIES, attack_signs
 from .js_ast import analyse_js, is_relative_specifier
 from .module_loading import TYPES_CONDITION, ModuleLoading
 from .package_files import PackageFiles
@@ -244,6 +245,7 @@ def _classify(command: str) -> list[tuple[str, str]]:
     found.extend((KIND_SCRIPT_SENSITIVE_PATH, p) for p in sensitive_paths(command)[:1])
     found.extend((KIND_SCRIPT_IP, a) for a in public_ipv4_literals(command)[:1])
     found.extend((KIND_SCRIPT_URL, h) for h in url_hosts(command)[:1])
+    found.extend(dict(attack_signs(command)).items())  # each kind once
     return found
 
 
@@ -412,7 +414,9 @@ class _Follower:
             return
         excerpt = excerpt.strip()[:_EXCERPT_CHARS]
         self.observations.append(
-            Observation(kind, path, line, excerpt, True, detail, capability=None)
+            Observation(
+                kind, path, line, excerpt, True, detail, capability=SIGN_CAPABILITIES.get(kind)
+            )
         )
 
     def report(self, kind: str, target: str, where: _Where) -> None:
