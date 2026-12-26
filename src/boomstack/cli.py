@@ -3,7 +3,7 @@
 Commands:
   boomstack scan <spec | ./file> [--pm npm|pip] [--python PATH] [--json] [--json-out FILE] [--ci]
   boomstack install npm <spec> [--execute] [--yes-warn] [--json] [--json-out FILE] [--ci]
-  boomstack install pip <name>     (PyPI metadata only; pip installs are not gated)
+  boomstack install pip <spec> [--python PATH] [the options of install npm]
   boomstack ai audit <logfile>     (not implemented yet)
   boomstack plugin list            (built-in plugins; adding plugins is not supported yet)
 """

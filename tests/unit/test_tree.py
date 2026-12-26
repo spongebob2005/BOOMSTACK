@@ -61,7 +61,7 @@ def plan_of(wheels: dict[str, bytes], requested: str = "app") -> InstallPlan:
 WHEELS = {name: make_wheel(name, "1.0") for name in ("first", "app", "last")}
 
 
-def scan(config, plan, fetcher, mode="developer", advisories=None):
+def scan(config, plan, fetcher, mode="developer", advisories=None, **options):
     return scan_plan(
         parse_spec("app"),
         plan,
@@ -72,6 +72,7 @@ def scan(config, plan, fetcher, mode="developer", advisories=None):
         fetcher=fetcher,
         advisories=advisories or StaticAdvisories(),
         now=NOW,
+        **options,
     )
 
 
@@ -167,6 +168,14 @@ def test_a_scan_that_ends_its_process_is_a_package_nobody_checked(config, mode, 
     [reason] = report["risk"]["incomplete_reasons"]
     assert reason == "acquisition failed: its process ended without an answer (exit code 7)"
     assert reason in render_text(report, color=False)
+
+
+def test_whoever_waits_hears_of_every_package_with_or_without_a_result(config):
+    done = []
+    fetcher = FatalFetcher(index_with(WHEELS).responses, fatal=file_url(file_name("first")))
+    plan = plan_of(WHEELS)
+    scan(config, plan, fetcher, done=done.append)
+    assert sorted(done, key=plan.packages.index) == list(plan.packages)
 
 
 def test_packages_whose_turn_does_not_come_are_not_left_out(config):

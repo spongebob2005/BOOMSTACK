@@ -2,7 +2,7 @@
 
 How a scan flows through the code, and what a new package ecosystem has to provide.
 
-Packages from npm and PyPI are scanned; only npm installs are gated. The parts that judge a package do not
+Packages from npm and PyPI are scanned before they are installed. The parts that judge a package do not
 depend on an ecosystem, so that one can be added without rewriting them.
 
 ## One scan
@@ -15,7 +15,7 @@ depend on an ecosystem, so that one can be added without rewriting them.
 | Score | `risk/` | `RiskAssessment` |
 | Decide | `policy/` | Allow, Warn or Block |
 | Report and record | `report.py`, `audit.py` | `boomstack.report/v1`, the audit log |
-| Install, if asked and allowed | `installers/` | The scanned version, scripts disabled |
+| Install, if asked and allowed | `installers/` | What was scanned, scripts disabled |
 
 `scan.py` runs the first step and hands over to `evaluate.py`, which runs extraction to policy. Package
 code is never executed, and archives are read in memory.
@@ -45,6 +45,28 @@ which files it can install; it is never guessed from the current folder, which c
 The index, the file name and the metadata in the file must agree on project and version. If the
 file asks for another Python than the index says, pip would drop it for another version, so the scan is
 incomplete.
+
+## An install with pip
+
+A dependency runs like the package that needs it, so `install pip` judges everything that pip would add:
+
+| Step | Code | Result |
+|---|---|---|
+| Plan | `installers/pip_plan.py` | `InstallPlan`: every file that pip would install, with its sha256 |
+| Scan | `tree.py`, `workers.py` | One report for each file, from a process of its own |
+| Decide | `tree_report.py` | One report and one decision, the strictest of all |
+| Gate | `installers/gate.py` | The rules that hold for every package manager |
+| Install | `installers/pip_install.py` | Only those files, each pinned to its sha256 |
+| Confirm | `installers/pip_check.py` | Whether exactly those files are in place, and nothing else changed |
+
+pip itself makes the plan, because any other answer to which versions fit together could differ from what
+pip does later. BoomStack keeps no package files, so pip downloads them again; the sha256 of the scan is what
+makes them the same files. `installers/pip.py` decides how pip is run: without any configuration, and
+unable to start another program, so that it cannot build a source distribution.
+
+pip leaves out a package that is there in the wanted version, wherever that came from, and still ends with
+success. So its own report must name every file of the plan. The environment is then read from outside:
+to start its Python would run whatever the new packages run whenever Python starts.
 
 ## Package managers and ecosystems
 

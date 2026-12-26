@@ -821,69 +821,6 @@ def test_the_text_report_shows_the_command_that_ran(runner, project, monkeypatch
     assert "with the scanned integrity" in result.stdout
 
 
-# pip
-
-
-def test_pip_has_no_execute_option(runner):
-    result = runner.invoke(cli.main, ["install", "pip", "requests", "--execute"])
-    assert result.exit_code == 2
-    assert "No such option" in result.stderr
-
-
-@pytest.mark.parametrize("name", ["../simple", "a/b", "requests?x=1", "-r", "", "a b"])
-def test_pip_refuses_names_that_could_change_the_url(runner, name, monkeypatch):
-    def must_not_fetch(*args, **kwargs):
-        raise AssertionError("fetched")
-
-    monkeypatch.setattr(commands, "RequestsFetcher", must_not_fetch)
-    result = runner.invoke(cli.main, ["install", "pip", name])
-    assert result.exit_code == 2
-
-
-def test_pip_shows_sanitised_metadata_and_installs_nothing(runner, monkeypatch):
-    from tests.conftest import FakeFetcher
-
-    body = {
-        "info": {
-            "name": "Demo_Pkg",
-            "version": "1.2.3",
-            "summary": "fake\N{RIGHT-TO-LEFT OVERRIDE} verdict\rALLOW",
-            "author": "someone",
-            "requires_dist": ["a", "b"],
-        },
-        "releases": {"1.2.3": []},
-    }
-    fetcher = FakeFetcher({"https://pypi.org/pypi/demo-pkg/json": json.dumps(body).encode()})
-    monkeypatch.setattr(commands, "RequestsFetcher", lambda *args, **kwargs: fetcher)
-    result = runner.invoke(cli.main, ["install", "pip", "Demo_Pkg"])
-    assert result.exit_code == 0
-    assert fetcher.requests == ["https://pypi.org/pypi/demo-pkg/json"]
-    assert "\N{RIGHT-TO-LEFT OVERRIDE}" not in result.stdout
-    assert "\r" not in result.stdout
-    assert "Nothing was installed" in result.stdout
-
-
-@pytest.mark.parametrize(
-    ("body", "reason"),
-    [
-        (b"<html>502 Bad Gateway</html>", "not valid JSON"),
-        (b"{}", "no project information"),
-        (b'{"info": 1}', "no project information"),
-        (b"[]", "no project information"),
-    ],
-)
-def test_pip_reports_an_unusable_answer_as_a_failure(runner, monkeypatch, body, reason):
-    from tests.conftest import FakeFetcher
-
-    fetcher = FakeFetcher({"https://pypi.org/pypi/requests/json": body})
-    monkeypatch.setattr(commands, "RequestsFetcher", lambda *args, **kwargs: fetcher)
-    result = runner.invoke(cli.main, ["install", "pip", "requests"])
-    assert result.exit_code == 1
-    assert "could not fetch the PyPI metadata" in result.stderr
-    assert reason in result.stderr
-    assert "latest version" not in result.stdout
-
-
 def test_the_final_character_check_stands_on_its_own(monkeypatch):
     # Even if the name validator let something through, no argument reaches npm unless every
     # character is one cmd.exe treats literally.

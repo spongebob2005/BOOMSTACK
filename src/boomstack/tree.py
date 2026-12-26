@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import functools
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -70,13 +71,15 @@ def scan_plan(
     policy: Policy,
     mode: Mode,
     *,
+    done: Callable[[PlannedPackage], object] = lambda package: None,
     fetcher: Fetcher | None = None,
     advisories: AdvisoryLookup | None = None,
     now: datetime | None = None,
 ) -> tuple[PackageScan, ...]:
     """Scan the packages of ``plan``, which pip made for ``asked`` and ``python``, in its order.
 
-    ``fetcher``, ``advisories`` and ``now`` are for tests, as in ``run_scan``.
+    ``done`` is called after each scan, for whoever waits. ``fetcher``, ``advisories`` and ``now``
+    are for tests, as in ``run_scan``.
     """
     settings = _Settings(
         asked, plan.installer, python, config, policy, mode, fetcher, advisories, now
@@ -99,6 +102,7 @@ def scan_plan(
             )
             answer = build_report(run, config, policy)
         reports[index] = answer
+        done(plan.packages[index])
     return tuple(
         PackageScan(package, reports[index]) for index, package in enumerate(plan.packages)
     )

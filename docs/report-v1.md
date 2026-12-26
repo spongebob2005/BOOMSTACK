@@ -8,7 +8,7 @@ dependencies (6.10). Both are rebuilt with `python -m tests.fixtures.report_samp
 
 ## 6. JSON report contract: `boomstack.report/v1`
 
-Produced by `boomstack scan --json`, `boomstack install npm ... --json`, or `--json-out FILE`. One JSON
+Produced by `boomstack scan --json`, `boomstack install npm|pip ... --json`, or `--json-out FILE`. One JSON
 object, UTF-8, keys in snake_case. Sample: `../samples/report-v1.sample.json` (a block case with every
 section populated).
 
@@ -88,8 +88,12 @@ interactive session, null otherwise), `effective_action` (what happened after Wa
 
 ### 6.7 `install`
 
-`attempted` (bool), `argv` (string[]), `npm_version`, `exit_code`, `scripts` (`"ignored"`), `post_check`
-(`{ status: "passed" | "failed" | "skipped", lock_version, lock_integrity }`), `unscanned_packages` (int).
+`attempted` (bool), `argv` (string[]), `npm_version`, `exit_code`, `scripts` (`"ignored"`, or `"none"` if
+packages of this kind have no install scripts, as wheels), `post_check`
+(`{ status: "passed" | "failed" | "skipped", lock_version, lock_integrity }`), `unscanned_packages` (int),
+`installer` (string \| null: the program and its version, `"pip 26.3"`), `requirements` (string[]: for pip,
+one `name==version --hash=sha256:...` for each file; empty for npm). Reports written before the last two
+were added do not have them.
 
 ### 6.8 Exit codes
 
@@ -169,23 +173,29 @@ signal, location, explanation, excerpt in monospace as text); "Not checked" pane
 
 ## Implementation notes (version 0.2.0)
 
-`boomstack scan` and `boomstack install npm` write reports. How they fill the contract where the
+`boomstack scan` and `boomstack install` write reports. How they fill the contract where the
 text above leaves a choice:
 
 - **Warn in a scan.** A scan installs nothing, so there is nothing to confirm: a Warn exits 3, with
   `confirmed_by_user: null` and `effective_action: "block"`. In CI mode the policy has already turned
   a Warn into Allow or Block.
-- **Warn in an install.** `install npm --execute` asks `Install anyway? [y/N]` only in an
+- **Warn in an install.** `install ... --execute` asks `Install anyway? [y/N]` only in an
   interactive developer session; `confirmed_by_user` is the answer (Enter and anything except `y` or
   `yes` mean no). Without a terminal it is `false` unless `--yes-warn` was given. A confirmed Warn has
   `effective_action: "allow"`; an unconfirmed one exits 3 with `effective_action: "block"`.
 - **The `install` section.** It is null when nothing was planned (a Block, a Warn not confirmed with
-  `--execute`, or a package whose integrity was not verified). A dry run (`install npm` without
-  `--execute`) has an object with `attempted: false` and the `argv` that `--execute` would run, with
+  `--execute`, a package whose integrity was not verified, or if everything was installed before). A dry run
+  (`install npm` without `--execute`) has an object with `attempted: false` and the `argv` that `--execute` would run, with
   `npm` as the program name; after a Warn the dry run still exits 3, because an install would need
   the Warn confirmed. Additive fields: `install.detail` (one sentence on what happened) and
   `install.post_check.detail` (why the check passed, failed or was skipped). `argv[0]` is the full
   path of the npm that ran.
+- **Installs with pip.** `install pip` scans every package that pip would add (6.10). `argv` has the options
+  that pip is given, with `pip` as the program name in a dry run. In an install, `argv[0]` is the full path of
+  the Python whose pip ran; the code that BoomStack starts pip with is left out. The files it installs are in
+  `requirements`. `npm_version`, `lock_version` and `lock_integrity` are null, `scripts` is `"none"`, and
+  `unscanned_packages` counts the packages that changed besides the planned ones. `duration_ms` covers
+  pip's plan and the scans, not the install.
 - **Usage errors produce no report.** An unknown package or version, a version range, an unreadable
   file, an invalid policy or a `--json-out` file that cannot be created prints a message on stderr
   and exits 2; the audit event records exit code 2. If `--json-out` fails part way through writing,
@@ -296,9 +306,10 @@ text above leaves a choice:
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
   `audit` is `ok` when the CLI wrote the audit event (its `detail` names the event id) and `failed`
   when it could not; a report built outside the CLI leaves it `skipped`. `install` is `ok` when the
-  lockfile check passed, `failed` when npm failed or the lockfile did not match or could not be read
-  (`post_check.status` is `failed` for a mismatch and `skipped` otherwise), and `skipped` when
-  nothing was installed.
+  check after the install passed, `failed` when npm or pip failed, or what they installed was not what was
+  scanned or could not be checked (`post_check.status` is `failed` for a mismatch and `skipped` otherwise),
+  and `skipped` when nothing was installed. It is also `failed` if the scan did not verify a file, so that
+  nothing could be installed.
 - **Text safety.** The JSON is written with all non-ASCII characters escaped (`\u....`), so raw
   report text cannot carry terminal control sequences. The terminal view escapes control and
   bidirectional-override characters in everything that comes from a package.

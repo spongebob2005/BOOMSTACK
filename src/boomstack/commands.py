@@ -3,6 +3,7 @@
 import functools
 import os
 import sys
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,19 +11,20 @@ from pathlib import Path
 import click
 
 from . import audit
-from .acquisition.fetch import FetchError, NotFound, RequestsFetcher
 from .acquisition.pipeline import LocalFileError
-from .config import ConfigError, load_config
-from .deadline import Deadline
+from .config import Config, ConfigError, load_config
 from .ecosystems.errors import PackageNotFound, SpecError, VersionNotFound
-from .ecosystems.pypi.environment import PythonNotUsable, find_environment
-from .ecosystems.pypi.metadata import PYPI, fetch_metadata
-from .ecosystems.pypi.spec import PypiNameError, normalise
+from .ecosystems.pypi.environment import PythonEnvironment, PythonNotUsable, find_environment
+from .ecosystems.pypi.spec import ProjectSpec, parse_spec
 from .installers import npm as npm_installer
 from .installers.gate import Installer, InstallError, gate
+from .installers.pip_check import find_package_folders
+from .installers.pip_install import PipInstaller
+from .installers.pip_plan import plan_install
+from .installers.plan import InstallPlan
 from .models import Mode, PackageManager
 from .plugins.registry import builtin_plugins
-from .policy.engine import PolicyError, detect_mode, load_policy
+from .policy.engine import Policy, PolicyError, detect_mode, load_policy
 from .report import (
     EXIT_ALLOWED,
     EXIT_INSTALL_FAILED,
@@ -35,6 +37,8 @@ from .report import (
     terminal_safe,
 )
 from .scan import classify_target, run_scan
+from .tree import PackageScan, scan_plan
+from .tree_report import build_tree_report
 
 # Errors the person running the command must fix; all exit with the usage-error code.
 _USAGE_ERRORS = (
@@ -49,7 +53,10 @@ _USAGE_ERRORS = (
 
 PLUGINS_NOT_BUILT_YET = "third-party plugins are not supported in this version"
 _YES = ("y", "yes")
-_WARN_SUMMARY_FINDINGS = 3
+_WARN_SUMMARY_REASONS = 4
+_NO_LOCAL_FILES = (
+    "install takes a registry package such as {}; use `boomstack scan{}` for a local file"
+)
 
 
 def _audit_error(
@@ -167,7 +174,7 @@ def _record_and_emit(
                 manager = report["package_manager"]
                 _audit_error(log_path, command, manager, target, mode, EXIT_USAGE_ERROR, exc)
                 _fail(EXIT_USAGE_ERROR, message)
-            # npm has already run, so the exit code must keep saying what the install did.
+            # Something was installed, so the exit code must keep saying what the install did.
             click.echo(f"boomstack: warning: {terminal_safe(message)}", err=True)
 
     # Written before any output, so the report shows whether the event was written.
@@ -266,23 +273,37 @@ def install():
     pass
 
 
+def _say(text: str) -> None:
+    """For whoever waits. Never on stdout, which holds only the report."""
+    click.echo(text, err=True)
+
+
 def _interactive() -> bool:
     return sys.stdin.isatty() and sys.stderr.isatty()
 
 
 def _warn_summary(report) -> str:
+    """Every package with a Warn, and why. Whoever says yes says it to all of them."""
     s = terminal_safe
-    package = report["package"] or {}
-    risk = report["risk"]
-    lines = [
-        f"WARN: {s(str(package.get('name')))}@{s(str(package.get('version')))}, "
-        f"risk {risk['score']:.2f} (band {risk['band']}), "
-        f"rule {s(report['decision']['rule_id'])}",
+    warned = [
+        found for found in report["dependencies"] or () if found["decision"]["action"] == "warn"
     ]
-    for finding in report["findings"][:_WARN_SUMMARY_FINDINGS]:
-        location = finding["evidence"][0]["location"] if finding["evidence"] else ""
-        severity = (finding["severity"] or "info").upper()
-        lines.append(f"  {severity:<8} {s(finding['signal_id'] or '')}  {s(location)}")
+    package, by = report["package"], report["decision"]["decided_by"]
+    # There is no ``package`` if it was installed before. Then the Warn is about a dependency.
+    if by is None or (package is not None and by["name"] == package["name"]):
+        warned.insert(0, {**package, "risk": report["risk"], "decision": report["decision"]})
+    lines = []
+    for found in warned:
+        risk = found["risk"]
+        lines.append(
+            f"WARN: {s(found['name'])}@{s(found['version'])}, "
+            f"risk {risk['score']:.2f} (band {risk['band']}), "
+            f"rule {s(found['decision']['rule_id'])}"
+        )
+        reasons = [f"incomplete: {reason}" for reason in risk["incomplete_reasons"]]
+        lines += [
+            f"  - {s(reason)}" for reason in [*reasons, *risk["reasons"]][:_WARN_SUMMARY_REASONS]
+        ]
     return "\n".join(lines)
 
 
@@ -310,19 +331,34 @@ def _confirm_warn(
     return answer.strip().lower() in _YES
 
 
+def _pass_gate(report, installer: Installer, mode: Mode, execute: bool, yes_warn: bool) -> None:
+    """Install, or not, and turn the report of the scan into the report of the install."""
+    confirmed = _confirm_warn(report, installer, mode, execute, yes_warn)
+    outcome = gate(report["decision"]["action"], confirmed, installer, execute=execute)
+    as_install_report(report, outcome)
+
+
+def _install_options(what_execute_does: str):
+    """Options shared by the installs of every package manager."""
+
+    def add(command):
+        command = click.option(
+            "--yes-warn",
+            is_flag=True,
+            help="Accept a Warn without asking (developer mode only; in CI the policy decides).",
+        )(command)
+        return click.option(
+            "--execute",
+            is_flag=True,
+            help=f"{what_execute_does} Without it, only show what would be installed.",
+        )(command)
+
+    return add
+
+
 @install.command("npm")
 @click.argument("package")
-@click.option(
-    "--execute",
-    is_flag=True,
-    help="Install after an Allow (or a confirmed Warn), with install scripts disabled. "
-    "Without it, only show what would be installed.",
-)
-@click.option(
-    "--yes-warn",
-    is_flag=True,
-    help="Accept a Warn without asking (developer mode only; in CI the policy decides).",
-)
+@_install_options("Install after an Allow (or a confirmed Warn), with install scripts disabled.")
 @_report_options
 def install_npm(
     package, execute, yes_warn, as_json, json_out, ci_flag, no_color, policy_path, config_path
@@ -341,11 +377,7 @@ def install_npm(
         config = load_config(config_path)
         policy = load_policy(policy_path)
         if classify_target(package).kind == "local":
-            raise InstallError(
-                "install takes a registry package such as express@5.2.1; use "
-                "`boomstack scan` for a local file",
-                "usage",
-            )
+            raise InstallError(_NO_LOCAL_FILES.format("express@5.2.1", ""), "usage")
         npm = None
         if execute:
             # Checked before the scan, so a missing project or npm fails fast.
@@ -361,9 +393,7 @@ def install_npm(
             npm=npm,
             environ=os.environ,
         )
-        confirmed = _confirm_warn(report, installer, mode, execute, yes_warn)
-        outcome = gate(report["decision"]["action"], confirmed, installer, execute=execute)
-        as_install_report(report, outcome)
+        _pass_gate(report, installer, mode, execute, yes_warn)
 
     _record_and_emit(
         report,
@@ -379,42 +409,89 @@ def install_npm(
 
 @install.command("pip")
 @click.argument("package")
-def install_pip(package):
-    """Show a PyPI project's metadata. pip installs are not gated yet: nothing is installed."""
-    try:
-        normalise(package)  # refuse a bad name before any network set-up
-        limits = load_config().limits
-        fetcher = RequestsFetcher(
-            PYPI,
-            connect_timeout_s=limits.connect_timeout_s,
-            read_timeout_s=limits.read_timeout_s,
-            deadline=Deadline(limits.scan_timeout_s),
-        )
-        meta = fetch_metadata(package, fetcher)
-    except PypiNameError as exc:
-        _fail(EXIT_USAGE_ERROR, str(exc))
-    except NotFound:
-        _fail(EXIT_USAGE_ERROR, f"PyPI has no project named {package!r}")
-    except FetchError as exc:
-        _fail(EXIT_INTERNAL_ERROR, f"could not fetch the PyPI metadata: {exc}")
+@click.option(
+    "--python",
+    "python_path",
+    metavar="PATH",
+    help="Install into this Python or virtual environment, not into the active one.",
+)
+@_install_options("Install after an Allow (or a confirmed Warn), only the files that were scanned.")
+@_report_options
+def install_pip(
+    package,
+    python_path,
+    execute,
+    yes_warn,
+    as_json,
+    json_out,
+    ci_flag,
+    no_color,
+    policy_path,
+    config_path,
+):
+    """Scan a PyPI project and all it needs, then install them if the policy allows it.
 
-    s = terminal_safe
-    rows = (
-        ("latest version", meta["latest_version"]),
-        ("summary", meta["summary"]),
-        ("author", meta["author"]),
-        ("releases", meta["releases"]),
-        ("dependencies", meta["dependencies"]),
-        ("home page", meta["home_page"]),
+    PACKAGE is name or name==version. It is installed into the active virtual environment, or the
+    Python that --python names. pip works out which packages are needed; each of them is scanned,
+    and the strictest decision is the one for all. Only wheels are installed.
+
+    Exit codes: 0 allowed (and, with --execute, installed), 1 internal error, 2 usage error,
+    3 warn not confirmed, 4 block, 5 install failed or integrity alarm.
+    """
+    log_path = audit.default_log_path()
+    mode = detect_mode(ci_flag, os.environ)
+    left = "the install may be incomplete" if execute else "nothing was installed"
+    with _failures_recorded(log_path, "install", "pip", package, mode, interrupted=left):
+        started = time.perf_counter()
+        config = load_config(config_path)
+        policy = load_policy(policy_path)
+        if classify_target(package, "pip").kind == "local":
+            raise InstallError(_NO_LOCAL_FILES.format("requests==2.34.2", " --pm pip"), "usage")
+        spec = parse_spec(package)
+        python = find_environment(python_path, os.environ)
+        # Checked before the scan, so a Python that cannot be installed into fails fast.
+        folders = find_package_folders(python, os.environ) if execute else None
+        timeout_s = config.limits.pip_timeout_s
+        _say(f"Asking pip what {spec} needs ...")
+        plan = plan_install(spec, python, environ=os.environ, timeout_s=timeout_s)
+        scans = _scan_with_progress(spec, plan, python, config, policy, mode)
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        report = build_tree_report(spec, plan, scans, config, policy, mode, duration_ms=elapsed_ms)
+        installer = PipInstaller(plan, scans, python, folders, timeout_s, os.environ, _say)
+        _pass_gate(report, installer, mode, execute, yes_warn)
+
+    _record_and_emit(
+        report,
+        log_path,
+        as_json,
+        json_out,
+        no_color,
+        command="install",
+        target=package,
+        mode=mode,
     )
-    click.echo(f"BOOM STACK install pip: {s(meta['name'])} (PyPI metadata only)")
-    for label, value in rows:
-        click.echo(f"  {label:<15}: {s(str(value)) if value is not None else '-'}")
-    click.echo(
-        "pip installs are not gated in this version. Nothing was installed. To check the file pip "
-        "would install, run: boomstack scan --pm pip "
-        f"{normalise(package)}"
-    )
+
+
+def _scan_with_progress(
+    spec: ProjectSpec,
+    plan: InstallPlan,
+    python: PythonEnvironment,
+    config: Config,
+    policy: Policy,
+    mode: Mode,
+) -> tuple[PackageScan, ...]:
+    count = len(plan.packages)
+    if not count:
+        return ()
+    # The bar is only drawn on a terminal; elsewhere the label is printed once. It says nothing
+    # about the time left, as one large package can take longer than all others together.
+    label = f"Scanning {count} {'package' if count == 1 else 'packages'} ..."
+    with click.progressbar(
+        length=count, label=label, file=sys.stderr, show_pos=True, show_eta=False
+    ) as bar:
+        return scan_plan(
+            spec, plan, python.target, config, policy, mode, done=lambda package: bar.update(1)
+        )
 
 
 @click.group()
