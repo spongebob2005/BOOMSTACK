@@ -23,13 +23,13 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from sys import intern
 
-from .py_flow import CALLED, CALLED_EMPTY, ITEM, Chain, Load
+from .py_flow import CALLED, CALLED_EMPTY, EXPRESSIONS, ITEM, Chain, Load
 
 TOP = 0  # the block that runs when the file is loaded
-_EXPRESSIONS = ("#", "=")
 OBJECT = "()"
 ANY_OF = "**"
 HOLDER = "::"
+_PREFIX_STARTS = frozenset(prefix[0] for prefix in (OBJECT, ANY_OF, HOLDER))
 _SAME_FUNCTION = ("__call__", "__func__")  # attributes of a function that do what it does
 
 
@@ -199,9 +199,10 @@ class Outline:
         shared: dict[str, dict[tuple[int, str], None]] = {}
         for (name, row), sources in self._bound.items():
             number = TOP if name in self.set_outside else self.block_of(row)
-            where = shared if name.startswith(_EXPRESSIONS) else given
+            where = shared if name.startswith(EXPRESSIONS) else given
             found = where.setdefault(name, {})
-            found.update(dict.fromkeys((number, source) for source in sorted(sources)))
+            for source in sorted(sources) if len(sources) > 1 else sources:
+                found[number, source] = None
         pending = [_without_prefix(name) for names in used for name in names]
         pending += (name for name, found in given.items() if any(at == TOP for at, _ in found))
         pending += (f".{name}" for name in self.set_attributes)
@@ -212,7 +213,7 @@ class Outline:
                 continue
             done.add(name)
             is_attribute = name.startswith(".")
-            found = (shared if name.startswith(_EXPRESSIONS) else given).get(name.lstrip("."), {})
+            found = (shared if name.startswith(EXPRESSIONS) else given).get(name.lstrip("."), {})
             pending += [_without_prefix(source) for _, source in found]
             if is_attribute or name in shared:
                 self.shared[name] = tuple(found)
@@ -298,7 +299,7 @@ def split_prefix(name: str) -> tuple[str, str]:
 
 
 def _without_prefix(name: str) -> str:
-    return split_prefix(name)[1]
+    return split_prefix(name)[1] if name[:1] in _PREFIX_STARTS else name
 
 
 def _parts(chain: Chain) -> Iterator[str]:
@@ -306,7 +307,7 @@ def _parts(chain: Chain) -> Iterator[str]:
     for at, part in enumerate(chain):
         if at and part.isidentifier():
             yield intern(f".{part}")
-        elif not at and (part.isidentifier() or part.startswith(_EXPRESSIONS)):
+        elif not at and (part.isidentifier() or part.startswith(EXPRESSIONS)):
             yield part
 
 

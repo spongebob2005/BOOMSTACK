@@ -63,6 +63,10 @@ _RESULTS = frozenset({CALLED, CALLED_EMPTY, ITEM, MADE_FROM})
 ANY_MODULE = "*"
 # In place of the name that is taken from a module: every one it has.
 ALL = "*"
+# In front of the names that expressions get.
+EXPRESSIONS = ("#", "=")
+# Longer chains are hardly ever met twice, and would only fill the cache.
+_MAX_KEPT_PARTS = 8
 # Where a chain is used, enough of them to show in addition to one for each block of code.
 _MAX_ROWS = 5
 # The same for a known name. It is more than a file is reported for, as some can be known already.
@@ -189,6 +193,34 @@ def _known(values: int, attributes: Chain) -> tuple[tuple[str, str, bool], ...]:
     return tuple(found)
 
 
+def _fixed(chain: Chain) -> int:
+    """What the chain stands for whatever its parts are bound to."""
+    if len(chain) == 1:
+        return _BUILTIN_BITS.get(chain[0], 0)
+    if chain[0].startswith(EXPRESSIONS):  # each has a name of its own, which says nothing
+        chain = ("", *chain[1:])
+    return _fixed_parts(chain) if len(chain) <= _MAX_KEPT_PARTS else _find_fixed(chain)
+
+
+def _find_fixed(chain: Chain) -> int:
+    """The same for a chain with attributes."""
+    values = _read(_BUILTIN_BITS.get(chain[0], 0), chain[1 : MAX_PARTS + 1])
+    if not _SPECIAL_ATTRIBUTES.keys().isdisjoint(chain):
+        for at in range(max(len(chain) - MAX_PARTS, 1), len(chain)):
+            if special := _SPECIAL_ATTRIBUTES.get(chain[at]):
+                values |= _read(special, chain[at + 1 :])
+    for parts in islice(spellings(chain), 1, None):
+        values |= _BIT.get(".".join(parts), 0)
+    if known := TELLING.get(chain[-1]):
+        values |= _BIT[known]
+    elif chain[-1] in _RESULTS and (known := TELLING.get(chain[-2])):
+        values |= _origin(_BIT[known], chain[-1])  # x.urlopen(...)
+    return values
+
+
+_fixed_parts = lru_cache(maxsize=4096)(_find_fixed)
+
+
 def _plain(chain: Chain) -> Chain:
     """``os.__dict__["system"]`` is what ``os.system`` is."""
     if "__dict__" not in chain:
@@ -267,12 +299,12 @@ class NameFlow:
         for at in range(max(len(value) - MAX_PARTS, 0), len(value)):
             if value[at] not in _RESULTS:
                 self._flow(value[at], name, value[at + 1 :])
-        self._add(name, self._fixed(value))
+        self._add(name, _fixed(value))
 
     def _flow(self, source: str, target: str, attributes: Chain) -> None:
         self._flows.setdefault(source, set()).add((target, attributes))
         if values := self._values.get(source):
-            self._add(target, _read(values, attributes))
+            self._add(target, _read(values, attributes) if attributes else values)
 
     def _add(self, name: str, values: int) -> None:
         before = self._values.get(name, 0)
@@ -280,31 +312,13 @@ class NameFlow:
             self._values[name] = before | values
             self._pending[name] = None
 
-    def _fixed(self, chain: Chain) -> int:
-        """What the chain stands for whatever its parts are bound to."""
-        values = _BUILTIN_BITS.get(chain[0], 0)
-        if len(chain) == 1:
-            return values
-        values = _read(values, chain[1 : MAX_PARTS + 1])
-        if not _SPECIAL_ATTRIBUTES.keys().isdisjoint(chain):
-            for at in range(max(len(chain) - MAX_PARTS, 1), len(chain)):
-                if special := _SPECIAL_ATTRIBUTES.get(chain[at]):
-                    values |= _read(special, chain[at + 1 :])
-        for parts in islice(spellings(chain), 1, None):
-            values |= _BIT.get(".".join(parts), 0)
-        if known := TELLING.get(chain[-1]):
-            values |= _BIT[known]
-        elif chain[-1] in _RESULTS and (known := TELLING.get(chain[-2])):
-            values |= _origin(_BIT[known], chain[-1])  # x.urlopen(...)
-        return values
-
     def stands_for(self, chain: Chain) -> set[str]:
         """The known names that the chain can lead to, as far as they have been spread."""
         return set(_names(self._stands_for(chain)))
 
     def _stands_for(self, chain: Chain) -> int:
         chain = _plain(chain)
-        values = self._fixed(chain)
+        values = _fixed(chain)
         for at in range(max(len(chain) - MAX_PARTS, 0), len(chain)):
             if standing := self._values.get(chain[at]):
                 values |= _read(standing, chain[at + 1 :])
@@ -340,9 +354,11 @@ class NameFlow:
         return bool(self._stands_for(chain) & (_NAMESPACE | _UNKNOWN))
 
     def use(self, chain: Chain, row: int, how: Use = Use.NAMED) -> None:
-        if len(chain) > 1 and _is_whole_dictionary(chain):
-            self._note(self._uses, (chain, how), row)
-        self._note(self._uses, (_plain(chain), how), row)
+        if "__dict__" in chain:
+            if len(chain) > 1 and _is_whole_dictionary(chain):
+                self._note(self._uses, (chain, how), row)
+            chain = _plain(chain)
+        self._note(self._uses, (chain, how), row)
 
     def chains(self) -> Iterator[Chain]:
         """Everything that is used."""

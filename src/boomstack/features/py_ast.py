@@ -15,9 +15,10 @@ At the deadline of the scan the analysis of a file stops and gives what it has f
 
 from __future__ import annotations
 
+import gc
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 
 import tree_sitter_python
@@ -48,7 +49,7 @@ from .schema import (
     Capability,
     Observation,
 )
-from .syntax_tree import STEPS_PER_CHECK, Excerpts, SourceParser, in_time
+from .syntax_tree import STEPS_PER_CHECK, Excerpts, SourceParser, in_time, node_text
 
 # Enough to show a behaviour without storing every use of a name.
 MAX_OBSERVATIONS_PER_DETAIL = 5
@@ -323,7 +324,7 @@ def analyse_python(
     if use_tree and _parses_in_time(code):
         result = PythonAnalysis(path, "ast", **signs)
         try:
-            with suppress(OutOfTime):  # what was found before is kept
+            with suppress(OutOfTime), _collected_afterwards():  # what was found before is kept
                 _analyse_tree(result, code, excerpts, deadline, has_module)
                 if result.had_errors:
                     _analyse_patterns(result, code, excerpts, deadline)
@@ -336,6 +337,24 @@ def analyse_python(
         _analyse_patterns(result, code, excerpts, deadline)
     result.close()
     return result
+
+
+@contextmanager
+def _collected_afterwards() -> Iterator[None]:
+    """Hold back the garbage collector while one file is read.
+
+    Next to everything that is made for a file is needed until its end, so looking for garbage
+    before that finds nothing, and takes a tenth of the time of a large package. Collecting right
+    after each file keeps the memory of a scan from growing with the number of files.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
+            gc.collect(1)
 
 
 def _parses_in_time(code: str) -> bool:
@@ -729,9 +748,9 @@ class _Walk:
         return rest
 
     def _name(self, node: Node) -> str:
-        written = self.code.text(node)
-        name = plain_name(written)
-        is_disguised = name.isascii() and not written.isascii()
+        written = node_text(self.code.source, node)
+        name = written if written.isascii() else plain_name(written)
+        is_disguised = name is not written and name.isascii()
         if is_disguised or (written[:1] in ("_", "O", "o", "I", "l") and _is_mangled(written)):
             row = self.code.row_of(node)
             self._report(KIND_PY_HIDDEN_NAME, row, name[:40], Capability.MANGLED_NAMES)
@@ -902,14 +921,15 @@ class _Walk:
             return node.named_children
         self._how[function.id] = Use.CALLED_EMPTY if empty else Use.CALLED
         chain = self._chain_in(self.code, function)
-        self._give(name_of(node), (*chain, CALLED_EMPTY if empty else CALLED), node)
+        result, row = name_of(node), self.code.row_of(node)
+        self._give(result, (*chain, CALLED_EMPTY if empty else CALLED), node)
         if how not in (Use.BOUND, Use.ASKED):
-            self.outline.use((name_of(node),), self.code.row_of(node))
+            self.outline.use((result,), row)
         if function.type not in ("identifier", "attribute"):  # (a or b)()
-            self.outline.use(chain, self.code.row_of(node))
+            self.outline.use(chain, row)
         self.lookups.call(self.code, node, chain, how)
         if how in _GOES_ON:
-            self.names.use((name_of(node),), self.code.row_of(node), how)
+            self.names.use((result,), row, how)
         name = chain[-1]
         if name in JOINING:
             self.lookups.paths.joined(self.code, node)
