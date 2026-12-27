@@ -252,9 +252,10 @@ boomstack install npm express@5.2.1 --execute
 3. After an Allow, or a Warn that you confirm at the `Install anyway? [y/N]` prompt (`--yes-warn` confirms
    without asking; in CI the policy decides), npm installs exactly those files: it gets the lockfile that
    it planned, so it refuses a file that was exchanged since. Install scripts are disabled.
-4. BOOM STACK compares `node_modules` with the plan. If a package is missing, was not replaced or came
-   besides, the run fails with exit 5. If npm fails, the check fails or you press Ctrl+C, `package.json`
-   and the lockfile are put back as they were.
+4. BOOM STACK compares `node_modules` with the plan, and the files of every new package with those that it
+   scanned. If a package is missing, was not replaced or came besides, or a file is another one, the run
+   fails with exit 5. If npm fails, the check fails or you press Ctrl+C, `package.json` and the lockfile are
+   put back as they were.
 
 What is refused:
 
@@ -263,15 +264,21 @@ What is refused:
 - A lockfile with another hash than the registry has.
 - A `node_modules` folder without npm's record of what it installed. npm would keep what is in there without
   checking it.
+- A project with patches for its packages (`patchedDependencies`, which Bun and npm 12 apply). They change
+  files after the scan.
 - An install into a single workspace. In the main folder of a project with workspaces it works.
 - With npm 10 or older, an install in which npm links to a package with a `prepare` script, such as a
   workspace of the project. These versions run that script although scripts are disabled, so BOOM STACK stops
   them.
 
 Settings in an `.npmrc` are not used, neither those of the project nor your own, because they could send npm
-to another registry. So packages of a private registry cannot be installed this way. npm is taken only from
-PATH folders outside the project, and runs with only those folders on its PATH, so the project cannot supply
-its own npm or node.
+to another registry or through somebody else's proxy. So packages of a private registry cannot be installed
+this way. A proxy in your environment (`HTTPS_PROXY`) is used. npm is taken only from PATH folders outside
+the project, and runs with only those folders on its PATH, so the project cannot supply its own npm or node.
+
+If the `package.json` or the lockfile of the project names a web address for a package, npm or Bun can ask that
+address while it works out the plan. What comes from there is refused and never run, but its owner sees the
+request.
 
 Some packages need their install scripts, for example to download or build a program. They are installed, but
 may not work until you run those scripts yourself, for example with `npm rebuild <name>`.
@@ -284,12 +291,12 @@ boomstack install bun express@5.2.1 --execute
 
 This works as it does for npm, with Bun 1.2 or later and `bun.lock`. What is different:
 
-- Bun keeps no record of what it installed. So BOOM STACK compares the files in every new folder with those
-  that it scanned, and anything else in `node_modules` that is new fails the run with exit 5.
+- Bun keeps no record of what it installed, so BOOM STACK can tell which package is in a new folder only by
+  comparing the files. Anything else in `node_modules` that is new fails the run with exit 5.
 - The layout of `node_modules` stays as it is, also the isolated one that Bun uses for workspaces.
 - Settings in a `bunfig.toml`, `.npmrc` or `.env` are not used.
-- Refused as well: a project with the older `bun.lockb` or with patched packages, a package that asks for a
-  folder of the project, and a `node_modules` folder that is a link to another one.
+- Refused as well: a project with the older `bun.lockb`, a package that asks for a folder of the project, and
+  a `node_modules` folder that is a link to another one.
 - Bun trusts some packages, such as `esbuild`, to run their install scripts. This install does not run them,
   but a usual `bun install` in another copy of the project does. The report names such packages, and
   `bun install --ignore-scripts` leaves their scripts out.

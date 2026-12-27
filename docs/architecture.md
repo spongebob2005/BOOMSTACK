@@ -82,13 +82,15 @@ name, and in every case but success the project gets its own files back. The cod
 
 - Bun keeps no record of what is in `node_modules`, and can put a package in another folder than the lockfile
   says. So the check goes by content: every folder that is new must have the files of a scanned package
-  (`bun_files.py`). The scans of a tree keep the hash of each file for that.
+  (`unpacked.py`). The scans of a tree keep the hash of each file for that.
 - A folder with the right name and version counts for Bun as installed, whatever else is in it. If a package that
   is in the plan has such a folder with other files, the install is refused before it starts.
 - Bun follows links in `node_modules` and would write to where they lead, so a link on the way to a package is
   refused.
 - Its settings can load code, name other registries or turn off the check of hashes. It cannot be given other
   values for all of them, so each file is kept away from it in its own way; `bun_install.py` and `bun.py` say how.
+- Older versions can take packages from a cache in the project, and Bun does not check the hash of what is in a
+  cache. The comparison of the files finds that.
 - Bun runs TypeScript and JSX in packages, and finds more files than Node does: `x.ts` for `./x.js`, whatever the
   `paths` of a `tsconfig.json` in the package say, and the module that a comment such as
   `@jsxImportSource ./lib` names. A scan for Bun follows all of them, whichever version of Bun would take them.
@@ -107,11 +109,19 @@ to decide. It checks the hash of what it downloads, but not of folders that are 
 record is refused before, and the check afterwards wants a new folder for every planned package. In every case but
 success the project gets its own two files back.
 
+The record is about archives and not about files: npm 12 can patch a package after it has checked the hash, and
+records the same hash. A project with patches is refused, and the check also compares the files of each new package
+with the scanned ones (`unpacked.py`, as for Bun). It allows for what npm always changes, such as the name of a
+`.gitignore`. A planned package may only be missing if it is optional, or if nothing needs it.
+
 `installers/npm.py` decides how npm is run. It has to run in the project, and there it reads the `.npmrc`:
 
 - On Windows `npm.cmd` looks for npm in the folder that the setting `prefix` names, so a project could have its own
   code started. `prefix`, and every other setting that changes what is installed or where, is therefore given in
   the environment, which comes first.
+- An address in there can have a variable of the person in it: `proxy=http://${TOKEN}@host` would send all requests,
+  and a secret, to somebody else. So the settings for the network are given as well. `ca` and `cafile` cannot be
+  taken back that way; they can make the install fail, but every file still has to have the planned hash.
 - npm 10 and older run the `prepare` script of a package that they link to, in spite of `--ignore-scripts`. They
   link to workspaces, but also if packages of the registry need each other in a circle. The shell for scripts is
   therefore set to a file that does not exist: the script cannot start, and the install fails.
