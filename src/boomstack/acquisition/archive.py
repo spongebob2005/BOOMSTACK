@@ -98,6 +98,8 @@ class Layout:
     code: frozenset[str] = JS_EXTENSIONS  # read at any size, and counted
     text: frozenset[str] = TEXT_EXTENSIONS  # read up to the size limit for a file; includes code
     binary: frozenset[str] = BINARY_EXTENSIONS
+    # Kept undecoded at any size: code, but not for everything that runs the package.
+    kept: frozenset[str] = frozenset()
     # Where a path ends up once installed, if not under its own name.
     destination: Callable[[str], str] = str
     # npm creates no links, and it writes the names in an archive the same way on every system.
@@ -468,7 +470,7 @@ def _read_file(
                 may_be_code=may_be_code,
             )
 
-    keep = not wanted and entry.size <= max_file
+    keep = not wanted and (entry.size <= max_file or suffix in layout.kept)
     keep = keep and budget.kept_bytes + entry.size <= budget.max_text_bytes
     raw = entry.read(entry.size if keep else 4)
     # Node loads ".node" files, in this spelling only, as native libraries.

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from .acquisition.archive import MB
@@ -100,14 +100,13 @@ def evaluate(
         deadline.extend(extra_time_s)
         started = time.perf_counter()
         extract = _EXTRACTORS[identity.ecosystem]
+        if identity.package_manager == "bun":
+            extract = npm_extract.extract_for_bun
         try:
             extraction = run_extractor(extract, acquisition.contents, config.limits, deadline)
         except OutOfTime:
             complete = False
         else:
-            if identity.package_manager == "bun":
-                unread = npm_extract.only_bun_runs(acquisition.contents)
-                extraction = replace(extraction, unread_languages=unread)
             complete = complete and extraction.is_complete
         durations["features"] = _elapsed_ms(started)
 

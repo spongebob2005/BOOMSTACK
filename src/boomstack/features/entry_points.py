@@ -1,8 +1,8 @@
 """Find the files that run when an npm package is loaded or its commands are started.
 
-``require('name')`` and the commands in ``bin`` run whatever file package.json names, and Node
-takes a file with an unknown extension for JavaScript. A package can therefore keep its code in
-"data.txt", where looking for ``.js`` files does not find it.
+``require('name')`` and the commands in ``bin`` run whatever file package.json names. Node
+takes a file with an unknown extension for JavaScript, and Bun takes it for TypeScript. A package
+can therefore keep its code in "data.txt", where looking for ``.js`` files does not find it.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 from ..deadline import Deadline
-from .package_files import PackageFiles
+from .package_files import MAIN_FIELDS, PackageFiles
 from .urls import url_path
 
 # The conditions in "exports" that Node or Bun can choose. Others, such as "types" and "browser",
@@ -30,9 +30,10 @@ def entry_points(
 ) -> set[str]:
     """Installed paths of the files that the package.json in ``folder`` lets others run."""
     found: set[str | None] = set()
-    main = manifest.get("main")
-    if isinstance(main, str) and main:
-        found.add(files.resolve(files.inside(folder, main)))
+    for field in MAIN_FIELDS if files.for_bun else MAIN_FIELDS[:1]:
+        main = manifest.get(field)
+        if isinstance(main, str) and main:
+            found |= files.loadable(files.inside(folder, main))
     for command in _commands(manifest):
         found.add(files.lookup(f"{folder}/{command}"))
     command_folder = _table(manifest.get("directories")).get("bin")
@@ -45,7 +46,7 @@ def entry_points(
             # Every "*" stands for the same text, which is not known here.
             wildcards.add((prefix, rest.rpartition("*")[2]))
         else:
-            found.add(files.lookup(f"{folder}/{target}"))
+            found |= files.named(f"{folder}/{target}")
     # "./*" alone offers every file under its own name, which is no more than a package without
     # "exports" does.
     wildcards.discard(("", ""))

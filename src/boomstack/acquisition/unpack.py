@@ -32,6 +32,7 @@ _NPM_TARBALL = Layout(
     format="gzipped tar archive",
     normalise=normalise_name,
     is_manifest=_is_root_manifest,
+    kept=frozenset({".ts", ".tsx", ".mts", ".cts", ".jsx"}),  # Bun runs them, and Node does not
 )
 
 

@@ -157,31 +157,23 @@ def test_pm_bun_scans_the_package_on_npm(runner, monkeypatch, audit_log):
     assert json.loads(line)["package_manager"] == "bun"
 
 
-def test_what_only_bun_runs_makes_only_its_scans_incomplete(runner, tmp_path):
-    code = {"lib/a.ts": b"1", "lib/B.TSX": b"1", "c.mts": b"1", "d.cts": b"1", "e.jsx": b"1"}
-    types = {"index.d.ts": b"export {}", "a.d.mts": b"", "b.d.cts": b"", "styles.css": b""}
+def test_what_only_bun_runs_is_analysed_in_its_scans(runner, tmp_path):
+    files = {"lib/a.ts": b"eval(x as string)", "index.d.ts": b"export {}"}
     members = [Member("package/package.json", manifest("typed"))]
+    members += [Member(f"package/{name}", data) for name, data in files.items()]
+    path = tmp_path / "typed.tgz"
+    path.write_bytes(make_tgz(members))
 
-    def scanned(files, manager):
-        path = tmp_path / "typed.tgz"
-        path.write_bytes(
-            make_tgz([*members, *(Member(f"package/{name}", data) for name, data in files.items())])
-        )
+    def scanned(manager):
         result = runner.invoke(cli.main, ["scan", str(path), "--pm", manager, "--json"])
-        return result.exit_code, json.loads(result.stdout)
+        report = json.loads(result.stdout)
+        [features] = [stage for stage in report["stages"] if stage["id"] == "features"]
+        signals = {finding["signal_id"] for finding in report["findings"]}
+        return report["risk"]["complete"], features["detail"].partition(",")[0], signals
 
-    assert scanned(code | types, "npm")[0] == 0
-    assert scanned(types, "bun")[0] == 0
-    exit_code, report = scanned(code | types, "bun")
-    assert (exit_code, report["risk"]["band"], report["risk"]["complete"]) == (3, "unknown", False)
-    assert report["risk"]["incomplete_reasons"] == [
-        "Bun can run its files in TypeScript or JSX, which are not analysed"
-    ]
-    [features] = [stage for stage in report["stages"] if stage["id"] == "features"]
-    assert features["status"] == "warn"
-    assert features["detail"].endswith("5 files in TypeScript or JSX not read")
-    [note] = [note for note in report["limitations"] if "TypeScript" in note]
-    assert note.startswith("5 files in TypeScript or JSX, such as package/lib/a.ts, were not")
+    assert scanned("npm") == (True, "0 JavaScript files analysed", set())
+    detail = "1 JavaScript or TypeScript file analysed"
+    assert scanned("bun") == (True, detail, {"code.dynamic_eval"})
 
 
 def test_unknown_package_is_a_usage_error(runner, monkeypatch):

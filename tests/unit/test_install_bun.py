@@ -160,20 +160,21 @@ def test_a_file_that_changes_while_the_scan_runs_is_not_installed(run, bun, proj
 
 
 @needs_bun
-def test_code_that_only_bun_runs_is_never_an_allow(run, bun, project):
+def test_typescript_in_a_package_counts_in_the_decision(run, bun, project):
     """Bun runs TypeScript in packages, and Node refuses it there."""
-    bun.publish("typed", "1.0.0", {"index.d.ts": b"export {}"})
-    bun.publish("hidden", "1.0.0", {"lib.ts": b"eval('1')"})
+    hook = {"scripts": {"postinstall": "node lib.ts"}}
+    bun.publish("typed", "1.0.0", {"index.ts": b"export const a: number = 1;"})
+    bun.publish("hidden", "1.0.0", {"lib.ts": b"(globalThis as any).eval(code)"}, **hook)
     bun.publish("app-lib", "1.0.0", dependencies={"typed": "1.0.0", "hidden": "1.0.0"})
     done = run("app-lib", "--execute", "--json")
-    assert done.exit_code == 3, done.output
+    assert done.exit_code != 0, done.output
     assert not (project / "node_modules").exists()
     decisions = {
-        found["name"]: (found["decision"]["action"], found["risk"]["incomplete_reasons"])
+        found["name"]: (found["decision"]["action"], found["risk"]["complete"])
         for found in json.loads(done.stdout)["dependencies"]
     }
-    reason = "Bun can run its files in TypeScript or JSX, which are not analysed"
-    assert decisions == {"typed": ("allow", []), "hidden": ("warn", [reason])}
+    assert decisions["typed"] == ("allow", True)
+    assert decisions["hidden"][0] != "allow"
 
 
 @needs_bun
