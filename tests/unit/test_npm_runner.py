@@ -250,6 +250,7 @@ def test_an_oversized_lockfile_is_not_read(monkeypatch):
     ("out", "err", "reason"),
     [
         (b'{"error": {"code": "EALLOWGIT", "summary": "x", "detail": "d"}}', b"", "repository. d"),
+        (b'{"error": {"code": "ENOGIT", "summary": "x", "detail": "d"}}', b"", "repository. d"),
         (b"", b"npm ERR! code E1\nnpm ERR! it is\t so\n", "it is so"),
         (b"[]", b"", "exit code 7"),
     ],

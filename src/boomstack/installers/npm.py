@@ -54,6 +54,7 @@ _SAFE_ARGUMENT_RE = re.compile(r"^[A-Za-z0-9@/._~:=+-]+\Z")
 _UNSAFE_PATH_CHARACTERS = frozenset('%!^"&|<>\r\n')
 _NOT_ALLOWED = {
     "EALLOWGIT": "a source repository",
+    "ENOGIT": "a source repository",
     "EALLOWREMOTE": "an address on the web",
     "EALLOWFILE": "an archive on this computer",
     "EALLOWDIRECTORY": "a folder on this computer",
