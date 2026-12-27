@@ -21,7 +21,7 @@ from boomstack.acquisition.fetch import (
 )
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.acquisition.pipeline import LocalFileError
-from boomstack.asked import AskedNpm
+from boomstack.asked import AskedBun, AskedNpm
 from boomstack.deadline import NO_DEADLINE
 from boomstack.ecosystems.errors import PackageNotFound, VersionNotFound
 from boomstack.ecosystems.npm.registry import Resolution
@@ -290,9 +290,9 @@ def planned(data=BENIGN, version="1.0.0", integrity=None, name="bs-fixture-benig
     return PlannedPackage(name, version, file, url, integrity or compute_sri(data), True)
 
 
-def acquire(package, fetcher, config):
-    asked = AskedNpm(parse_spec(package.name), REGISTRY)
-    return asked.acquire(package, "npm 11.0.0", config, fetcher, None, NO_DEADLINE)
+def acquire(package, fetcher, config, kind=AskedNpm, installer="npm 11.0.0"):
+    asked = kind(parse_spec(package.name), REGISTRY)
+    return asked.acquire(package, installer, config, fetcher, None, NO_DEADLINE)
 
 
 def served_dist(fetcher, **changes):
@@ -320,6 +320,18 @@ def test_the_planned_file_is_verified_and_read(config):
     assert result.stages[0].detail == "npm 11.0.0 chose bs-fixture-benign@1.0.0"
     assert result.history is not None
     assert fetcher.requests == [f"{REGISTRY}/bs-fixture-benign", package.url]
+
+
+def test_bun_gets_the_same_packages_and_the_scan_keeps_their_files(config):
+    fetcher = serve("bs-fixture-benign", {"1.0.0": BENIGN})
+    result = acquire(planned(), fetcher, config, AskedBun, "bun 1.5.0")
+    identity = result.identity
+    assert (identity.package_manager, identity.ecosystem) == ("bun", "npm")
+    assert result.stages[0].detail == "bun 1.5.0 chose bs-fixture-benign@1.0.0"
+    spec = parse_spec("bs-fixture-benign")
+    assert set(AskedBun(spec, REGISTRY).files_of(result.contents)) == {"package.json", "index.js"}
+    # npm records which package is in a folder, so nobody has to look at the files.
+    assert AskedNpm(spec, REGISTRY).files_of(result.contents) == {}
 
 
 @pytest.mark.parametrize(
@@ -374,4 +386,4 @@ def test_a_planned_package_that_the_registry_does_not_have_is_no_usage_error(con
     )
     assert not result.complete
     assert [f.signal_id for f in result.findings] == ["acquisition.registry_invalid"]
-    assert f"npm chose {package.name}@{package.version}, but" in result.stages[0].detail
+    assert f"npm 11.0.0 chose {package.name}@{package.version}, but" in result.stages[0].detail

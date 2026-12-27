@@ -43,7 +43,8 @@ _GRACE_S = 90.0
 class PackageScan:
     package: PlannedPackage
     report: dict[str, Any]  # as from ``build_report``
-    files: Files = field(default_factory=dict)  # where they go; none if the scan has no result
+    # As from ``Asked.files_of``; empty if the scan has no result.
+    files: Files = field(default_factory=dict)
 
 
 def unverified(scans: Iterable[PackageScan]) -> list[PlannedPackage]:

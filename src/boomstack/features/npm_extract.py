@@ -78,6 +78,9 @@ from .schema import (
 from .scripts import analyse_scripts
 
 JS_SUFFIXES = (".js", ".cjs", ".mjs")
+# Bun runs these in a package as it runs JavaScript. Node refuses them there.
+_BUN_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".jsx")
+_DECLARATION_SUFFIXES = (".d.ts", ".d.mts", ".d.cts")  # for editors and compilers, without code
 _BUNDLED_MANIFEST_RE = re.compile(
     r"^([^/]+)/(?:node_modules/(?:@[^/]+/)?[^/]+/)+package\.json$", re.IGNORECASE
 )
@@ -198,6 +201,17 @@ def extract(
         files_without_text=tuple(graph.unread),
         unread_manifests=tuple(sorted(unread_manifests | files.unread_manifests)),
         unfinished=tuple(sorted(unfinished)),
+    )
+
+
+def only_bun_runs(contents: ArchiveContents) -> tuple[str, ...]:
+    """The files with code that Bun can run and Node cannot. ``extract`` does not analyse them."""
+    return tuple(
+        entry.path
+        for entry in contents.files
+        if entry.kind == "file"
+        and entry.path.lower().endswith(_BUN_SUFFIXES)
+        and not entry.path.lower().endswith(_DECLARATION_SUFFIXES)
     )
 
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
 from .acquisition.archive import MB
@@ -105,6 +105,9 @@ def evaluate(
         except OutOfTime:
             complete = False
         else:
+            if identity.package_manager == "bun":
+                unread = npm_extract.only_bun_runs(acquisition.contents)
+                extraction = replace(extraction, unread_languages=unread)
             complete = complete and extraction.is_complete
         durations["features"] = _elapsed_ms(started)
 

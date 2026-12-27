@@ -160,7 +160,10 @@ def run_scan(
             raise LocalFileError(f"cannot read {path}: no such home directory") from exc
         if not pip and path.suffix.lower() == ".whl":
             raise LocalFileError(f"{path} is a Python package; scan it with --pm pip")
-        acquisition = (acquire_local_pypi if pip else acquire_local)(path, config, deadline)
+        if pip:
+            acquisition = acquire_local_pypi(path, config, deadline)
+        else:
+            acquisition = acquire_local(path, config, deadline, package_manager)
     else:
         fetcher = fetcher or default_fetcher(config, package_manager, deadline)
         lookup = advisories if advisories is not None else default_advisories(config, deadline)
@@ -168,7 +171,7 @@ def run_scan(
             python = python or PythonTarget.running()
             acquisition = acquire_pypi(spec, config, fetcher, python, lookup, deadline)
         else:
-            acquisition = acquire_registry(spec, config, fetcher, lookup, deadline)
+            acquisition = acquire_registry(spec, config, fetcher, lookup, deadline, package_manager)
 
     evaluation = evaluate(acquisition, config, policy, mode, now=started_at, deadline=deadline)
     duration_ms = int((time.perf_counter() - started) * 1000)

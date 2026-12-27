@@ -357,6 +357,9 @@ def _stages(run: ScanRun, config: Config) -> list[dict[str, Any]]:
         if extraction.unread_encodings:
             count = _plural(len(extraction.unread_encodings), "file", "files")
             detail += f"; {count} in an encoding that is not read"
+        if extraction.unread_languages:
+            count = _plural(len(extraction.unread_languages), "file", "files")
+            detail += f"; {count} in {_NOT_READ_YET} not read"
         cut_off = len(extraction.unfinished)
         if cut_off:
             detail += f"; {_plural(cut_off, 'file', 'files')} not finished in time"
@@ -537,6 +540,7 @@ _UNREAD_CONTENTS = {
     ),
     "manifest.python_unsupported": "the file asks for another Python than it was chosen for",
 }
+_NOT_READ_YET = "TypeScript or JSX"
 # Where a Python package differs from the above, which speaks of npm.
 _UNREAD_PYTHON_CONTENTS = {
     "manifest.missing": "the file lacks metadata that a Python package should have",
@@ -576,6 +580,8 @@ def _incomplete_reasons(run: ScanRun) -> list[str]:
         reasons.append(f"a {name} inside the package could not be read")
     if evaluation.extraction and evaluation.extraction.unread_encodings:
         reasons.append("a file names an encoding that is not read")
+    if evaluation.extraction and evaluation.extraction.unread_languages:
+        reasons.append(f"Bun can run its files in {_NOT_READ_YET}, which are not analysed")
     if evaluation.plugin_run is not None:
         reasons.extend(
             f"mandatory plugin {o.id} {'failed' if o.status == 'error' else 'did not run'}: "
@@ -709,6 +715,12 @@ def _limitations(run: ScanRun, config: Config, seconds: float) -> list[str]:
             notes.append(
                 f"{count} an encoding that is not read, so the code that runs may not be the code "
                 "that was analysed."
+            )
+        if extraction.unread_languages:
+            files = extraction.unread_languages
+            notes.append(
+                f"{_plural(len(files), 'file', 'files')} in {_NOT_READ_YET}, such as {files[0]}, "
+                "were not analysed. Bun runs such files in packages, and Node does not."
             )
     if evaluation.plugin_run is not None:
         notes.extend(

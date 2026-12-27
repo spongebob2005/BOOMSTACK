@@ -36,6 +36,7 @@ class Extraction:
     files_without_text: tuple[str, ...] = ()  # code that was not read (limits)
     unread_encodings: tuple[str, ...] = ()  # what was analysed may not be the code that runs
     unread_manifests: tuple[str, ...] = ()  # an installer may still read them and act on them
+    unread_languages: tuple[str, ...] = ()  # code that can run, in a language that is not read
     unfinished: tuple[str, ...] = ()  # not analysed, or only partly: the scan ran out of time
     startup_files: frozenset[str] = frozenset()  # archive paths of code that runs with every Python
 
@@ -46,6 +47,7 @@ class Extraction:
             or self.files_without_text
             or self.unread_encodings
             or self.unread_manifests
+            or self.unread_languages
         )
 
 
