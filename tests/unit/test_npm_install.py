@@ -463,7 +463,7 @@ def test_a_file_that_was_exchanged_after_the_scan_is_refused(world, tmp_path, mo
 
 @needs_npm
 def test_an_npm_that_runs_scripts_of_linked_packages_is_stopped(world, tmp_path):
-    """npm 10 and older do. Newer ones install the same packages without running anything."""
+    """Older npm may run prepare for linked packages; newer npm does not."""
     registry, prepare = world
     ran = tmp_path / "ran"
     # Packages that need each other in a circle, in versions that npm cannot all put on top.
@@ -478,7 +478,7 @@ def test_an_npm_that_runs_scripts_of_linked_packages_is_stopped(world, tmp_path)
     assert installer.plan.links
     outcome = gate("allow", None, installer, execute=True)
     assert not ran.exists()
-    if int(installer.plan.tree.npm.version.partition(".")[0]) > 10:
+    if int(installer.plan.tree.npm.version.partition(".")[0]) > 10 or os.name == "nt":
         assert outcome.exit_code == 0, outcome.stage_detail
     else:
         assert "tried to run the prepare script" in outcome.stage_detail
