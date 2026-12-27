@@ -6,7 +6,8 @@ is not known for certain to be in place, or to stay out, belongs to it.
 
 * **In place** is a package that npm recorded in ``node_modules`` itself with the same version and
   hash, and whose folder is there. The lockfile of the project says nothing about that: after a
-  ``git clone`` it lists everything, and nothing is there.
+  ``git clone`` it lists everything, and nothing is there. A link to a folder elsewhere does not
+  count, as npm removes it and installs the package again.
 * **For other systems** are optional packages with another ``os`` or ``cpu``. npm skips those.
 * **Bundled** packages come inside the archive of another one and are scanned with it. Which ones
   these are follows from ``bundleDependencies``, as it does for npm. An entry that only calls itself
@@ -19,8 +20,10 @@ The lockfile can come from a stranger's project and repeats what packages say ab
 
 from __future__ import annotations
 
+import os
 import posixpath
 import re
+import stat
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,7 +39,7 @@ from .plan import InstallPlan, PlannedPackage
 
 MODULES = "node_modules"
 # Where npm keeps what it installed; written by npm only.
-_INSTALLED = f"{MODULES}/.package-lock.json"
+_RECORD = f"{MODULES}/.package-lock.json"
 _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 # Windows allows 260 characters and Linux 4,096, for the whole path of a file.
 _MAX_PLACE = 1_000
@@ -44,6 +47,8 @@ _MAX_PLACE = 1_000
 _MAX_SIZE = 100_000
 _MAX_SHOWN = 200
 _NEEDS = ("dependencies", "optionalDependencies", "peerDependencies")
+# Windows has two kinds of links, and not every Python tells the second from a folder.
+_LINKS = (stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT) if os.name == "nt" else ()
 _URL_RE = re.compile(r"[A-Za-z0-9@/._~%+:-]{1,2000}\.tgz")
 _REPOSITORY_RE = re.compile(r"git[+:@]|ssh:|(?:github|gitlab|bitbucket|gist):", re.IGNORECASE)
 
@@ -83,7 +88,7 @@ def read_plan(tree: ResolvedTree, spec: PackageSpec, project: Path, *, registry:
     """The plan in the lockfile of ``tree``. Raises ``ValueError`` if a part of it is not as it
     should be, or would not come from ``registry``."""
     entries = _read_entries(tree.packages)
-    before = _installed(project)
+    before = read_record(project)
     bundled = _bundled(entries)
     wanted = f"{MODULES}/{spec.name}"
     _require_asked_for(entries.get(wanted), spec)
@@ -226,14 +231,34 @@ def _is_known_link(entry: Entry, entries: Mapping[str, Entry]) -> bool:
 # In place
 
 
-def _installed(project: Path) -> Mapping[str, Any]:
+def read_record(project: Path) -> Mapping[str, Any]:
+    """What npm says it installed, by folder. Empty if it says nothing."""
     try:
-        with (project / _INSTALLED).open("rb") as stream:
+        with (project / _RECORD).open("rb") as stream:
             raw = stream.read(MAX_LOCKFILE_BYTES + 1)
     except OSError:
         return {}
-    lock, _ = parse_lockfile(raw, _INSTALLED)
+    lock, _ = parse_lockfile(raw, _RECORD)
     return lock["packages"] if lock else {}
+
+
+def folder_id(project: Path, place: str) -> int | None:
+    """A number that another folder in this place would not have, or None if there is no folder.
+
+    Nor is there one if a link leads to it, from ``node_modules`` on.
+    """
+    parts = place.split("/")
+    first = parts.index(MODULES)
+    folder = project.joinpath(*parts[:first])
+    try:
+        for part in parts[first:]:
+            folder /= part
+            found = folder.lstat()
+            if not stat.S_ISDIR(found.st_mode) or (_LINKS and found.st_reparse_tag in _LINKS):
+                return None
+    except OSError:
+        return None
+    return found.st_ino
 
 
 def _is_in_place(project: Path, place: str, entry: Entry, old: Any) -> bool:
@@ -248,8 +273,10 @@ def _is_in_place(project: Path, place: str, entry: Entry, old: Any) -> bool:
         same = old.get("resolved") == entry.get("resolved")
     else:
         same = all(isinstance(value, str) for value in hashes) and same_integrity(*hashes)
+    if not same or folder_id(project, place) is None:
+        return False
     version = _installed_version(project, place)
-    return same and version is not None and version == entry.get("version")
+    return version is not None and version == entry.get("version")
 
 
 def _installed_version(project: Path, place: str) -> str | None:

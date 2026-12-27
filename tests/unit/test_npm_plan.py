@@ -14,7 +14,7 @@ from boomstack.installers import npm as npm_installer
 from boomstack.installers import npm_plan
 from boomstack.installers.gate import InstallError
 from boomstack.installers.npm import Npm, Platform, find_npm
-from boomstack.installers.npm_plan import plan_install, read_plan
+from boomstack.installers.npm_plan import folder_id, plan_install, read_plan
 from boomstack.installers.npm_resolve import ResolvedTree
 from tests.fixtures.npm_registry import (
     HAS_NPM,
@@ -24,6 +24,7 @@ from tests.fixtures.npm_registry import (
     files_below,
     install,
     installed_folders,
+    link_folder,
     serving,
     write_project,
 )
@@ -158,6 +159,20 @@ def test_what_is_not_certain_to_be_in_place_is_scanned(tmp_path, change):
     assert labels(read(packages, tmp_path)) == ["app-lib@1.0.0"]
     change(tmp_path, tmp_path / "node_modules" / ".package-lock.json")
     assert labels(read(packages, tmp_path)) == ["app-lib@1.0.0", "helper@1.0.0"]
+
+
+@pytest.mark.parametrize("linked", ["node_modules", "node_modules/@team", "node_modules/@team/lib"])
+def test_a_link_is_not_a_package_in_place(tmp_path, linked):
+    project, packages = tmp_path / "app", {"node_modules/@team/lib": entry("@team/lib")}
+    put(project, packages)
+    before = folder_id(project, "node_modules/@team/lib")
+    assert before
+    assert labels(read(packages, project)) == ["app-lib@1.0.0"]
+    (project / linked).rename(tmp_path / "elsewhere")
+    link_folder(project / linked, tmp_path / "elsewhere")
+    assert (project / "node_modules/@team/lib/package.json").exists()
+    assert folder_id(project, "node_modules/@team/lib") is None
+    assert labels(read(packages, project)) == ["app-lib@1.0.0", "@team/lib@1.0.0"]
 
 
 # For other systems
@@ -488,6 +503,16 @@ def a_folder_is_gone(project, run):
     shutil.rmtree(project / "node_modules" / "helper")
 
 
+def a_folder_is_a_link(project, run, place="node_modules/helper"):
+    the_same_version(project, run)
+    (project / place).rename(project.parent / "elsewhere")
+    link_folder(project / place, project.parent / "elsewhere")
+
+
+def all_folders_are_behind_a_link(project, run):
+    a_folder_is_a_link(project, run, "node_modules")
+
+
 def the_record_is_gone(project, run):
     the_same_version(project, run)
     (project / "node_modules" / ".package-lock.json").unlink()
@@ -501,6 +526,8 @@ def the_record_is_gone(project, run):
         the_same_version,
         only_the_lockfile,
         a_folder_is_gone,
+        a_folder_is_a_link,
+        all_folders_are_behind_a_link,
         the_record_is_gone,
     ],
 )

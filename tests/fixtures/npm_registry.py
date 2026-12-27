@@ -42,6 +42,15 @@ def write_project(folder: Path, manifest: Mapping[str, Any]) -> Path:
     return folder
 
 
+def link_folder(place: Path, target: Path) -> None:
+    """A link that needs no special rights, which on Windows is a junction."""
+    if os.name == "nt":
+        command = ["cmd", "/c", "mklink", "/J", str(place), str(target)]
+        subprocess.run(command, check=True, capture_output=True)  # noqa: S603
+    else:
+        place.symlink_to(target, target_is_directory=True)
+
+
 class LocalRegistry:
     def __init__(self) -> None:
         self.manifests: dict[str, dict[str, dict[str, Any]]] = {}
