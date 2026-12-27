@@ -21,7 +21,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..acquisition.integrity import parse_sri
-from ..config import ConfigError, validate_registry_url
 from ..ecosystems.npm.spec import PackageSpec, is_exact_version, is_valid_name
 from ..models import InstallExecution, PostCheck
 from ..tree import PackageScan, unverified
@@ -32,6 +31,7 @@ from .npm import (
     NO_SHELL,
     environment_in,
     failure,
+    install_arguments,
     safe_argv,
 )
 from .npm_check import Modules, confirm, left_out, look_at, would_be_kept
@@ -97,19 +97,8 @@ class NpmInstaller:
         return self._execution("npm", attempted=False, detail="dry run")
 
     def _execution(self, program: str, *, attempted: bool, detail: str) -> InstallExecution:
-        try:
-            registry = validate_registry_url(self.registry)
-        except ConfigError as exc:
-            raise InstallError(str(exc), "usage") from exc
-        arguments = [
-            "install",
-            "--no-save",  # both files are written already; npm 10 and older would change them
-            "--ignore-scripts",
-            "--no-audit",
-            "--no-fund",
-            "--json",
-            f"--registry={registry}/",
-        ]
+        # Both files of the project are written already, and npm 10 and older would change them.
+        arguments = install_arguments(self.registry, "--no-save")
         return InstallExecution(
             attempted=attempted,
             argv=tuple(safe_argv(program, arguments)),

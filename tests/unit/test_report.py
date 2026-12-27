@@ -53,6 +53,7 @@ TOP_LEVEL = [
     "already_installed",
     "replaced",
     "conflicts",
+    "for_other_systems",
 ]
 PACKAGE_KEYS = {
     "ecosystem",

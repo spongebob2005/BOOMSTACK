@@ -350,11 +350,11 @@ class InstallExecution:
     # "none" if packages of this kind have no scripts that run when they are installed.
     scripts: Literal["ignored", "none"] = "ignored"
     post_check: PostCheck = PostCheck(status="skipped")
-    unscanned_packages: int = 0  # lockfile entries added besides the scanned package
+    unscanned_packages: int = 0  # that were added or changed besides those of the plan
     npm_version: str | None = None
     detail: str = ""  # what happened, in one plain sentence
     installer: str | None = None  # the program and its version: "pip 26.3"
-    requirements: tuple[str, ...] = ()  # the files that pip was held to, one line for each
+    requirements: tuple[str, ...] = ()  # the files that it was held to, one line for each
 
 
 @dataclass(frozen=True, slots=True)

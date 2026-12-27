@@ -511,5 +511,6 @@
   "dependencies": null,
   "already_installed": null,
   "replaced": null,
-  "conflicts": null
+  "conflicts": null,
+  "for_other_systems": null
 }

@@ -228,13 +228,11 @@ def _run_npm(
         checked = str(parse_spec(str(spec)))
     except SpecError as exc:
         raise InstallError(f"refusing to install an unexpected package: {exc}", "usage") from exc
-    arguments = [
-        *install_arguments(checked, registry),
-        "--package-lock-only",
-        "--json",
-        # Without it npm looks for a project with workspaces in the folders above.
-        "--prefix=.",
-    ]
+    if checked.startswith("-"):  # npm would read it as an option
+        raise InstallError(f"refusing to install an unexpected package name: {checked!r}", "usage")
+    # Without the prefix npm looks for a project with workspaces in the folders above.
+    what = (checked, "--save-exact", "--package-lock-only", "--prefix=.")
+    arguments = install_arguments(registry, *what)
     try:
         completed = run_captured(
             safe_argv(str(npm), arguments),

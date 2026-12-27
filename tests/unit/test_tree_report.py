@@ -81,7 +81,8 @@ def tree(
     policy=POLICY,
     **options,
 ) -> dict:
-    plan = InstallPlan(tuple(scan.package for scan in scans), kept, "pip 26.3")
+    packages = tuple(scan.package for scan in scans)
+    plan = InstallPlan(packages, kept, "pip 26.3", options.pop("elsewhere", ()))
     return build_tree_report(
         ASKED, plan, scans, CONFIG, policy, mode, duration_ms=1234, now=NOW, **options
     )
@@ -279,6 +280,25 @@ def test_what_is_kept_is_listed_as_not_scanned():
     assert note.endswith("were not scanned: old, older.")
     [note] = [n for n in tree(kept=("app", "old"))["limitations"] if "installed before, " in n]
     assert note.endswith("were not scanned: old.")
+
+
+def test_packages_for_other_systems_are_listed_as_not_scanned():
+    report = tree(scanned("app"), elsewhere=("one@1.0.0",))
+    assert report["for_other_systems"] == ["one@1.0.0"]
+    [note] = [note for note in report["limitations"] if "lockfile" in note]
+    assert note.startswith("1 package for another system is in the lockfile, but was not scanned")
+    many = tuple(f"native-{number}@1.0.0" for number in range(9))
+    [note] = [n for n in tree(elsewhere=many)["limitations"] if "lockfile" in n]
+    assert note.startswith("9 packages for other systems are in the lockfile, but were not")
+    assert note.endswith("native-2@1.0.0 and 6 more.")
+
+
+def test_without_a_look_at_the_files_the_report_does_not_claim_one():
+    report = tree(scanned("app"), scanned("one"), conflicts=None)
+    assert (report["conflicts"], report["decision"]["action"]) == (None, "allow")
+    note = "Each of the 2 packages of this install was scanned on its own, not for what they do"
+    assert f"{note} together." in report["limitations"]
+    assert "Conflicts:" not in render_text(report)
 
 
 # The report

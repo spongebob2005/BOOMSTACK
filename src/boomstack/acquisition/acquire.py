@@ -46,7 +46,7 @@ def acquire_registry(
     """
 
     def find_release() -> Release:
-        resolution = _resolve(spec, config, fetcher)
+        resolution = look_up(spec, config, fetcher)
         return Release(
             identity=PackageIdentity("npm", resolution.name, resolution.version, config.registry),
             url=resolution.tarball_url,
@@ -78,7 +78,7 @@ def acquire_planned(
     def find_release() -> Release:
         wanted = PackageSpec(package.name, package.version, "version")
         try:
-            found = _resolve(wanted, config, fetcher)
+            found = look_up(wanted, config, fetcher)
         except (PackageNotFound, VersionNotFound) as exc:  # nobody mistyped a name here
             raise RegistryError(f"npm chose {wanted}, but {exc}") from exc
         if not _names_the_same_file(package.integrity, found):
@@ -114,7 +114,8 @@ def _verify_planned(data: bytes, planned: str, found: Resolution) -> IntegrityRe
     return verify(data, planned, None) if result.ok else result
 
 
-def _resolve(spec: PackageSpec, config: Config, fetcher: Fetcher) -> Resolution:
+def look_up(spec: PackageSpec, config: Config, fetcher: Fetcher) -> Resolution:
+    """What the registry says about one version of a package. Downloads no package."""
     packument = fetch_packument(
         spec.name,
         registry=config.registry,

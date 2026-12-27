@@ -331,7 +331,10 @@ def test_files_and_folders_have_a_limit(project, monkeypatch):
     [
         PackageSpec("app & calc", "1.0.0", "version"),
         PackageSpec("app", "1.0.0 --global", "version"),
-        PackageSpec("-g", "file:x", "tag"),
+        PackageSpec("app", "file:x", "tag"),
+        PackageSpec("app", "https://x.example/app.tgz", "tag"),
+        PackageSpec("--global", "latest", "tag"),
+        PackageSpec("-g", "1.0.0", "version"),
         PackageSpec("app", "^1.0.0", "version"),
     ],
 )

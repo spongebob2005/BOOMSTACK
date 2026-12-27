@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import contextlib
-import io
 import os
 import subprocess
-import sys
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -78,46 +76,3 @@ def _stop_all(process: subprocess.Popen[bytes]) -> None:
                 check=False,
             )
     process.kill()
-
-
-def _output() -> int:
-    """Where a program's own output goes. Never BoomStack's stdout, which holds only the report.
-
-    The program writes straight to BoomStack's stderr when that is a real file descriptor;
-    otherwise its output is captured and copied to stderr afterwards.
-    """
-    try:
-        return sys.stderr.fileno()
-    except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
-        return subprocess.PIPE
-
-
-def run_install(
-    name: str, argv: list[str], *, cwd: Path, env: Mapping[str, str], timeout_s: int
-) -> tuple[int | None, str]:
-    """The exit code (None if it could not run or was stopped) and a description.
-
-    The caller has checked every argument; ``name`` is what the description calls the program.
-    """
-    sys.stdout.flush()
-    sys.stderr.flush()
-    output = _output()
-    try:
-        completed = subprocess.run(  # noqa: S603 - arguments checked by the caller
-            argv,
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=output,
-            timeout=timeout_s,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return None, f"{name} did not finish within {timeout_s} seconds and was stopped"
-    except OSError as exc:
-        return None, f"{name} could not be started: {exc.strerror or type(exc).__name__}"
-    if output == subprocess.PIPE and completed.stdout:
-        sys.stderr.write(completed.stdout.decode("utf-8", "replace"))
-    if completed.returncode != 0:
-        return completed.returncode, f"{name} install failed with exit code {completed.returncode}"
-    return 0, f"{name} install finished"

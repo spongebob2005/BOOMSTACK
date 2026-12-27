@@ -369,8 +369,7 @@ def test_an_unsafe_registry_is_refused(npm, registry):
 def world(monkeypatch, tmp_path):
     """A registry with a small tree, and a function that installs from it."""
     # The real one has to use https.
-    for module in (npm_installer, npm_install):
-        monkeypatch.setattr(module, "validate_registry_url", lambda url: url)
+    monkeypatch.setattr(npm_installer, "validate_registry_url", lambda url: url)
     environ = environment(tmp_path / "home")
     with serving(LocalRegistry()) as registry:
 

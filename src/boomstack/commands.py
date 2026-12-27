@@ -12,15 +12,23 @@ from pathlib import Path
 import click
 
 from . import audit
+from .acquisition.acquire import look_up
+from .acquisition.fetch import FetchError
 from .acquisition.pipeline import LocalFileError
-from .asked import Asked, AskedPip
+from .asked import Asked, AskedNpm, AskedPip
 from .config import Config, ConfigError, load_config
-from .ecosystems.errors import PackageNotFound, SpecError, VersionNotFound
+from .deadline import Deadline
+from .ecosystems.errors import PackageNotFound, RegistryError, SpecError, VersionNotFound
+from .ecosystems.npm.spec import PackageSpec
+from .ecosystems.npm.spec import parse_spec as parse_package_spec
 from .ecosystems.pypi.environment import PythonNotUsable, find_environment
 from .ecosystems.pypi.spec import parse_spec
-from .installers import npm as npm_installer
 from .installers.conflicts import find_conflicts
 from .installers.gate import Installer, InstallError, gate
+from .installers.npm import find_npm, require_project
+from .installers.npm_install import NpmInstaller
+from .installers.npm_plan import NpmPlan
+from .installers.npm_plan import plan_install as plan_npm_install
 from .installers.pip_check import find_package_folders
 from .installers.pip_install import PipInstaller, read_installed_packages
 from .installers.pip_plan import plan_install
@@ -40,7 +48,7 @@ from .report import (
     render_text,
     terminal_safe,
 )
-from .scan import classify_target, run_scan
+from .scan import classify_target, default_fetcher, run_scan
 from .tree import PackageScan, scan_plan
 from .tree_report import FILES_OF_ANOTHER_PACKAGE, build_tree_report
 
@@ -365,12 +373,19 @@ def _install_options(what_execute_does: str):
 
 @install.command("npm")
 @click.argument("package")
-@_install_options("Install after an Allow (or a confirmed Warn), with install scripts disabled.")
+@_install_options(
+    "Install after an Allow (or a confirmed Warn), only the files that were scanned and with "
+    "install scripts disabled."
+)
 @_report_options
 def install_npm(
     package, execute, yes_warn, as_json, json_out, ci_flag, no_color, policy_path, config_path
 ):
-    """Scan an npm package, then install that exact version if the policy allows it.
+    """Scan an npm package and all it needs, then install them if the policy allows it.
+
+    PACKAGE is name, name@version or name@tag. It is installed into the project in this folder.
+    npm works out which packages are needed; each of them is scanned, and the strictest decision
+    is the one for all. Settings in an .npmrc are not used.
 
     Exit codes: 0 allowed (and, with --execute, installed), 1 internal error, 2 usage error,
     3 warn not confirmed, 4 block, 5 install failed or integrity alarm.
@@ -379,24 +394,29 @@ def install_npm(
     project = Path.cwd()
     mode = detect_mode(ci_flag, os.environ)
     with _failures_recorded(log_path, "install", "npm", package, mode) as progress:
+        started = time.perf_counter()
         config = load_config(config_path)
         policy = load_policy(policy_path)
         if classify_target(package).kind == "local":
             raise InstallError(_NO_LOCAL_FILES.format("express@5.2.1", ""), "usage")
-        npm = None
-        if execute:
-            # Checked before the scan, so a missing project or npm fails fast.
-            npm_installer.require_project(project)
-            npm = npm_installer.find_npm(project, os.environ)
-        run = run_scan(package, config, policy, mode)
-        report = build_report(run, config, policy)
-        installer = npm_installer.NpmInstaller(
-            package=report["package"],
-            registry=config.registry,
-            project=project,
-            timeout_s=config.limits.npm_install_timeout_s,
-            npm=npm,
-            environ=os.environ,
+        spec = parse_package_spec(package)
+        timeout_s = config.limits.npm_install_timeout_s
+        plan = _plan_npm_install(spec, project, config, timeout_s)
+        asked = AskedNpm(spec, config.registry)
+        scans = _scan_with_progress(asked, plan.install, config, policy, mode)
+        report = build_tree_report(
+            asked,
+            plan.install,
+            scans,
+            config,
+            policy,
+            mode,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            replaced=plan.replaced,
+            conflicts=None,  # every package has a folder of its own
+        )
+        installer = NpmInstaller(
+            plan, scans, spec, project, config.registry, timeout_s, os.environ, _say
         )
         progress.may_have_installed = execute
         _pass_gate(report, installer, mode, execute, yes_warn)
@@ -411,6 +431,36 @@ def install_npm(
         target=package,
         mode=mode,
     )
+
+
+def _plan_npm_install(spec: PackageSpec, project: Path, config: Config, timeout_s: int) -> NpmPlan:
+    require_project(project)
+    npm = find_npm(project, os.environ)
+    if (project / ".npmrc").exists():
+        _say(f"The .npmrc of this project is not used: everything comes from {config.registry}.")
+    _say(f"Asking npm what {spec} needs ...")
+    try:
+        return plan_npm_install(
+            spec,
+            project,
+            npm,
+            registry=config.registry,
+            environ=os.environ,
+            timeout_s=timeout_s,
+        )
+    except InstallError as exc:
+        if exc.kind == "usage":
+            raise
+        # Every npm has its own words for a package that does not exist. The registry tells a
+        # mistyped name, which the person can correct, from everything else that can go wrong.
+        fetcher = default_fetcher(config, "npm", Deadline(config.limits.scan_timeout_s))
+        try:
+            look_up(spec, config, fetcher)
+        except (PackageNotFound, VersionNotFound):
+            raise
+        except (FetchError, RegistryError):
+            pass
+        raise
 
 
 @install.command("pip")
