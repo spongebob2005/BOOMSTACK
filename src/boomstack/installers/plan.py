@@ -24,6 +24,8 @@ class InstallPlan:
     # them now. What they need in turn is not listed.
     kept: tuple[str, ...]
     installer: str  # "pip 26.3"
+    # Packages of npm for other systems: they are in the lockfile, but not installed on this one.
+    elsewhere: tuple[str, ...] = ()  # "name@version"
 
     @property
     def requested(self) -> PlannedPackage | None:
