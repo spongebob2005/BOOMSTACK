@@ -16,10 +16,10 @@ from typing import Any
 from ..acquisition.integrity import parse_sri
 from ..ecosystems.npm.spec import is_exact_version, is_valid_name
 from ..untrusted import parse_json
+from .folders import MODULES
 from .gate import InstallError
 
 MANIFEST = "package.json"
-MODULES = "node_modules"
 
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 # Of a project with workspaces. The largest public ones have about a thousand packages.
@@ -125,6 +125,18 @@ def is_inside_project(parts: list[str]) -> bool:
         part in ("", ".", "..") or part.lower() == MODULES or "\\" in part or ":" in part
         for part in parts
     )
+
+
+def is_path(source: Any) -> bool:
+    """Whether what a package asks for could be the path of a folder, which need not start like
+    one: "a/../../b" is one."""
+    if not isinstance(source, str):
+        return True
+    source = source.strip().lower()
+    if source.startswith("npm:"):  # an alias, such as "npm:@team/lib@1"
+        return False
+    # No version, range or tag has one of these characters.
+    return source.startswith(".") or any(character in source for character in "/\\:")
 
 
 def registry_file(

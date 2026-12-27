@@ -21,22 +21,21 @@ The lockfile can come from a stranger's project and repeats what packages say ab
 
 from __future__ import annotations
 
-import os
 import posixpath
-import stat
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ..ecosystems.npm.spec import PackageSpec, is_valid_name
+from .folders import MODULES, is_folder
 from .gate import InstallError
 from .node_project import (
-    MODULES,
     Platform,
     fits,
     installed_version,
     is_inside_project,
+    is_path,
     registry_file,
     shown,
     table,
@@ -52,8 +51,6 @@ _MAX_PLACE = 1_000
 # Packages, and what they need, together. The largest trees in use have about 10,000.
 _MAX_SIZE = 100_000
 _NEEDS = ("dependencies", "optionalDependencies", "peerDependencies")
-# Windows has two kinds of links, and not every Python tells the second from a folder.
-_LINKS = (stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT) if os.name == "nt" else ()
 
 Entry = Mapping[str, Any]
 
@@ -246,20 +243,9 @@ def _require_no_folder_for_packages(entries: Mapping[str, Entry], links: set[str
             name = need.rpartition(f"{MODULES}/")[2]
             for section in _NEEDS:
                 source = table(entry.get(section)).get(name)
-                if source is not None and _is_path(source):
+                if source is not None and is_path(source):
                     label = _label(place, entry)
                     raise ValueError(f"{label} needs {name} from {shown(source)}, a folder")
-
-
-def _is_path(source: Any) -> bool:
-    """Whether npm could take it for a path, which need not start like one: "a/../../b" is one."""
-    if not isinstance(source, str):
-        return True
-    source = source.strip().lower()
-    if source.startswith("npm:"):  # an alias, such as "npm:@team/lib@1"
-        return False
-    # No version, range or tag has one of these characters.
-    return source.startswith(".") or any(character in source for character in "/\\:")
 
 
 # In place
@@ -288,7 +274,7 @@ def folder_id(project: Path, place: str) -> int | None:
         for part in parts[first:]:
             folder /= part
             found = folder.lstat()
-            if not stat.S_ISDIR(found.st_mode) or (_LINKS and found.st_reparse_tag in _LINKS):
+            if not is_folder(found):
                 return None
     except OSError:
         return None

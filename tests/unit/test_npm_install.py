@@ -11,11 +11,12 @@ import pytest
 
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.ecosystems.npm.spec import parse_spec
+from boomstack.installers import node_install, npm_install
 from boomstack.installers import npm as npm_installer
-from boomstack.installers import npm_install
 from boomstack.installers.gate import InstallError, gate
+from boomstack.installers.node_install import requirement
 from boomstack.installers.npm import NO_SHELL, find_npm
-from boomstack.installers.npm_install import NpmInstaller, requirement
+from boomstack.installers.npm_install import NpmInstaller
 from boomstack.installers.npm_plan import plan_install, read_plan
 from boomstack.installers.npm_resolve import read_project
 from boomstack.tree import PackageScan
@@ -263,7 +264,7 @@ def test_after_an_interruption_the_person_hears_of_files_that_were_not_put_back(
 
 
 def test_a_file_that_cannot_be_written_stops_the_install(npm, project, monkeypatch):
-    real = npm_install._write
+    real = node_install._write
 
     def write(path, content):
         if path.name == "package.json":
@@ -271,7 +272,7 @@ def test_a_file_that_cannot_be_written_stops_the_install(npm, project, monkeypat
         real(path, content)
 
     _, installer, calls = npm(ends())
-    monkeypatch.setattr(npm_install, "_write", write)
+    monkeypatch.setattr(node_install, "_write", write)
     outcome = gate("allow", None, installer, execute=True)
     assert (outcome.exit_code, calls) == (5, [])
     assert "could not be written: Permission denied" in outcome.stage_detail
@@ -280,7 +281,7 @@ def test_a_file_that_cannot_be_written_stops_the_install(npm, project, monkeypat
 
 def test_a_file_that_cannot_be_put_back_is_named(npm, project, monkeypatch):
     def end(argv):
-        monkeypatch.setattr(npm_install, "_write", raises_when_called)
+        monkeypatch.setattr(node_install, "_write", raises_when_called)
         return subprocess.CompletedProcess(argv, 1, b"", b"")
 
     def raises_when_called(path, content):

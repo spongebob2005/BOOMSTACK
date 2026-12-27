@@ -15,6 +15,7 @@ from boomstack.installers import npm as npm_installer
 from boomstack.installers import npm_install
 from boomstack.installers.gate import InstallError
 from boomstack.installers.plan import InstallPlan
+from boomstack.models import InstallExecution, PostCheck
 from tests.conftest import FakeFetcher, StaticAdvisories
 from tests.fixtures.npm_registry import (
     HAS_NPM,
@@ -435,9 +436,8 @@ def test_the_audit_event_keeps_no_install_diagnostics(run, world, audit_log):
 @pytest.fixture
 def installs(world, monkeypatch):
     """An npm that did what it should, for what follows an install."""
-    done = npm_install.InstallExecution(
-        True, ("npm", "install"), 0, post_check=npm_install.PostCheck("passed", detail="in place")
-    )
+    check = PostCheck("passed", detail="in place")
+    done = InstallExecution(True, ("npm", "install"), 0, post_check=check)
     monkeypatch.setattr(npm_install.NpmInstaller, "install", lambda self: done)
 
 

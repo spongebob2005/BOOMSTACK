@@ -11,13 +11,14 @@ the only reason for a planned package to be missing, and the check says which on
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ..models import PostCheck
-from .node_project import MODULES
+from .folders import MODULES
+from .node_install import Confirmation, summary
 from .npm import same_integrity
 from .npm_plan import NpmPlan, folder_id, read_record
 from .plan import named
@@ -33,12 +34,6 @@ class Modules:
 
     record: Mapping[str, Any]  # what npm says; empty if it says nothing
     folders: Mapping[str, int | None]  # see ``folder_id``
-
-
-@dataclass(frozen=True, slots=True)
-class Confirmation:
-    check: PostCheck
-    unscanned: int  # packages that were added or changed, but are not in the plan
 
 
 def look_at(project: Path, plan: NpmPlan) -> Modules:
@@ -104,7 +99,7 @@ def confirm(plan: NpmPlan, before: Modules, after: Modules) -> Confirmation:
     found = asked_for if isinstance(asked_for, dict) else {}
     status, detail = "failed", "; ".join(problems)
     if not problems:
-        status, detail = "passed", _summary(plan, optional)
+        status, detail = "passed", summary("npm", len(plan.install.packages), optional)
     return Confirmation(
         PostCheck(status, _shown(found.get("version")), _shown(found.get("integrity")), detail),
         len(besides),
@@ -155,13 +150,3 @@ def _label(plan: NpmPlan, place: str) -> str:
 
 def _shown(value: Any) -> str | None:
     return value[:_MAX_SHOWN] if isinstance(value, str) else None
-
-
-def _summary(plan: NpmPlan, optional: Sequence[str]) -> str:
-    count = len(plan.install.packages)
-    if not count:
-        return "no package has changed"
-    what = "1 package is" if count == 1 else f"all {count} packages are"
-    if optional:
-        what = f"npm left out the optional {named(optional)}; all other packages are"
-    return f"{what} in place, and no other package has changed"
