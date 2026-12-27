@@ -128,6 +128,29 @@ def test_a_bun_that_cannot_be_used(tmp_path, monkeypatch, answer, message):
     assert caught.value.kind == "tool"
 
 
+@pytest.mark.parametrize(
+    ("answer", "trusted"),
+    [
+        (b"Default trusted dependencies (2):\r\n - a\r\n - @team/b\r\n", {"a", "@team/b"}),
+        (b"Default trusted dependencies (0):\n", None),
+        (b"", None),
+        (subprocess.TimeoutExpired("bun", 30), None),
+    ],
+)
+def test_the_packages_that_bun_trusts(tmp_path, monkeypatch, answer, trusted):
+    def run(argv, **options):
+        if argv[1] == "-e":
+            answered = b'["1.5.0", "linux", "x64"]'
+        elif isinstance(answer, bytes):
+            answered = answer
+        else:
+            raise answer
+        return subprocess.CompletedProcess(argv, 0, answered, b"")
+
+    monkeypatch.setattr(bun_installer, "run_captured", run)
+    assert examine(Path("bun"), {}, tmp_path).trusted == trusted
+
+
 def test_a_program_that_does_not_start(tmp_path):
     with pytest.raises(InstallError, match="could not be started"):
         examine(tmp_path / "bun", {}, tmp_path)
@@ -138,4 +161,6 @@ def test_a_real_bun_says_what_it_is(tmp_path):
     asked = subprocess.run([str(BUN), "--version"], capture_output=True, text=True, check=True)  # noqa: S603
     found = examine(BUN, environment(), tmp_path)
     assert found.version == asked.stdout.strip()
+    assert "esbuild" in found.trusted
+    assert "app-lib" not in found.trusted
     assert found.platform.os == ("win32" if os.name == "nt" else sys.platform)

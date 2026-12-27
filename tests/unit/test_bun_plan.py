@@ -8,31 +8,23 @@ import pytest
 
 from boomstack.ecosystems.npm.spec import parse_spec
 from boomstack.installers import bun as bun_installer
-from boomstack.installers.bun import Bun
-from boomstack.installers.bun_lock import parse_bun_lock
-from boomstack.installers.bun_plan import plan_install, read_plan
-from boomstack.installers.bun_resolve import ResolvedTree
+from boomstack.installers.bun_plan import plan_install
 from boomstack.installers.gate import InstallError
-from boomstack.installers.node_project import Platform
 from tests.fixtures.bun import (
     BUN,
     HASH,
     REGISTRY,
     environment,
     release,
+    require_layout,
     run_bun,
     write_lock,
 )
+from tests.fixtures.bun_trees import plan_for
 from tests.fixtures.npm_registry import LocalRegistry, link_folder, serving, write_project
 
 needs_bun = pytest.mark.skipif(BUN is None, reason="there is no Bun")
 LIB = release("app-lib", dependencies={"helper": "*"})
-
-
-def planned_tree(packages, *, before=None, **fields):
-    raw = write_lock(packages, **fields)
-    bun = Bun(Path("bun"), "1.5.0", Platform("linux", "x64"))
-    return ResolvedTree(before or {}, b"{}", raw, parse_bun_lock(raw), bun)
 
 
 @pytest.fixture
@@ -46,13 +38,9 @@ def installed(project, place, name=None, version="1.0.0"):
     )
 
 
-def plan(project, packages, spec="app-lib", **fields):
-    return read_plan(planned_tree(packages, **fields), parse_spec(spec), project, registry=REGISTRY)
-
-
 def refused(project, packages, spec="app-lib", **fields) -> str:
     with pytest.raises(ValueError) as caught:  # noqa: PT011 - the caller looks at the reason
-        plan(project, packages, spec, **fields)
+        plan_for(project, packages, spec, **fields)
     return str(caught.value)
 
 
@@ -62,7 +50,7 @@ def labels(found):
 
 def test_every_new_package_is_in_the_plan(project):
     other = "https://registry.example/helper/-/helper-2.0.0.tgz"
-    found = plan(
+    found = plan_for(
         project,
         {
             "app-lib": LIB,
@@ -91,7 +79,7 @@ def test_what_is_in_place_stays_and_what_is_replaced_is_named(project):
     installed(project, "node_modules/helper")
     installed(project, "node_modules/old", version="0.9.0")
     installed(project, "node_modules/other", "another")
-    found = plan(
+    found = plan_for(
         project,
         {
             "app-lib": LIB,
@@ -109,16 +97,57 @@ def test_what_is_in_place_stays_and_what_is_replaced_is_named(project):
     }
 
 
+def test_what_lies_in_a_folder_that_is_replaced_is_not_in_place(project):
+    inner = {"bundled": True}
+    packages = {
+        "app-lib": LIB,
+        "old": release("old"),
+        "stays": release("stays"),
+        "own": ["own@file:parts/own", {}],
+        "one": ["one@workspace:parts/one"],
+        "old/in": release("in"),
+        "old/packed": release("packed", **inner),
+        "old/packed/deep": release("deep"),
+        "old/in/deep": release("in"),
+        "own/in": release("own-in"),
+        "one/in": release("one-in"),
+        "stays/in": release("stays-in"),
+        "stays/packed": release("packed", **inner),
+        "stays/packed/deep": release("stays-deep"),
+    }
+    for place, version in (("old", "0.9.0"), ("own", "1.0.0"), ("stays", "1.0.0")):
+        installed(project, f"node_modules/{place}", version=version)
+    for place, name in (
+        ("node_modules/old/node_modules/in", "in"),
+        ("node_modules/old/node_modules/in/node_modules/deep", "in"),
+        ("node_modules/old/node_modules/packed/node_modules/deep", "deep"),
+        ("node_modules/own/node_modules/in", "own-in"),
+        ("parts/one/node_modules/in", "one-in"),
+        ("node_modules/stays/node_modules/in", "stays-in"),
+        ("node_modules/stays/node_modules/packed/node_modules/deep", "stays-deep"),
+    ):
+        installed(project, place, name)
+    found = plan_for(project, packages)
+    assert labels(found) == {f"{name}@1.0.0" for name in ("app-lib", "old", "in", "deep", "own-in")}
+    assert found.in_place == {
+        "node_modules/stays",
+        "node_modules/stays/node_modules/in",
+        "node_modules/stays/node_modules/packed/node_modules/deep",
+        "parts/one/node_modules/in",
+    }
+    assert {package.name for package in found.replaced} == {"old"}
+
+
 @pytest.mark.parametrize("content", ["", "[]", '{"name": "app-lib"}', '{"version": "1.0.0"}'])
 def test_a_folder_without_a_name_and_version_does_not_count(project, content):
     installed(project, "node_modules/app-lib")
-    assert plan(project, {"app-lib": LIB}).install.requested is None
+    assert plan_for(project, {"app-lib": LIB}).install.requested is None
     (project / "node_modules/app-lib/package.json").write_text(content)
-    assert plan(project, {"app-lib": LIB}).install.requested is not None
+    assert plan_for(project, {"app-lib": LIB}).install.requested is not None
 
 
 def test_packages_for_other_systems_are_only_named(project):
-    found = plan(
+    found = plan_for(
         project,
         {
             "app-lib": LIB,
@@ -138,7 +167,7 @@ def test_packages_for_other_systems_are_only_named(project):
 
 def test_only_what_is_below_a_package_can_be_bundled(project):
     bundled = {"bundled": True}
-    found = plan(
+    found = plan_for(
         project,
         {
             "app-lib": LIB,
@@ -154,7 +183,7 @@ def test_only_what_is_below_a_package_can_be_bundled(project):
 
 
 def test_folders_of_the_project_are_not_scanned(project):
-    found = plan(
+    found = plan_for(
         project,
         {
             "app-lib": LIB,
@@ -165,6 +194,23 @@ def test_folders_of_the_project_are_not_scanned(project):
         },
     )
     assert labels(found) == {"app-lib@1.0.0"}
+
+
+@pytest.mark.parametrize("source", ["file:parts/x", "./parts/x", "a/../parts/x", "~/parts/x", 5])
+@pytest.mark.parametrize("section", ["dependencies", "optionalDependencies", "peerDependencies"])
+def test_a_package_cannot_ask_for_a_folder_of_the_project(project, source, section):
+    asks = release("asks", **{section: {"part": source}})
+    packages = {"app-lib": LIB, "part": ["part@file:parts/x", {}], "asks": asks}
+    assert refused(project, packages) == f"asks@1.0.0 needs part from {source}, a folder"
+    installed(project, "node_modules/asks")
+    assert labels(plan_for(project, packages)) == {"app-lib@1.0.0"}
+
+
+@pytest.mark.parametrize("source", ["^1.0.0", "latest", "npm:part@1.0.0"])
+def test_a_workspace_can_be_the_version_that_a_package_needs(project, source):
+    asks = release("asks", dependencies={"part": source})
+    packages = {"app-lib": LIB, "part": ["part@workspace:parts/x"], "asks": asks}
+    assert labels(plan_for(project, packages)) == {"app-lib@1.0.0", "asks@1.0.0"}
 
 
 @pytest.mark.parametrize(
@@ -188,7 +234,7 @@ def test_what_is_not_from_the_registry_is_refused_unless_it_is_there(project, va
     installed(project, "node_modules/x")
     assert "x would come from x@" in refused(project, packages)
     before = {"bun.lock": write_lock({"x": value})}
-    assert labels(plan(project, packages, before=before)) == {"app-lib@1.0.0"}
+    assert labels(plan_for(project, packages, before=before)) == {"app-lib@1.0.0"}
     changed = {"bun.lock": write_lock({"x": [value[0] + "4", *value[1:]]})}
     assert "x would come from x@" in refused(project, packages, before=changed)
     assert "x would come from x@" in refused(project, packages, before={"bun.lock": b"{"})
@@ -220,7 +266,7 @@ def test_the_answer_has_to_be_for_what_was_asked(project):
     assert "it is for app-lib@1.0.0" in refused(project, {"app-lib": LIB}, "app-lib@2.0.0")
     workspace = {"app-lib": ["app-lib@workspace:parts/one"]}
     assert "a folder of this project" in refused(project, workspace)
-    assert plan(project, {"app-lib": LIB}, "app-lib@1.0.0+build").install.requested
+    assert plan_for(project, {"app-lib": LIB}, "app-lib@1.0.0+build").install.requested
 
 
 # The isolated layout
@@ -239,13 +285,13 @@ def test_the_isolated_layout_has_one_folder_for_each_package(project):
         "far": release("far", dependencies={"app-lib": "*"}),
     }
     workspaces = ("parts/one",)
-    found = plan(project, packages, workspaces=workspaces)
+    found = plan_for(project, packages, workspaces=workspaces)
     assert found.isolated
     assert set(found.places) == {store(n) for n in ("app-lib", "@team/x", "peer", "far")}
 
     for name in ("app-lib", "@team/x", "peer", "far"):
         installed(project, store(name), name)
-    found = plan(project, packages, workspaces=workspaces)
+    found = plan_for(project, packages, workspaces=workspaces)
     # The folders of the others can be there with another choice of the peer dependency.
     assert found.in_place == {store("@team/x")}
     assert labels(found) == {"app-lib@1.0.0", "peer@1.0.0", "far@1.0.0"}
@@ -253,12 +299,63 @@ def test_the_isolated_layout_has_one_folder_for_each_package(project):
 
 def test_the_layout_that_is_there_is_kept(project):
     packages = {"app-lib": LIB}
-    assert plan(project, packages).isolated is False
-    assert plan(project, packages, workspaces=("p",)).isolated is True
+    assert plan_for(project, packages).isolated is False
+    assert plan_for(project, packages, workspaces=("p",)).isolated is True
     (project / "node_modules").mkdir()
-    assert plan(project, packages, workspaces=("p",)).isolated is False
+    assert plan_for(project, packages, workspaces=("p",)).isolated is False
     (project / "node_modules/.bun").mkdir()
-    assert plan(project, packages).isolated is True
+    assert plan_for(project, packages).isolated is True
+
+
+def test_without_the_folder_of_the_project_nothing_is_in_place(project):
+    """Older versions then install the packages of the workspaces again as well."""
+    installed(project, "parts/one/node_modules/in", "one-in")
+    packages = {
+        "app-lib": LIB,
+        "one": ["one@workspace:parts/one"],
+        "one/in": release("one-in"),
+    }
+    assert labels(plan_for(project, packages)) == {"app-lib@1.0.0", "one-in@1.0.0"}
+    (project / "node_modules").mkdir()
+    assert labels(plan_for(project, packages)) == {"app-lib@1.0.0"}
+
+
+def test_a_bun_without_the_isolated_layout_does_not_get_it(project):
+    packages = {"app-lib": LIB}
+    for version, isolated in (("1.2.18", False), ("1.2.19", True), ("1.3.0-canary.1+x", True)):
+        found = plan_for(project, packages, workspaces=("p",), version=version)
+        assert found.isolated is isolated
+    (project / "node_modules/.bun").mkdir(parents=True)
+    assert "which Bun 1.2.18 does not know" in refused(project, packages, version="1.2.18")
+
+
+def test_only_what_the_project_needs_on_this_system_is_required(project):
+    maybe = {"optionalDependencies": {"maybe": "*"}}
+    packages = {
+        "app-lib": release("app-lib", dependencies={"helper": "*", "maybe": "*"}, **maybe),
+        "helper": release(
+            "helper", peerDependencies={"peer": "*", "p2": "*"}, optionalPeers=["p2"]
+        ),
+        "maybe": release("maybe", dependencies={"deep": "*", "both": "*"}),
+        "deep": release("deep"),
+        "both": release("both"),
+        "peer": release("peer", dependencies={"far": "*", "musl": "*"}),
+        "p2": release("p2"),
+        "far": release("far", os="win32", dependencies={"behind": "*"}),
+        "behind": release("behind"),
+        "musl": release("musl", libc="musl"),
+        "dev": release("dev", dependencies={"both": "*"}),
+        "one": ["one@workspace:parts/one"],
+        "one/both": release("both", "2.0.0"),
+    }
+    needs = {"devDependencies": {"dev": "*"}, "optionalDependencies": {"app-lib": "*"}}
+    folders = {"parts/one": {"name": "one", "dependencies": {"both": "*"}}}
+    found = plan_for(project, packages, root=needs, workspaces=folders)
+    names = {f"{package.name}@{package.version}" for package in found.optional}
+    assert names == {f"{name}@1.0.0" for name in ("maybe", "deep", "p2", "musl", "behind")}
+    assert found.optional < set(found.install.packages)
+    # The one that was asked for is needed whatever is known about it.
+    assert plan_for(project, {"app-lib": release("app-lib", libc="musl")}).optional == set()
 
 
 # With a real Bun
@@ -317,6 +414,7 @@ def world(project, tmp_path, monkeypatch):
 @needs_bun
 @pytest.mark.parametrize("layout", ["hoisted", "isolated"])
 def test_the_plan_is_what_bun_installs(world, project, layout):
+    require_layout(layout)
     registry, ask, change = world
     change(registry, "add", "other", f"--linker={layout}")
     found = ask(registry, "app-lib")

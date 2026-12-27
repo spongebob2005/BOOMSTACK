@@ -5,8 +5,8 @@
   read the arguments in its own way.
 * ``bunfig.toml`` can name a script to load first, a scanner to run, and other registries. Bun
   reads one in the project and one in the home folder, and the second even if ``--config`` names a
-  third. An ``.npmrc`` can name other registries too. So Bun gets an empty home folder, and it is
-  up to the caller that there are no such files in the folder that it runs in.
+  third. An ``.npmrc`` can name other registries too. So Bun gets an empty home folder. It is up to
+  the caller that there are no such files in the folder that it runs in, or that they do no harm.
 * Its cache starts empty. Bun does not compare the hash of a package that it takes from its cache
   with the one in the lockfile.
 * It finds no other programs. The only ones it would start are git and those of install scripts,
@@ -19,7 +19,7 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,9 +37,12 @@ MAX_ANSWER_BYTES = 1024 * 1024
 
 # Older versions only write the binary lockfile.
 _OLDEST = (1, 2)
+# Before that there was only one layout, and Bun ignored an option for another one.
+_FIRST_WITH_LAYOUTS = (1, 2, 19)
 # npm installs Bun as a package of its own, and only a bun.cmd beside itself.
 _NAMES = ("bun.exe", "node_modules/bun/bin/bun.exe") if os.name == "nt" else ("bun",)
 _NOT_PASSED_ON = ("bun_", "npm_config_")
+_TRUSTED_RE = re.compile(r"^ - (\S+)$", re.MULTILINE)
 _ERROR_LINE_RE = re.compile(r"^error: (.*\S)", re.MULTILINE)
 _MAX_REASON = 300
 
@@ -51,6 +54,15 @@ class Bun:
     path: Path
     version: str
     platform: Platform  # that it installs for
+    # The names of packages whose install scripts it runs without being asked to. None if it did
+    # not say.
+    trusted: frozenset[str] | None = None
+
+    @property
+    def has_layouts(self) -> bool:
+        """Whether it can install in the isolated layout."""
+        release = self.version.partition("-")[0].partition("+")[0]
+        return tuple(int(part) for part in release.split(".")) >= _FIRST_WITH_LAYOUTS
 
 
 def find_bun(project: Path, environ: Mapping[str, str]) -> Path:
@@ -83,14 +95,18 @@ def own_environment(environ: Mapping[str, str], home: Path) -> dict[str, str]:
     }
 
 
-def shared_arguments(registry: str, home: Path) -> list[str]:
-    """For every command that asks the registry."""
+def shared_arguments(registry: str, home: Path | None) -> list[str]:
+    """For every command that asks the registry. ``home`` is None if it will not be run."""
     try:
         registry = validate_registry_url(registry)
     except ConfigError as exc:
         raise InstallError(str(exc), "usage") from exc
-    settings = home / "no-settings.toml"
-    settings.touch()
+    settings = "no-settings.toml"
+    if home is not None:
+        # It has to be a file. Older versions end with an error if it is a device such as NUL.
+        path = home / settings
+        path.touch()
+        settings = str(path)
     return [
         "--ignore-scripts",
         "--no-progress",
@@ -113,16 +129,20 @@ def examine(bun: Path, environ: Mapping[str, str], home: Path) -> Bun:
     """
     folder = home / "empty"
     folder.mkdir()
-    question = "console.log(JSON.stringify([Bun.version, process.platform, process.arch]))"
-    try:
+
+    def ask(*question: str) -> bytes:
         answer = run_captured(
-            [str(bun), "-e", question],
+            [str(bun), *question],
             cwd=folder,
             env=own_environment(environ, home),
             timeout_s=QUESTION_TIMEOUT_S,
             max_bytes=MAX_ANSWER_BYTES,
         )
-        version, os_name, cpu = json.loads(answer.stdout)
+        return answer.stdout
+
+    question = "console.log(JSON.stringify([Bun.version, process.platform, process.arch]))"
+    try:
+        version, os_name, cpu = json.loads(ask("-e", question))
         if not is_exact_version(version):
             raise ValueError(version)
     except (OSError, ValueError, TypeError, subprocess.TimeoutExpired) as exc:
@@ -130,4 +150,13 @@ def examine(bun: Path, environ: Mapping[str, str], home: Path) -> Bun:
     if tuple(int(part) for part in version.split(".")[:2]) < _OLDEST:
         oldest = ".".join(map(str, _OLDEST))
         raise InstallError(f"Bun {version} is too old: {oldest} or newer is needed", "tool")
-    return Bun(bun, version, Platform(str(os_name), str(cpu)))
+    return Bun(bun, version, Platform(str(os_name), str(cpu)), _read_trusted(ask, folder))
+
+
+def _read_trusted(ask: Callable[..., bytes], folder: Path) -> frozenset[str] | None:
+    try:
+        (folder / "package.json").write_text("{}", encoding="utf-8")  # it only answers in a project
+        answer = ask("pm", "default-trusted").decode("utf-8", "replace")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return frozenset(_TRUSTED_RE.findall(answer.replace("\r", ""))) or None

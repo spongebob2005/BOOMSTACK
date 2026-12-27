@@ -5,7 +5,8 @@ has to be scanned.
 
 * **In place** is a package whose folder is there with the right name and version. Bun has no
   record of what it installed. It looks at the same two things, and keeps the folder if they are
-  right, whatever else is in it, and also if it is only a link.
+  right, whatever else is in it, and also if it is only a link. But what lies in the folder of
+  another package is lost when that one is replaced, and Bun downloads it again.
 * **For other systems** are packages with another ``os`` or ``cpu``. Bun skips those, also if they
   are not optional.
 * **Bundled** packages come inside the archive of the one that they are below, and are scanned with
@@ -21,26 +22,31 @@ plan is certain about the packages, and whoever checks an install has to go by t
 from __future__ import annotations
 
 import posixpath
-from collections.abc import Mapping
+import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..ecosystems.npm.spec import PackageSpec
 from .bun import LOCKFILE
-from .bun_lock import BunLock, Key, LockedPackage, parse_bun_lock
+from .bun_lock import NEEDS, BunLock, Key, LockedPackage, parse_bun_lock
 from .bun_resolve import ResolvedTree, resolve
+from .folders import MODULES
 from .gate import InstallError
 from .node_project import (
-    MODULES,
     Platform,
     fits,
     installed_package,
     is_inside_project,
+    is_path,
     registry_file,
+    shown,
+    table,
 )
 from .plan import InstallPlan, PlannedPackage
 
-_STORE = f"{MODULES}/.bun"
+STORE = f"{MODULES}/.bun"
+_HASH_RE = re.compile(rf"({re.escape(STORE)}/@?[^/@]+@[^/+]+)\+[^/]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +58,8 @@ class BunPlan:
     # isolated layout Bun adds a hash to the folder of a package with peer dependencies.
     places: Mapping[str, PlannedPackage]
     replaced: Mapping[PlannedPackage, tuple[str, ...]]  # the versions in these folders now
+    optional: frozenset[PlannedPackage]  # Bun can leave them out, and ends as if all was well
+    wanted: str  # the folder of the package that was asked for, or the link to it
     in_place: frozenset[str]  # folders that stay as they are
 
 
@@ -81,10 +89,8 @@ def read_plan(tree: ResolvedTree, spec: PackageSpec, project: Path, *, registry:
     lock = tree.lock
     wanted = (spec.name,)
     _require_asked_for(lock.packages.get(wanted), spec)
-    isolated = _is_isolated(project, lock)
-    before = _locked_before(tree)
-    # In the isolated layout their folders have a hash of what they get for these in the name.
-    unsure = _with_peers(lock) if isolated else set()
+    isolated = _is_isolated(project, tree)
+    in_place = _find_in_place(project, tree, isolated=isolated)
 
     planned: dict[tuple[str, ...], list[str]] = {}
     replaced: dict[tuple[str, ...], list[str]] = {}
@@ -92,24 +98,25 @@ def read_plan(tree: ResolvedTree, spec: PackageSpec, project: Path, *, registry:
     kept: dict[Key, str] = {}
     elsewhere: set[str] = set()
     for key, package in lock.packages.items():
-        if _is_own_folder(package) or _is_bundled(key, lock):
+        if own_folder(package) is not None or _is_bundled(key, lock):
             continue
         place = _store_folder(package) if isolated else lock.folder(key)
-        there = installed_package(project, place)
         if _is_for_another(tree.bun.platform, package):
             if key == wanted:
                 raise ValueError(f"{spec.name} is not for this system")
             elsewhere.add(package.label)
-        elif key not in unsure and _is_in_place(there, package, before.get(key)):
+        elif key in in_place:
             kept[key] = place
         else:
             found = keys[key] = _registry_file(package, registry)
             folders = planned.setdefault(found, [])
             if place not in folders:
                 folders.append(place)
+                there = installed_package(project, place)
                 if there is not None and there != found[:2]:
                     replaced.setdefault(found, []).append(there[1])
 
+    _require_no_folder_for_packages(lock, keys)
     places: dict[str, PlannedPackage] = {}
     packages = {}
     for (name, version, url, integrity), folders in planned.items():
@@ -124,6 +131,7 @@ def read_plan(tree: ResolvedTree, spec: PackageSpec, project: Path, *, registry:
         packages[name, version, url, integrity] = package
         places.update(dict.fromkeys(folders, package))
     used = {need for key in keys for need in lock.needs(key)} | {wanted}
+    required = _required(tree, wanted)
     return BunPlan(
         InstallPlan(
             tuple(packages.values()),
@@ -135,6 +143,8 @@ def read_plan(tree: ResolvedTree, spec: PackageSpec, project: Path, *, registry:
         isolated,
         places,
         {packages[key]: tuple(dict.fromkeys(versions)) for key, versions in replaced.items()},
+        frozenset(packages.values()) - {packages[keys[key]] for key in required if key in keys},
+        f"{MODULES}/{spec.name}",
         frozenset(kept.values()) - places.keys(),
     )
 
@@ -150,14 +160,32 @@ def _require_asked_for(package: LockedPackage | None, spec: PackageSpec) -> None
         raise ValueError(f"it is for {package.label}")
 
 
-def _is_own_folder(package: LockedPackage) -> bool:
-    """Whether it is a part of the project: a workspace, or a folder that a manifest names."""
+def own_folder(package: LockedPackage) -> str | None:
+    """Its folder if it is a part of the project: a workspace, or a folder that a manifest names."""
     if package.workspace is not None:
-        return True
+        return package.workspace
     kind, _, path = package.source.partition(":")
-    parts = path.removeprefix("./").split("/")
+    path = path.removeprefix("./")
+    if kind != "file" or not is_inside_project(path.split("/")):
+        return None
     # An archive in the project is not read by anyone, so it is refused like one from elsewhere.
-    return kind == "file" and is_inside_project(parts) and not path.endswith((".tgz", ".tar.gz"))
+    return None if path.endswith((".tgz", ".tar.gz")) else path
+
+
+def _require_no_folder_for_packages(lock: BunLock, keys: Iterable[Key]) -> None:
+    """Raises ``ValueError`` if one of these packages asks for a folder of the project by its path.
+
+    Which folder that is does not depend on the package alone, and Bun would not install it.
+    """
+    for key in keys:
+        for need in lock.needs(key):
+            if lock.packages[need].is_release:
+                continue
+            for section in NEEDS:
+                source = table(lock.packages[key].details.get(section)).get(need[-1])
+                if source is not None and is_path(source):
+                    label = lock.packages[key].label
+                    raise ValueError(f"{label} needs {need[-1]} from {shown(source)}, a folder")
 
 
 def _is_bundled(key: Key, lock: BunLock) -> bool:
@@ -165,6 +193,14 @@ def _is_bundled(key: Key, lock: BunLock) -> bool:
         return False
     around = lock.packages.get(key[:-1])
     return around is not None and around.is_release
+
+
+def _required(tree: ResolvedTree, wanted: Key) -> set[Key]:
+    def is_skipped(package: LockedPackage) -> bool:
+        # Which C library this system has is not known here.
+        return _is_for_another(tree.bun.platform, package) or "libc" in package.details
+
+    return tree.lock.required(wanted, is_skipped)
 
 
 def _is_for_another(platform: Platform, package: LockedPackage) -> bool:
@@ -177,19 +213,59 @@ def _is_for_another(platform: Platform, package: LockedPackage) -> bool:
 # In place
 
 
-def _is_isolated(project: Path, lock: BunLock) -> bool:
+def _is_isolated(project: Path, tree: ResolvedTree) -> bool:
     """The layout that ``node_modules`` has now, so that Bun does not install all of it again."""
-    if (project / _STORE).is_dir():
+    has_layouts = tree.bun.has_layouts
+    if (project / STORE).is_dir():
+        if not has_layouts:
+            raise ValueError(
+                f"{MODULES} has the isolated layout, which Bun {tree.bun.version} does not know. "
+                f"Update Bun, or delete {MODULES}"
+            )
         return True
-    return lock.isolated and not (project / MODULES).is_dir()
+    return has_layouts and tree.lock.isolated and not (project / MODULES).is_dir()
 
 
 def _store_folder(package: LockedPackage) -> str:
     own = f"{package.name.replace('/', '+')}@{package.source}"
-    return f"{_STORE}/{own}/{MODULES}/{package.name}"
+    return f"{STORE}/{own}/{MODULES}/{package.name}"
 
 
-def _is_in_place(
+def without_hash(place: str) -> str:
+    """A folder of the isolated layout as the plan has it."""
+    return _HASH_RE.sub(r"\1", place)
+
+
+def _find_in_place(project: Path, tree: ResolvedTree, *, isolated: bool) -> set[Key]:
+    """The packages whose folders Bun leaves as they are."""
+    if not (project / MODULES).is_dir():
+        return set()  # older versions then install those of the workspaces again as well
+    lock = tree.lock
+    before = _locked_before(tree)
+    # In the isolated layout their folders have a hash of what they get for these in the name.
+    unsure = _with_peers(lock) if isolated else set()
+    found: set[Key] = set()
+    for key in sorted(lock.packages, key=len):  # what is around a package comes first
+        package = lock.packages[key]
+        # Bun makes a new copy of a folder that a manifest names every time.
+        if own_folder(package) is not None or not (isolated or _stays_around(key, lock, found)):
+            continue
+        if _is_bundled(key, lock):
+            found.add(key)
+        elif key not in unsure:
+            place = _store_folder(package) if isolated else lock.folder(key)
+            if _is_unchanged(installed_package(project, place), package, before.get(key)):
+                found.add(key)
+    return found
+
+
+def _stays_around(key: Key, lock: BunLock, in_place: set[Key]) -> bool:
+    """Whether the folder of the package that this one lies in stays, if there is one."""
+    around = next((key[:n] for n in range(len(key) - 1, 0, -1) if key[:n] in lock.packages), None)
+    return around is None or lock.packages[around].workspace is not None or around in in_place
+
+
+def _is_unchanged(
     there: tuple[str, str] | None, package: LockedPackage, before: LockedPackage | None
 ) -> bool:
     if there is None or there[0] != package.name:
@@ -223,6 +299,11 @@ def _with_peers(lock: BunLock) -> set[Key]:
 # From the registry
 
 
+def usual_address(name: str, version: str, registry: str) -> str:
+    """That Bun leaves out of the lockfile."""
+    return f"{registry}/{name}/-/{name.rpartition('/')[2]}-{version}.tgz"
+
+
 def _registry_file(package: LockedPackage, registry: str) -> tuple[str, str, str, str]:
     """Name, version, address and hash of the file that Bun would download."""
     name, version = package.name, package.source
@@ -232,5 +313,5 @@ def _registry_file(package: LockedPackage, registry: str) -> tuple[str, str, str
         raise ValueError(f"it has a malformed entry for {package.label}")
     url, _, integrity = package.values
     if url == "":
-        url = f"{registry}/{name}/-/{name.rpartition('/')[2]}-{version}.tgz"
+        url = usual_address(name, version, registry)
     return registry_file(name, version, url, integrity, registry)

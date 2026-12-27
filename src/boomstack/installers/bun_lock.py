@@ -15,14 +15,16 @@ understood, so there is only one way to read it.
 
 from __future__ import annotations
 
+import json
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from ..ecosystems.npm.spec import is_exact_version, is_valid_name
 from ..untrusted import parse_json
-from .node_project import MODULES, is_inside_project, shown, table
+from .folders import MODULES
+from .node_project import is_inside_project, shown, table
 
 # The names on the way to a package.
 Key = tuple[str, ...]
@@ -30,7 +32,8 @@ Key = tuple[str, ...]
 # A string, or a comma that JSON does not allow. The "+" that never go back keep this linear.
 _LAST_COMMA_RE = re.compile(r'("(?:[^"\\]++|\\.?)*+"?)|,(?=\s*+[}\]])', re.DOTALL)
 _IDENTITY_RE = re.compile(r"(@?[^@]+)@(.+)", re.DOTALL)
-_NEEDS = ("dependencies", "optionalDependencies", "peerDependencies")
+NEEDS = ("dependencies", "optionalDependencies", "peerDependencies")
+_REQUIRED = ("dependencies", "devDependencies", "peerDependencies")
 # Windows allows 260 characters and Linux 4,096, for the whole path of a file.
 _MAX_KEY = 1_000
 # Packages, and what they need, together. The largest trees in use have about 10,000.
@@ -66,17 +69,37 @@ class LockedPackage:
 @dataclass(frozen=True, slots=True)
 class BunLock:
     packages: Mapping[Key, LockedPackage]
+    folders: Mapping[str, Mapping[str, Any]]  # what the project and its workspaces need
     patched: bool  # the project changes packages after they are installed
     isolated: bool  # the layout that Bun chooses for a project without node_modules
 
     def needs(self, key: Key) -> Iterator[Key]:
         """The packages that this one finds its dependencies in."""
         details = self.packages[key].details
-        for name in {name for section in _NEEDS for name in table(details.get(section))}:
+        names = {name for section in NEEDS for name in table(details.get(section))}
+        return self._find(names, key)
+
+    def _find(self, names: Iterable[str], key: Key) -> Iterator[Key]:
+        for name in names:
             for length in range(len(key), -1, -1):
                 if (found := (*key[:length], name)) in self.packages:
                     yield found
                     break
+
+    def required(self, wanted: Key, skipped: Callable[[LockedPackage], bool]) -> set[Key]:
+        """The packages that have to be there, also if the project only has ``wanted`` as an
+        optional one. The others are optional, or are only needed by such or by ``skipped`` ones."""
+        unread = [wanted]
+        for place, details in self.folders.items():
+            key = (str(details.get("name")),) if place else ()
+            unread += self._find(_required_names(details), key)
+        found: set[Key] = set()
+        while unread:
+            key = unread.pop()
+            if key not in found and (key == wanted or not skipped(self.packages[key])):
+                found.add(key)
+                unread += self._find(_required_names(self.packages[key].details), key)
+        return found
 
     def folder(self, key: Key) -> str:
         """Where a package is in the usual layout, such as ``node_modules/a/node_modules/b``."""
@@ -90,10 +113,19 @@ class BunLock:
         return place
 
 
+def _required_names(details: Mapping[str, Any]) -> set[str]:
+    names = {name for section in _REQUIRED for name in table(details.get(section))}
+    optional = set(table(details.get("optionalDependencies")))
+    peers = details.get("optionalPeers")
+    if isinstance(peers, list):
+        optional |= {name for name in peers if isinstance(name, str)}
+    return names - optional
+
+
 def parse_bun_lock(raw: bytes) -> BunLock:
     """Raises ``ValueError`` if it is not a lockfile that Bun would write."""
     try:
-        lock = parse_json(_LAST_COMMA_RE.sub(lambda found: found[1] or "", raw.decode("utf-8")))
+        lock = _parse(raw)
     except ValueError as exc:
         raise ValueError("it is not valid") from exc
     if not isinstance(lock, dict) or not isinstance(lock.get("workspaces"), dict):
@@ -105,14 +137,31 @@ def parse_bun_lock(raw: bytes) -> BunLock:
     size = 0
     for text, entry in entries.items():
         package = _read_package(text, entry)
-        size += 1 + sum(len(table(package.details.get(section))) for section in _NEEDS)
+        size += 1 + sum(len(table(package.details.get(section))) for section in NEEDS)
         if size > _MAX_SIZE:
             raise ValueError("it has too many packages and dependencies")
         packages[_read_key(text)] = package
     # Since version 1.3 Bun keeps the packages of workspaces apart, except in older projects.
     version = lock.get("configVersion")
     isolated = isinstance(version, int) and version > 0 and len(lock["workspaces"]) > 1
-    return BunLock(packages, bool(lock.get("patchedDependencies")), isolated)
+    folders = {place: table(details) for place, details in lock["workspaces"].items()}
+    return BunLock(packages, folders, bool(lock.get("patchedDependencies")), isolated)
+
+
+def _parse(raw: bytes) -> Any:
+    return parse_json(_LAST_COMMA_RE.sub(lambda found: found[1] or "", raw.decode("utf-8")))
+
+
+def with_addresses(raw: bytes, address: Callable[[str, str], str]) -> bytes:
+    """The same lockfile, and in place of every empty address that of the name and version."""
+    lock = _parse(raw)
+    changed = False
+    for text, entry in lock.get("packages", {}).items():
+        package = _read_package(text, entry)
+        if package.is_release and package.values[:1] == ("",):
+            entry[1] = address(package.name, package.source)
+            changed = True
+    return json.dumps(lock, indent=2).encode() if changed else raw
 
 
 def _read_key(text: str) -> Key:

@@ -6,7 +6,7 @@ import time
 import pytest
 
 from boomstack.installers import bun_lock
-from boomstack.installers.bun_lock import parse_bun_lock
+from boomstack.installers.bun_lock import parse_bun_lock, with_addresses
 from tests.fixtures.bun import HASH, release, write_lock
 
 # As Bun 1.5 writes it.
@@ -80,6 +80,28 @@ def test_a_dependency_is_the_nearest_one():
     assert set(lock.needs(("a",))) == {("a", "b"), ("c",)}
     assert set(lock.needs(("a", "b"))) == {("a", "b", "c")}
     assert set(lock.needs(("b",))) == {("c",)}
+
+
+def test_an_empty_address_can_be_filled_in():
+    def address(name, version):
+        return f"https://r.example/{name}/{version}"
+
+    raw = write_lock(
+        {
+            "al": release("@team/x", "1.0.0", note=",]"),
+            "b": release("b", url="https://r.example/b.tgz"),
+            "one": ["one@workspace:parts/one"],
+            "far": ["far@github:o/far#0123", {}, "0123", ""],
+        }
+    )
+    before, after = parse_bun_lock(raw), parse_bun_lock(with_addresses(raw, address))
+    alias, *others = after.packages
+    assert after.packages[alias].values[0] == "https://r.example/@team/x/1.0.0"
+    assert after.packages[alias].values[1:] == before.packages[alias].values[1:]
+    assert all(after.packages[key] == before.packages[key] for key in others)
+    # Nothing is written anew if there is nothing to fill in.
+    complete = write_lock({"b": release("b", url="https://r.example/b.tgz")})
+    assert with_addresses(complete, address) is complete
 
 
 def test_only_extra_commas_are_left_out():
