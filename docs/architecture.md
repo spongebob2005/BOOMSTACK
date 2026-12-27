@@ -99,6 +99,22 @@ neutral records:
 the `py.*` kinds for start-up files and for what an install puts in place. Features use `kind`, because
 their published definitions are about JavaScript; a Python scan has none.
 
+## Plugins that a user adds
+
+`boomstack plugin add` puts a check of the user's own beside the built-in ones; [plugins.md](plugins.md) says
+how to write one. It has the same form, but nothing vouches for its code:
+
+| Step | Code |
+|---|---|
+| Read what the file says about itself, without running it | `plugins/store.py` |
+| Keep a copy with its sha256, and refuse to scan if the copy was changed | `plugins/store.py` |
+| Run it in a process of its own, and check every value of its answer | `plugins/external.py`, `plugins/child.py` |
+| What it may import | `plugins/api.py` |
+
+It gets the same `AnalysisContext` as the others, so it can also read the text of the files. All its signals are
+in a family of its own (`x_` and its id), so it can raise the risk but cannot make a built-in rule fire. The process
+keeps a faulty plugin away from the scan. It is not a sandbox.
+
 ## When Python code runs
 
 An npm package names its install scripts. A Python package does not, so `features/python_extract.py` works

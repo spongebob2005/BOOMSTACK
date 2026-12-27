@@ -26,7 +26,7 @@ section populated).
 | `package` | object \| null | null only if resolution failed (6.2) |
 | `stages` | array | Ordered pipeline stages (6.3); always all ids, in order |
 | `features` | object \| null | `{ schema, extractor_version, values: { key: bool \| int } }`; null for Python packages, because the features are defined for JavaScript |
-| `plugins` | array | `{ id, version, mandatory, status, duration_ms, error: string \| null }`; status `"finding" \| "no_finding" \| "skipped" \| "error"`. A mandatory plugin that was skipped or failed leaves the scan incomplete |
+| `plugins` | array | `{ id, version, mandatory, status, duration_ms, error: string \| null, sha256: string \| null }`; status `"finding" \| "no_finding" \| "skipped" \| "error"`. A mandatory plugin that was skipped or failed leaves the scan incomplete. `sha256` is that of the file of a [plugin that the user added](plugins.md), and null for the built-in ones; reports written before this field was added do not have it |
 | `findings` | array | 6.4; ordered by contribution, descending, ties by signal_id then location |
 | `risk` | object | 6.5 |
 | `decision` | object | 6.6 |
