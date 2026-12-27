@@ -17,8 +17,9 @@ from pathlib import Path
 from typing import Any
 
 from ..models import PostCheck
+from .node_project import MODULES
 from .npm import same_integrity
-from .npm_plan import MODULES, NpmPlan, folder_id, read_record
+from .npm_plan import NpmPlan, folder_id, read_record
 from .plan import named
 
 # Values of the record are shown in the report; real versions and hashes are far shorter.

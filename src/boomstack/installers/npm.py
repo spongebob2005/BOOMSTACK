@@ -33,9 +33,9 @@ from ..config import ConfigError, validate_registry_url
 from ..ecosystems.npm.spec import is_exact_version
 from ..untrusted import parse_json
 from .gate import InstallError
-from .programs import is_inside, outside_folders, run_captured
+from .node_project import MANIFEST, Platform
+from .programs import find_program, outside_folders, run_captured
 
-MANIFEST = "package.json"
 LOCKFILE = "package-lock.json"
 # npm writes this one instead of package-lock.json when a project has it.
 SHRINKWRAP = "npm-shrinkwrap.json"
@@ -100,14 +100,6 @@ _SETTINGS_IN_A_PROJECT = {
 
 
 @dataclass(frozen=True, slots=True)
-class Platform:
-    """As Node.js calls them: ``win32`` and ``x64``."""
-
-    os: str
-    cpu: str
-
-
-@dataclass(frozen=True, slots=True)
 class Npm:
     """An npm, and what it says about itself in a folder where nobody has settings."""
 
@@ -118,44 +110,17 @@ class Npm:
     platform: Platform | None  # that it installs for; None if unknown
 
 
-def require_project(project: Path) -> None:
-    # Without a package.json here npm walks up the folders and installs into whichever parent
-    # project it finds, which is not what the user asked for.
-    if not (project / MANIFEST).is_file():
-        raise InstallError(
-            f"no {MANIFEST} in {project}: run inside a project folder, for example after "
-            "`npm init -y`",
-            "usage",
-        )
-
-
 def find_npm(project: Path, environ: Mapping[str, str]) -> Path:
     """The npm executable from PATH, skipping relative folders and folders inside the project."""
     names = ("npm.exe", "npm.cmd") if os.name == "nt" else ("npm",)
-    project = project.resolve()
-    for entry in outside_folders(environ.get("PATH", ""), project):
-        folder = Path(entry)
-        for name in names:
-            candidate = folder / name
-            if not candidate.is_file():
-                continue
-            if os.name != "nt" and not os.access(candidate, os.X_OK):
-                continue
-            try:
-                # The folder is outside the project, but npm in it can still be a link to a
-                # file inside the project.
-                target = candidate.resolve()
-            except OSError:
-                continue
-            if is_inside(target, project):
-                continue
-            if os.name == "nt" and _UNSAFE_PATH_CHARACTERS & set(str(candidate)):
-                raise InstallError(
-                    f"npm was found at a path that cmd.exe would not run safely: {candidate}",
-                    "tool",
-                )
-            return candidate
-    raise InstallError("npm was not found on PATH; install Node.js and npm first", "tool")
+    npm = find_program(names, project, environ)
+    if npm is None:
+        raise InstallError("npm was not found on PATH; install Node.js and npm first", "tool")
+    if os.name == "nt" and _UNSAFE_PATH_CHARACTERS & set(str(npm)):
+        raise InstallError(
+            f"npm was found at a path that cmd.exe would not run safely: {npm}", "tool"
+        )
+    return npm
 
 
 def install_arguments(registry: str, *what: str) -> list[str]:

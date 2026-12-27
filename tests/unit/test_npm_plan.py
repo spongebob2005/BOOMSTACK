@@ -13,7 +13,8 @@ from boomstack.ecosystems.npm.spec import parse_spec
 from boomstack.installers import npm as npm_installer
 from boomstack.installers import npm_plan
 from boomstack.installers.gate import InstallError
-from boomstack.installers.npm import Npm, Platform, find_npm
+from boomstack.installers.node_project import Platform
+from boomstack.installers.npm import Npm, find_npm
 from boomstack.installers.npm_plan import folder_id, plan_install
 from boomstack.installers.npm_resolve import ResolvedTree
 from tests.fixtures.npm_registry import (

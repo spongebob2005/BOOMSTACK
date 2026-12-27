@@ -21,10 +21,9 @@ npm keeps what it downloads in its usual cache and checks it against the hashes 
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,9 +32,18 @@ from ..ecosystems.errors import SpecError
 from ..ecosystems.npm.spec import PackageSpec, parse_spec
 from ..untrusted import parse_json
 from .gate import InstallError
+from .node_project import (
+    MANIFEST,
+    MAX_MANIFEST_BYTES,
+    has_own_folders,
+    other_manifests,
+    read_file,
+    read_own,
+    require_project,
+    workspace_root,
+)
 from .npm import (
     LOCKFILE,
-    MANIFEST,
     MAX_ANSWER_BYTES,
     MAX_LOCKFILE_BYTES,
     QUESTION_TIMEOUT_S,
@@ -48,19 +56,9 @@ from .npm import (
     lockfile_name,
     own_environment,
     parse_lockfile,
-    require_project,
     safe_argv,
 )
 from .programs import run_captured
-
-_MAX_MANIFEST_BYTES = 16 * 1024 * 1024
-# Of a project with workspaces. The largest public ones have about a thousand packages.
-_MAX_MANIFESTS = 5_000
-_MAX_FOLDERS = 100_000
-_NOT_SEARCHED = frozenset({"node_modules", ".git"})
-
-_DEPENDENCIES = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
-_FOLDER_RE = re.compile(r"file:|[.~]{0,2}[/\\]|[A-Za-z]:[/\\]", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,8 +101,8 @@ def resolve(
             _require_own_project(project, found, environ, home)
             env = own_environment(environ, project, home)
             _run_npm(npm, spec, registry, folder, env, timeout_s)
-            manifest = _read(folder / MANIFEST, _MAX_MANIFEST_BYTES)
-            raw = _read(folder / lockfile, MAX_LOCKFILE_BYTES)
+            manifest = read_file(folder / MANIFEST, MAX_MANIFEST_BYTES)
+            raw = read_file(folder / lockfile, MAX_LOCKFILE_BYTES)
     except OSError as exc:
         reason = exc.strerror or type(exc).__name__
         raise InstallError(f"the project could not be prepared for npm: {reason}", "tool") from exc
@@ -119,7 +117,7 @@ def resolve(
 def _require_own_project(project: Path, npm: Npm, environ: Mapping[str, str], home: Path) -> None:
     """npm treats a workspace as a part of the project around it, and changes that one."""
     project = project.resolve()
-    around = next((folder for folder in project.parents if _has_workspaces(folder)), None)
+    around = workspace_root(project)
     if around is None:
         return
     # Which folders are workspaces is a matter of patterns that only npm reads as npm does.
@@ -142,18 +140,10 @@ def _require_own_project(project: Path, npm: Npm, environ: Mapping[str, str], ho
     )
 
 
-def _has_workspaces(folder: Path) -> bool:
-    try:
-        manifest = parse_json(_read(folder / MANIFEST, _MAX_MANIFEST_BYTES))
-    except (OSError, ValueError, InstallError):
-        return False
-    return isinstance(manifest, dict) and bool(manifest.get("workspaces"))
-
-
 def read_project(project: Path) -> dict[str, bytes]:
     """What npm reads to plan an install, by path: the manifest, the lockfile and, if there can be
     workspaces, their manifests."""
-    files = {MANIFEST: _read_own(project / MANIFEST, _MAX_MANIFEST_BYTES)}
+    files = {MANIFEST: read_own(project / MANIFEST, MAX_MANIFEST_BYTES)}
     try:
         manifest = parse_json(files[MANIFEST])
     except ValueError as exc:
@@ -162,58 +152,12 @@ def read_project(project: Path) -> dict[str, bytes]:
         raise InstallError(f"{MANIFEST} is not a JSON object", "usage")
     name = lockfile_name(project)
     if (project / name).is_symlink() or (project / name).is_file():
-        files[name] = _read_own(project / name, MAX_LOCKFILE_BYTES)
-    if _has_own_folders(manifest):
+        files[name] = read_own(project / name, MAX_LOCKFILE_BYTES)
+    if has_own_folders(manifest):
         # Without them npm would take the packages that only a workspace needs out of the lockfile.
-        for path in _other_manifests(project):
-            files[path.relative_to(project).as_posix()] = _read(path, _MAX_MANIFEST_BYTES)
+        for path in other_manifests(project):
+            files[path.relative_to(project).as_posix()] = read_file(path, MAX_MANIFEST_BYTES)
     return files
-
-
-def _read_own(path: Path, limit: int) -> bytes:
-    """For a file that the install writes as well. In a project from a stranger a link could lead
-    to any file of the person."""
-    if path.is_symlink():
-        raise InstallError(
-            f"{path.name} is a link to another file, which is not supported", "usage"
-        )
-    return _read(path, limit)
-
-
-def _has_own_folders(manifest: Mapping[str, Any]) -> bool:
-    if manifest.get("workspaces"):
-        return True
-    sections = (manifest.get(section) for section in _DEPENDENCIES)
-    return any(
-        isinstance(wanted, str) and _FOLDER_RE.match(wanted.strip())
-        for section in sections
-        if isinstance(section, dict)
-        for wanted in section.values()
-    )
-
-
-def _other_manifests(project: Path) -> Iterator[Path]:
-    """Every ``package.json`` below the project that is not a part of an installed package.
-
-    Which of them npm needs depends on patterns in the first one, so it gets all of them.
-    """
-    count = 0
-    for visited, (parent, folders, files) in enumerate(os.walk(project)):
-        if visited >= _MAX_FOLDERS or count > _MAX_MANIFESTS:
-            raise InstallError("the project has too many folders to look for workspaces", "tool")
-        folders[:] = [name for name in folders if name not in _NOT_SEARCHED]
-        path = Path(parent, MANIFEST)
-        if MANIFEST in files and path.parent != project:
-            count += 1
-            yield path
-
-
-def _read(path: Path, limit: int) -> bytes:
-    with path.open("rb") as stream:
-        raw = stream.read(limit + 1)
-    if len(raw) > limit:
-        raise InstallError(f"{path.name} is larger than {limit // (1024 * 1024)} MB", "tool")
-    return raw
 
 
 def _run_npm(

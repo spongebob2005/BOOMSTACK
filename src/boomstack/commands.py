@@ -25,7 +25,8 @@ from .ecosystems.pypi.environment import PythonNotUsable, find_environment
 from .ecosystems.pypi.spec import parse_spec
 from .installers.conflicts import find_conflicts
 from .installers.gate import Installer, InstallError, gate
-from .installers.npm import find_npm, require_project
+from .installers.node_project import require_project
+from .installers.npm import find_npm
 from .installers.npm_install import NpmInstaller
 from .installers.npm_plan import NpmPlan
 from .installers.npm_plan import plan_install as plan_npm_install

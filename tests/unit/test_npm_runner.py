@@ -9,12 +9,12 @@ import pytest
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.installers import npm as installer
 from boomstack.installers.gate import InstallError
+from boomstack.installers.node_project import require_project
 from boomstack.installers.npm import (
     find_npm,
     install_arguments,
     own_environment,
     parse_lockfile,
-    require_project,
     safe_argv,
     same_integrity,
 )

@@ -9,7 +9,8 @@ from typing import Any
 
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.ecosystems.npm.spec import parse_spec
-from boomstack.installers.npm import Npm, Platform
+from boomstack.installers.node_project import Platform
+from boomstack.installers.npm import Npm
 from boomstack.installers.npm_plan import NpmPlan, read_plan
 from boomstack.installers.npm_resolve import ResolvedTree
 

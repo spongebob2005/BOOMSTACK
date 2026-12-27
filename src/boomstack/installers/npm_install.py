@@ -25,8 +25,8 @@ from ..ecosystems.npm.spec import PackageSpec, is_exact_version, is_valid_name
 from ..models import InstallExecution, PostCheck
 from ..tree import PackageScan, unverified
 from .gate import InstallError
+from .node_project import MANIFEST, MODULES
 from .npm import (
-    MANIFEST,
     MAX_ANSWER_BYTES,
     NO_SHELL,
     environment_in,
@@ -35,7 +35,7 @@ from .npm import (
     safe_argv,
 )
 from .npm_check import Modules, confirm, left_out, look_at, would_be_kept
-from .npm_plan import MODULES, NpmPlan, read_plan
+from .npm_plan import NpmPlan, read_plan
 from .npm_resolve import read_project
 from .plan import PlannedPackage, named
 from .programs import run_captured

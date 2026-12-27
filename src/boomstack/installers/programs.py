@@ -6,7 +6,7 @@ import contextlib
 import os
 import subprocess
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 _STOP_TIMEOUT_S = 10
@@ -35,6 +35,27 @@ def outside_folders(path_value: str, project: Path) -> list[str]:
         if not is_inside(resolved, project):
             kept.append(entry)
     return kept
+
+
+def find_program(names: Sequence[str], project: Path, environ: Mapping[str, str]) -> Path | None:
+    """The first of these programs in PATH, skipping relative folders and all of the project."""
+    project = project.resolve()
+    for entry in outside_folders(environ.get("PATH", ""), project):
+        for name in names:
+            candidate = Path(entry, name)
+            if not candidate.is_file():
+                continue
+            if os.name != "nt" and not os.access(candidate, os.X_OK):
+                continue
+            try:
+                # The folder is outside the project, but the program in it can still be a link to
+                # a file inside the project.
+                target = candidate.resolve()
+            except OSError:
+                continue
+            if not is_inside(target, project):
+                return candidate
+    return None
 
 
 def run_captured(

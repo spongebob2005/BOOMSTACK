@@ -12,10 +12,11 @@ from pathlib import Path
 import pytest
 
 from boomstack.ecosystems.npm.spec import PackageSpec, parse_spec
+from boomstack.installers import node_project, npm_resolve, programs
 from boomstack.installers import npm as npm_installer
-from boomstack.installers import npm_resolve, programs
 from boomstack.installers.gate import InstallError
-from boomstack.installers.npm import Npm, Platform, environment_in, examine, failure, find_npm
+from boomstack.installers.node_project import Platform
+from boomstack.installers.npm import Npm, environment_in, examine, failure, find_npm
 from boomstack.installers.npm_resolve import read_project, resolve
 from tests.fixtures.npm_registry import (
     HAS_NPM,
@@ -315,14 +316,14 @@ def test_a_folder_without_a_manifest(tmp_path):
 
 def test_files_and_folders_have_a_limit(project, monkeypatch):
     write_project(project, {"workspaces": ["*"]})
-    monkeypatch.setattr(npm_resolve, "_MAX_MANIFESTS", 2)
+    monkeypatch.setattr(node_project, "_MAX_MANIFESTS", 2)
     for number in range(4):
         write_project(project / "node_modules" / f"installed{number}", {})
     assert str(refused(project)) == "npm could not be started"
     for number in range(4):
         write_project(project / f"part{number}", {})
     assert "too many folders" in str(refused(project))
-    monkeypatch.setattr(npm_resolve, "_MAX_MANIFEST_BYTES", 5)
+    monkeypatch.setattr(npm_resolve, "MAX_MANIFEST_BYTES", 5)
     assert "package.json is larger than" in str(refused(project))
 
 

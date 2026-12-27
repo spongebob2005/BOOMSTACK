@@ -22,35 +22,37 @@ from __future__ import annotations
 
 import os
 import posixpath
-import re
 import stat
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..acquisition.integrity import parse_sri
-from ..ecosystems.npm.spec import PackageSpec, is_exact_version, is_valid_name
-from ..untrusted import parse_json
+from ..ecosystems.npm.spec import PackageSpec, is_valid_name
 from .gate import InstallError
-from .npm import MANIFEST, MAX_LOCKFILE_BYTES, Platform, parse_lockfile, same_integrity
+from .node_project import (
+    MODULES,
+    Platform,
+    fits,
+    installed_version,
+    is_inside_project,
+    registry_file,
+    shown,
+    table,
+)
+from .npm import MAX_LOCKFILE_BYTES, parse_lockfile, same_integrity
 from .npm_resolve import ResolvedTree, resolve
 from .plan import InstallPlan, PlannedPackage
 
-MODULES = "node_modules"
 # Where npm keeps what it installed; written by npm only.
 _RECORD = f"{MODULES}/.package-lock.json"
-_MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 # Windows allows 260 characters and Linux 4,096, for the whole path of a file.
 _MAX_PLACE = 1_000
 # Packages, and what they need, together. The largest trees in use have about 10,000.
 _MAX_SIZE = 100_000
-_MAX_SHOWN = 200
 _NEEDS = ("dependencies", "optionalDependencies", "peerDependencies")
 # Windows has two kinds of links, and not every Python tells the second from a folder.
 _LINKS = (stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT) if os.name == "nt" else ()
-_URL_RE = re.compile(r"[A-Za-z0-9@/._~%+:-]{1,2000}\.tgz")
-_REPOSITORY_RE = re.compile(r"git[+:@]|ssh:|(?:github|gitlab|bitbucket|gist):", re.IGNORECASE)
 
 Entry = Mapping[str, Any]
 
@@ -117,7 +119,7 @@ def read_plan(tree: ResolvedTree, spec: PackageSpec, project: Path, *, registry:
         else:
             found = _registry_file(place, entry, registry)
             planned.setdefault(found, []).append(place)
-            old = _installed_version(project, place)
+            old = installed_version(project, place)
             if old not in (None, found[1]):
                 replaced.setdefault(found, []).append(old)
 
@@ -159,8 +161,8 @@ def _read_entries(packages: Mapping[str, Any]) -> dict[str, Entry]:
         if MODULES not in [part.lower() for part in parts]:
             continue
         if not isinstance(entry, dict) or not _is_valid_place(parts):
-            raise ValueError(f"it has a malformed entry for {_shown(place)}")
-        size += 1 + sum(len(_table(entry.get(section))) for section in _NEEDS)
+            raise ValueError(f"it has a malformed entry for {shown(place)}")
+        size += 1 + sum(len(table(entry.get(section))) for section in _NEEDS)
         if size > _MAX_SIZE:
             raise ValueError("it has too many packages and dependencies")
         entries[place] = entry
@@ -172,7 +174,7 @@ def _is_valid_place(parts: list[str]) -> bool:
     if MODULES not in parts:
         return False
     first = parts.index(MODULES)
-    if not _is_inside_project(parts[:first]):
+    if not is_inside_project(parts[:first]):
         return False
     rest = parts[first:]
     while rest:
@@ -184,23 +186,6 @@ def _is_valid_place(parts: list[str]) -> bool:
     return True
 
 
-def _is_inside_project(parts: list[str]) -> bool:
-    """For a folder of the project itself, as npm writes it on every system."""
-    return not any(
-        part in ("", ".", "..") or part.lower() == MODULES or "\\" in part or ":" in part
-        for part in parts
-    )
-
-
-def _table(value: Any) -> Mapping[str, Any]:
-    return value if isinstance(value, dict) else {}
-
-
-def _shown(value: Any) -> str:
-    text = str(value)
-    return text if len(text) <= _MAX_SHOWN else text[:_MAX_SHOWN] + "..."
-
-
 def _name(place: str, entry: Entry) -> str:
     """The package in this folder. An alias has a folder of another name."""
     name = entry.get("name", place.rpartition(f"{MODULES}/")[2])
@@ -210,7 +195,7 @@ def _name(place: str, entry: Entry) -> str:
 
 
 def _label(place: str, entry: Entry) -> str:
-    return f"{_name(place, entry)}@{_shown(entry.get('version'))}"
+    return f"{_name(place, entry)}@{shown(entry.get('version'))}"
 
 
 def _require_asked_for(entry: Entry | None, spec: PackageSpec) -> None:
@@ -235,7 +220,7 @@ def _is_known_link(entry: Entry, entries: Mapping[str, Entry]) -> bool:
         return False
     if target in entries:
         return not entries[target].get("link")
-    return _is_inside_project(target.split("/"))
+    return is_inside_project(target.split("/"))
 
 
 # In place
@@ -285,18 +270,8 @@ def _is_in_place(project: Path, place: str, entry: Entry, old: Any) -> bool:
         same = all(isinstance(value, str) for value in hashes) and same_integrity(*hashes)
     if not same or folder_id(project, place) is None:
         return False
-    version = _installed_version(project, place)
+    version = installed_version(project, place)
     return version is not None and version == entry.get("version")
-
-
-def _installed_version(project: Path, place: str) -> str | None:
-    try:
-        with (project / place / MANIFEST).open("rb") as stream:
-            manifest = parse_json(stream.read(_MAX_MANIFEST_BYTES))
-    except (OSError, ValueError):
-        return None
-    version = _table(manifest).get("version")
-    return _shown(version) if isinstance(version, str) else None
 
 
 # For other systems
@@ -307,18 +282,7 @@ def _is_for_another(platform: Platform | None, entry: Entry) -> bool:
         return False
     # The third condition of npm, the C library, is left out: Node.js can be linked to another
     # one than this Python, and a package too many is scanned, not one too few.
-    return not (_fits(platform.os, entry.get("os")) and _fits(platform.cpu, entry.get("cpu")))
-
-
-def _fits(value: str, listed: Any) -> bool:
-    """As npm decides it. ``["!win32"]`` means any but that one."""
-    names = [listed] if isinstance(listed, str) else listed
-    if not names or not isinstance(names, list) or not all(isinstance(n, str) for n in names):
-        return True
-    excluded = [name[1:] for name in names if name.startswith("!")]
-    if names == ["any"]:
-        return True
-    return value not in excluded and (value in names or len(excluded) == len(names))
+    return not (fits(platform.os, entry.get("os")) and fits(platform.cpu, entry.get("cpu")))
 
 
 # Bundled
@@ -346,7 +310,7 @@ def _bundled(entries: Mapping[str, Entry]) -> set[str]:
 def _needs(place: str, entries: Mapping[str, Entry]) -> Iterator[str]:
     """The folders that Node.js finds the dependencies of a package in."""
     entry = entries[place]
-    for name in {name for section in _NEEDS for name in _table(entry.get(section))}:
+    for name in {name for section in _NEEDS for name in table(entry.get(section))}:
         folder = place
         while True:
             if (
@@ -370,17 +334,5 @@ def _registry_file(place: str, entry: Entry, registry: str) -> tuple[str, str, s
     """Name, version, address and hash of the file that npm would download."""
     name, version = _name(place, entry), entry.get("version")
     if entry.get("link"):
-        raise ValueError(f"{name} would come from {_shown(entry.get('resolved'))}, a folder")
-    url, integrity = entry.get("resolved"), entry.get("integrity")
-    if not isinstance(version, str) or not is_exact_version(version):
-        raise ValueError(f"it has no valid version for {name}")
-    if not isinstance(url, str):
-        raise ValueError(f"it does not say where {name}@{version} comes from")
-    if not url.startswith(f"{registry}/"):
-        what = "a source repository" if _REPOSITORY_RE.match(url) else _shown(url)
-        raise ValueError(f"{name}@{version} would come from {what}, not from {registry}")
-    if not _URL_RE.fullmatch(url) or ".." in url:
-        raise ValueError(f"the address of {name}@{version} is not that of a package")
-    if not isinstance(integrity, str) or not parse_sri(integrity):
-        raise ValueError(f"it has no hash for {name}@{version}")
-    return name, version, url, integrity
+        raise ValueError(f"{name} would come from {shown(entry.get('resolved'))}, a folder")
+    return registry_file(name, version, entry.get("resolved"), entry.get("integrity"), registry)
