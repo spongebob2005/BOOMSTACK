@@ -9,6 +9,7 @@ What a hook runs is followed too, so a payload cannot hide one step away from th
 
 - ``node`` entry scripts of any extension and ``-r`` / ``--import`` preloads, resolved as Node
   resolves them;
+- the same for ``bun`` and other programs that run TypeScript, resolved as Bun resolves them;
 - inline JavaScript (``node -e``, ``node <<EOF``, ``echo ... | node``), analysed as JavaScript;
 - shell, PowerShell, batch and Python files given to an interpreter, sourced, redirected or piped
   in, or run directly, read line by line with continuation lines joined;
@@ -38,7 +39,7 @@ from ..deadline import NO_DEADLINE, Deadline, OutOfTime
 from .attack_signs import SIGN_CAPABILITIES, attack_signs
 from .js_ast import analyse_js, is_relative_specifier
 from .module_loading import TYPES_CONDITION, ModuleLoading
-from .package_files import PackageFiles
+from .package_files import TYPESCRIPT_SUFFIXES, PackageFiles
 from .patterns import (
     DOWNLOAD_RE,
     EXEC_SINK_RE,
@@ -107,6 +108,19 @@ _SOURCE = frozenset({"source", "."})
 _POWERSHELL = frozenset({"powershell", "pwsh"})
 _OTHER_INTERPRETER_RE = re.compile(r"^(?:python[0-9.]*|perl|ruby|php)$")
 _PACKAGE_MANAGERS = frozenset({"npm", "yarn", "pnpm", "bun"})
+# These run a file as node does, in TypeScript too, and share its options.
+_TYPESCRIPT_RUNNERS = frozenset({"tsx", "ts-node", "ts-node-esm", "vite-node", "jiti", "esno"})
+# What "bun x" does instead of running x. The commands that fetch packages are not listed here.
+_BUN_COMMANDS = frozenset(
+    {"audit", "build", "ci", "create", "info", "init", "link", "outdated", "patch", "pm"}
+    | {"publish", "remove", "repl", "rm", "test", "unlink", "update", "upgrade", "why"}
+)
+_BUN_VALUE_OPTIONS = frozenset(
+    {"-c", "--config", "--cwd", "--define", "-d", "--env-file", "--external", "--filter", "-F"}
+    | {"--inspect", "--install", "--loader", "-l", "--main-fields", "--port", "--title"}
+    | {"--conditions", "--extension-order", "--tsconfig-override", "--drop", "--user-agent"}
+)
+_BUN_SETTINGS = "bunfig.toml"  # of the folder that Bun runs in; can name code to load first
 _PACKAGE_RUNNERS = frozenset({"npx", "pnpx", "bunx"})  # download a package and run it
 _MANAGER_FETCH = frozenset({"install", "i", "add", "isntall", "exec", "x", "dlx"})
 _NPM_SCRIPT_ALIASES = {"test": "test", "t": "test", "tst": "test", "start": "start"}
@@ -114,6 +128,7 @@ _NPM_SCRIPT_ALIASES |= {"stop": "stop", "restart": "restart"}
 
 _NODE_INLINE = frozenset({"-e", "--eval", "-p", "--print", "-pe", "-ep"})
 _NODE_PRELOAD = frozenset({"-r", "--require", "--import", "--loader", "--experimental-loader"})
+_BUN_PRELOAD = frozenset({"-r", "--preload", "--require", "--import"})
 _NODE_CONDITIONS = frozenset({"-C", "--conditions"})
 # Files that hold more options for node, code to load first included.
 _NODE_OPTION_FILES = frozenset({"--env-file", "--env-file-if-exists", "--experimental-config-file"})
@@ -188,7 +203,7 @@ _POWERSHELL_VALUE_OPTIONS = frozenset(
 _PATH_LIKE_RE = re.compile(r"[/\\]|\.[A-Za-z0-9]{1,5}$")
 _WORD_RE = re.compile(r"[\w.~/\\-]{1,256}")
 _QUOTED_RE = re.compile(r"'([^'\n]{1,4096})'|\"([^\"\n]{1,4096})\"")
-_JS_EXTENSIONS = (".js", ".cjs", ".mjs")
+_JS_EXTENSIONS = (".js", ".cjs", ".mjs", ".jsx", *TYPESCRIPT_SUFFIXES)
 _CONTINUATIONS = {"posix": "\\", "powershell": "`", "cmd": "^", "other": "\\"}
 _COMMENTS = {
     "posix": ("#",),
@@ -511,6 +526,11 @@ class _Follower:
         reader: str | None = None
         if name == "node":
             reader = self.node(args, where)
+        elif name in _TYPESCRIPT_RUNNERS:
+            self.files.for_bun = True
+            reader = self.node(args, where)
+        elif name == "bun":
+            reader = self.bun(args, where)
         elif name in _POSIX_SHELLS:
             reader = self.posix_shell(args, where)
         elif name in _SOURCE:
@@ -571,6 +591,8 @@ class _Follower:
     def node_option(self, option: str, value: str, where: _Where) -> None:
         """Follow an option of node that decides which code runs."""
         if option in _NODE_PRELOAD and value:
+            if value.partition("/")[0] in _TYPESCRIPT_RUNNERS:  # as in "--import tsx"
+                self.files.for_bun = True
             self.load_module(value, where)  # preloads run before the entry script
         elif option in _NODE_CONDITIONS and value.startswith(TYPES_CONDITION):
             self.report(KIND_SCRIPT_RUNS_UNREADABLE, f"files for the condition {value}", where)
@@ -618,20 +640,58 @@ class _Follower:
             index += 1 if has_value or not takes_value else 2
         if entry is None:
             return "js"
-        target = self.program_file(entry, entry_is_url)
-        if target:
-            self.run_js(target, where)
-        else:
-            self.report(KIND_SCRIPT_RUNS_EXTERNAL, entry, where)
+        self.run_program(url_path(entry) if entry_is_url else entry, where, shown=entry)
         if unsure and index + 1 < len(args):
-            target = self.program_file(args[index + 1])
-            if target:
+            for target in self.program_files(args[index + 1]):
                 self.run_js(target, where)
         return None
 
-    def program_file(self, argument: str, is_url: bool = False) -> str | None:
-        argument = url_path(argument) if is_url else argument
-        return self.files.resolve(self.files.inside(self.root, argument))
+    def bun(self, args: list[str], where: _Where) -> str | None:
+        """Bun runs code as node does, and scripts and other packages as npm does."""
+        self.files.for_bun = True
+        for copy in self.files.copies(f"{self.root}/{_BUN_SETTINGS}"):
+            self.report(KIND_SCRIPT_RUNS_UNREADABLE, f"options in {copy.path}", where)
+        index = 0
+        running = False  # whether the word "run" was there
+        while index < len(args):
+            argument = args[index]
+            option, has_value, value = argument.partition("=")
+            following = args[index + 1] if not has_value and index + 1 < len(args) else ""
+            if argument == "-":
+                return "js"
+            if option in _NODE_INLINE:
+                self.inline_js(value if has_value else following, where)
+                return None
+            if option in _BUN_PRELOAD:
+                self.load_module(value if has_value else following, where)
+            if argument.startswith("-"):
+                takes_value = option in _BUN_PRELOAD or option in _BUN_VALUE_OPTIONS
+                index += 2 if takes_value and not has_value else 1
+                continue
+            if argument in ("run", "run-script") and not running:
+                running = True
+                index += 1
+                continue
+            if argument == "exec" and not running:
+                self.nested(" ".join(args[index + 1 :]), "posix", where)
+            elif argument in _MANAGER_FETCH and not running:
+                self.package_manager("bun", args[index:], where)
+            elif argument in self.scripts:
+                self.package_script(argument, where)
+            elif running or argument not in _BUN_COMMANDS:
+                self.run_program(argument, where)
+            return None
+        return None if running else "js"
+
+    def program_files(self, argument: str) -> list[str]:
+        return sorted(self.files.loadable(self.files.inside(self.root, argument)))
+
+    def run_program(self, argument: str, where: _Where, *, shown: str = "") -> None:
+        targets = self.program_files(argument)
+        for target in targets:
+            self.run_js(target, where)
+        if not targets:
+            self.report(KIND_SCRIPT_RUNS_EXTERNAL, shown or argument, where)
 
     def posix_shell(self, args: list[str], where: _Where) -> str | None:
         index = 0
@@ -745,6 +805,8 @@ class _Follower:
         target = self.files.lookup(path) if path else None
         if target:
             if target.lower().endswith(_JS_EXTENSIONS):
+                if target.lower().endswith(TYPESCRIPT_SUFFIXES):
+                    self.files.for_bun = True
                 self.run_js(target, where)
             else:
                 self.run_script(target, _flavour_of(target), where)
@@ -755,11 +817,7 @@ class _Follower:
 
     def run_as(self, argument: str, reader: str, where: _Where) -> None:
         if reader == "js":
-            target = self.files.resolve(self.files.inside(self.root, argument))
-            if target:
-                self.run_js(target, where)
-            else:
-                self.report(KIND_SCRIPT_RUNS_EXTERNAL, argument, where)
+            self.run_program(argument, where)
         else:
             self.script_argument(argument, reader, where)
 
@@ -821,7 +879,7 @@ class _Follower:
         if not code.strip() or not self.claim(f"inline:{digest}", where):
             return
         start = where.line if first_line is None else first_line
-        analysis = analyse_js(where.path, code, deadline=self.deadline)
+        analysis = analyse_js(where.path, code, deadline=self.deadline, for_bun=self.files.for_bun)
         for o in analysis.observations:
             line = start + o.line - 1 if start else 0
             self.observations.append(replace(o, line=line, in_script=True))
