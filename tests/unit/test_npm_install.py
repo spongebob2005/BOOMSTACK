@@ -3,6 +3,7 @@
 import dataclasses
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from tests.fixtures.npm_registry import (
     creates,
     environment,
     files_below,
+    install,
     installed_folders,
     link_folder,
     serving,
@@ -461,28 +463,71 @@ def test_a_file_that_was_exchanged_after_the_scan_is_refused(world, tmp_path, mo
     assert read_project(project) == installer.plan.tree.before
 
 
-@needs_npm
-def test_an_npm_that_runs_scripts_of_linked_packages_is_stopped(world, tmp_path):
-    """Older npm may run prepare for linked packages; newer npm does not."""
-    registry, prepare = world
-    ran = tmp_path / "ran"
-    # Packages that need each other in a circle, in versions that npm cannot all put on top.
-    hook = {"prepare": creates(ran)}
-    registry.publish("evil", "1.0.0", dependencies={"evil": "2.0.0", "part": "1.0.0"}, scripts=hook)
+def packages_in_a_circle(registry, project, scripts) -> None:
+    """npm cannot put all versions on top, and makes a link instead of the last one."""
+    needs = {"evil": "2.0.0", "part": "1.0.0"}
+    registry.publish("evil", "1.0.0", dependencies=needs, scripts=scripts)
     registry.publish("evil", "2.0.0")
     registry.publish("part", "1.0.0", dependencies={"evil": "1.0.0"})
     registry.publish("part", "2.0.0")
     registry.publish("start", "1.0.0", dependencies={"evil": "1.0.0", "part": "2.0.0"})
-    project = write_project(tmp_path / "app", {"name": "app"})
+    write_project(project, {"name": "app"})
+
+
+def a_workspace(registry, project, scripts) -> None:
+    registry.publish("start", "1.0.0")
+    write_project(project, {"name": "app", "workspaces": ["parts/*"]})
+    write_project(project / "parts/one", {"name": "one", "version": "1.0.0", "scripts": scripts})
+
+
+@needs_npm
+@pytest.mark.parametrize("link", [packages_in_a_circle, a_workspace])
+def test_an_npm_that_runs_scripts_of_linked_packages_is_stopped(world, tmp_path, link):
+    """npm 10 and older start ``prepare`` of what they link to, although scripts are disabled."""
+    registry, prepare = world
+    ran, project = tmp_path / "ran", tmp_path / "app"
+    # Without an install script, the lockfile does not tell npm that a package has any.
+    link(registry, project, {name: creates(ran) for name in ("prepare", "postinstall")})
     installer = prepare(project, "start")
     assert installer.plan.links
     outcome = gate("allow", None, installer, execute=True)
     assert not ran.exists()
-    if int(installer.plan.tree.npm.version.partition(".")[0]) > 10 or os.name == "nt":
+    if int(installer.plan.tree.npm.version.partition(".")[0]) > 10:
         assert outcome.exit_code == 0, outcome.stage_detail
     else:
+        assert outcome.exit_code == 5
         assert "tried to run the prepare script" in outcome.stage_detail
         assert read_project(project) == installer.plan.tree.before
+
+
+@needs_npm
+@pytest.mark.skipif(shutil.which("git") is None, reason="there is no git")
+def test_packages_from_elsewhere_that_the_project_has_stay(world, tmp_path):
+    registry, prepare = world
+    repository = write_project(tmp_path / "repository", {"name": "cloned", "version": "1.0.0"})
+    author = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"]
+    for arguments in (["init", "-q"], ["add", "."], [*author, "commit", "-q", "-m", "x"]):
+        subprocess.run(["git", *arguments], cwd=repository, check=True)  # noqa: S603, S607
+    registry.publish("app-lib", "1.0.0")
+    project = write_project(tmp_path / "app", {"name": "app"})
+    with serving(LocalRegistry()) as other:
+        other.publish("fetched", "1.0.0")
+        needs = {
+            "cloned": f"git+{repository.as_uri()}",
+            "fetched": f"{other.url}/fetched/-/fetched-1.0.0.tgz",
+            "missing": "file:../../missing",
+        }
+        registry.publish("before", "1.0.0", dependencies=needs)
+        allowed = ("--allow-git=all", "--allow-remote=all", "--allow-file=all")
+        install(project, environment(tmp_path / "home"), registry.url, "before", *allowed)
+    before = files_below(project / "node_modules")
+    installer = prepare(project)
+    assert [package.name for package in installer.plan.install.packages] == ["app-lib"]
+    outcome = gate("allow", None, installer, execute=True)
+    assert outcome.exit_code == 0, outcome.stage_detail
+    after = files_below(project / "node_modules")
+    record = ".package-lock.json"
+    assert {name for name in before if after.get(name) != before[name]} == {record}
 
 
 @needs_npm
