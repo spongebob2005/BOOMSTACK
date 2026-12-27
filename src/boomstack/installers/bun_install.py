@@ -8,8 +8,9 @@ values for all of them. What they could change, and why they do not:
 * ``.npmrc`` can name another registry for packages of one scope. Bun only asks it for packages of
   which the lockfile has no address, which it leaves out for the usual one. So Bun gets a lockfile
   with all addresses, and the project gets the planned one, without them, when all is done.
-* ``.env`` can turn off the check of the hashes. It is not read, as ``--no-env-file`` says. Versions
-  that do not know this option do not know that setting either, and ignore the option.
+* ``.env`` can turn off the check of the hashes, or name a proxy. It is not read, as
+  ``--no-env-file`` says. Versions that ignore this option do not know the first setting either, and
+  the second only counts if the environment does not have it.
 
 What else is in there can make the install fail, but it cannot change what is installed. The
 result is checked in any case.

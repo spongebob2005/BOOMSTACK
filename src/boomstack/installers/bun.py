@@ -42,6 +42,7 @@ _FIRST_WITH_LAYOUTS = (1, 2, 19)
 # npm installs Bun as a package of its own, and only a bun.cmd beside itself.
 _NAMES = ("bun.exe", "node_modules/bun/bin/bun.exe") if os.name == "nt" else ("bun",)
 _NOT_PASSED_ON = ("bun_", "npm_config_")
+_PROXIES = ("http_proxy", "https_proxy", "no_proxy")
 _TRUSTED_RE = re.compile(r"^ - (\S+)$", re.MULTILINE)
 _ERROR_LINE_RE = re.compile(r"^error: (.*\S)", re.MULTILINE)
 _MAX_REASON = 300
@@ -83,6 +84,11 @@ def own_environment(environ: Mapping[str, str], home: Path) -> dict[str, str]:
         for name, value in environ.items()
         if not name.lower().startswith(_NOT_PASSED_ON) and name.upper() != "PATH"
     }
+    # Older versions read an ".env" in the folder that they run in, whatever they are told. It only
+    # counts for variables that are not set, so all those are that could do harm.
+    for name in _PROXIES:
+        value = environ.get(name) or environ.get(name.upper()) or ""
+        env |= {name.upper(): value} if os.name == "nt" else {name: value, name.upper(): value}
     person = home / "person"
     person.mkdir(exist_ok=True)
     return env | {
@@ -92,6 +98,7 @@ def own_environment(environ: Mapping[str, str], home: Path) -> dict[str, str]:
         "XDG_CONFIG_HOME": str(person),
         "BUN_INSTALL": str(person),
         "BUN_INSTALL_CACHE_DIR": str(home / "cache"),
+        "BUN_CONFIG_SKIP_LOAD_LOCKFILE": "0",
     }
 
 

@@ -70,7 +70,10 @@ def test_bun_gets_a_home_of_its_own_and_finds_no_programs(tmp_path):
         },
         tmp_path,
     )
-    assert env.pop("HTTPS_PROXY") == "http://proxy.example"
+    # In both spellings, and empty if there is none: an ".env" in the project counts otherwise.
+    proxies = {name.upper(): env.pop(name) for name in list(env) if "proxy" in name.lower()}
+    assert proxies == {"HTTPS_PROXY": "http://proxy.example", "HTTP_PROXY": "", "NO_PROXY": ""}
+    assert env.pop("BUN_CONFIG_SKIP_LOAD_LOCKFILE") == "0"
     assert set(env) == {
         "PATH",
         "HOME",

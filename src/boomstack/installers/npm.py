@@ -13,8 +13,8 @@
   same setting in npm's environment, which outranks every ``.npmrc``, and by a shell that does not
   exist, for the scripts that some versions of npm run all the same.
 * Settings of the project and of the person are not used. In the project npm reads its ``.npmrc``
-  in any case, so there every setting that could change what is installed, or where, is given in
-  the environment.
+  in any case, so there every setting that could change what is installed, or where, or which
+  servers npm talks to, is given in the environment.
 """
 
 from __future__ import annotations
@@ -80,7 +80,10 @@ _OWN_SETTINGS = {
     "fetch_retry_maxtimeout": "10000",
 }
 # npm reads the ``.npmrc`` of the project that it runs in, and only a setting in its environment
-# comes before that. These would change what is installed, or where.
+# comes before that. These would change what is installed or where, or where npm asks for it. An
+# address can have ``${NAME}`` in it, for which npm puts in a variable of the person. "ca" and
+# "cafile" are not here, because nothing in the environment takes them back. They can only make the
+# install fail: without a proxy nobody else is asked, and every file has to have the planned hash.
 _SETTINGS_IN_A_PROJECT = {
     "global": "false",
     "location": "user",
@@ -96,6 +99,12 @@ _SETTINGS_IN_A_PROJECT = {
     "force": "false",
     "bin_links": "true",
     "offline": "false",
+    "ignore_extension": "true",  # code of the project that npm 12 runs
+    "omit_lockfile_registry_resolved": "false",  # else the record does not say where it was from
+    # With null, npm takes the proxy that the person has in the environment, if there is one.
+    "proxy": "null",
+    "https_proxy": "null",
+    "strict_ssl": "true",
     "loglevel": "notice",
 }
 
@@ -205,6 +214,9 @@ def environment_in(
         "prefix": npm.prefix,
         "cache": npm.cache,
         "logs_dir": os.path.join(npm.cache, "_logs"),
+        # npm passes over an empty setting, so without a value of the person it gets a name that no
+        # server has.
+        "noproxy": environ.get("no_proxy") or environ.get("NO_PROXY") or "none.invalid",
     }
     if npm.platform is not None:
         settings |= {"os": npm.platform.os, "cpu": npm.platform.cpu}
