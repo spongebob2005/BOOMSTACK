@@ -5,6 +5,9 @@ place to write, and everything it reports must carry evidence. The runner turns 
 inside a plugin into an ``error`` result instead of letting it end the scan; when a mandatory
 plugin fails, the run is marked incomplete, so the scan can never be reported as clean.
 
+Nothing makes a plugin that the user added keep to this, so ``external.py`` runs it in a process of
+its own and checks its answer.
+
 Plugins judge what every ecosystem has in common (capabilities, history, names) and leave the
 translation to the ecosystem's own code. Each one still names the ecosystems it covers, because a
 check nobody has adapted to an ecosystem finds nothing there, and that must not read as "nothing
@@ -73,6 +76,7 @@ class PluginOutcome:
     findings: int = 0
     detail: str = ""  # why it was skipped, or the error
     unfinished: bool = False  # a mandatory check that was not made, so the scan is incomplete
+    sha256: str | None = None  # of the file of a plugin that the user added
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,5 +162,13 @@ def _outcome(
 ) -> PluginOutcome:
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     return PluginOutcome(
-        plugin.id, plugin.version, plugin.mandatory, status, elapsed_ms, count, detail, unfinished
+        plugin.id,
+        plugin.version,
+        plugin.mandatory,
+        status,
+        elapsed_ms,
+        count,
+        detail,
+        unfinished,
+        getattr(plugin, "sha256", None),
     )

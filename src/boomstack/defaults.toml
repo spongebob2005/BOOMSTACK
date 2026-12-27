@@ -42,6 +42,8 @@ max_code_total_mb = 60
 npm_install_timeout_s = 600
 # pip is stopped if working out or installing the packages takes longer than this, each
 pip_timeout_s = 600
+# A plugin that was added with `boomstack plugin add` is stopped if it takes longer than this for one package
+plugin_timeout_s = 30
 
 [advisories]
 # Known-malicious lookup in OSV (https://osv.dev) for the exact name and version, before the

@@ -303,6 +303,7 @@ def test_registry_scan_is_verified(config):
         "status": "no_finding",
         "duration_ms": 0,
         "error": None,
+        "sha256": None,
     }
     package = report["package"]
     assert package["version"] == "1.0.0"
@@ -420,6 +421,7 @@ def test_failing_mandatory_plugin_is_a_failed_stage(config, tmp_path, monkeypatc
             "status": "error",
             "duration_ms": report["plugins"][0]["duration_ms"],
             "error": "RuntimeError: bug",
+            "sha256": None,
         }
     ]
     assert report["risk"]["incomplete_reasons"] == [

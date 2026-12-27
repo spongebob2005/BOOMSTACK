@@ -25,6 +25,8 @@ from .installers.pip_install import PipInstaller, read_installed_packages
 from .installers.pip_plan import plan_install
 from .installers.plan import InstallPlan
 from .models import Mode, PackageManager
+from .plugins import store
+from .plugins.external import ExternalPlugin
 from .plugins.registry import builtin_plugins
 from .policy.engine import Policy, PolicyError, detect_mode, load_policy
 from .report import (
@@ -52,9 +54,9 @@ _USAGE_ERRORS = (
     ConfigError,
     PolicyError,
     PythonNotUsable,
+    store.PluginStoreError,
 )
 
-PLUGINS_NOT_BUILT_YET = "third-party plugins are not supported in this version"
 _YES = ("y", "yes")
 _WARN_SUMMARY_REASONS = 4
 _NO_LOCAL_FILES = (
@@ -252,6 +254,7 @@ def scan(
     with _failures_recorded(log_path, "scan", package_manager, target, mode):
         config = load_config(config_path)
         policy = load_policy(policy_path)
+        plugins = _added_plugins(config)
         python = None
         if python_path is not None:
             if package_manager != "pip":
@@ -261,7 +264,15 @@ def scan(
                     "--python chooses a file on PyPI; a local file is already one"
                 )
             python = find_environment(python_path, os.environ).target
-        run = run_scan(target, config, policy, mode, package_manager=package_manager, python=python)
+        run = run_scan(
+            target,
+            config,
+            policy,
+            mode,
+            package_manager=package_manager,
+            python=python,
+            added_plugins=plugins,
+        )
         report = build_report(run, config, policy)
 
     _record_and_emit(
@@ -282,6 +293,14 @@ def _say(text: str) -> None:
 
 def _interactive() -> bool:
     return sys.stdin.isatty() and sys.stderr.isatty()
+
+
+def _agrees(question: str) -> bool:
+    try:
+        answer = click.prompt(question, default="", show_default=False, err=True)
+    except click.Abort:
+        return False
+    return answer.strip().lower() in _YES
 
 
 def _warn_summary(report) -> str:
@@ -330,11 +349,7 @@ def _confirm_warn(
     if not _interactive():
         return False
     click.echo(_warn_summary(report), err=True)
-    try:
-        answer = click.prompt("Install anyway? [y/N]", default="", show_default=False, err=True)
-    except click.Abort:
-        return False
-    return answer.strip().lower() in _YES
+    return _agrees("Install anyway? [y/N]")
 
 
 def _pass_gate(report, installer: Installer, mode: Mode, execute: bool, yes_warn: bool) -> None:
@@ -380,6 +395,7 @@ def install_npm(
     with _failures_recorded(log_path, "install", "npm", package, mode) as progress:
         config = load_config(config_path)
         policy = load_policy(policy_path)
+        plugins = _added_plugins(config)
         if classify_target(package).kind == "local":
             raise InstallError(_NO_LOCAL_FILES.format("express@5.2.1", ""), "usage")
         npm = None
@@ -387,7 +403,7 @@ def install_npm(
             # Checked before the scan, so a missing project or npm fails fast.
             npm_installer.require_project(project)
             npm = npm_installer.find_npm(project, os.environ)
-        run = run_scan(package, config, policy, mode)
+        run = run_scan(package, config, policy, mode, added_plugins=plugins)
         report = build_report(run, config, policy)
         installer = npm_installer.NpmInstaller(
             package=report["package"],
@@ -449,6 +465,7 @@ def install_pip(
         started = time.perf_counter()
         config = load_config(config_path)
         policy = load_policy(policy_path)
+        plugins = _added_plugins(config)
         if classify_target(package, "pip").kind == "local":
             raise InstallError(_NO_LOCAL_FILES.format("requests==2.34.2", " --pm pip"), "usage")
         spec = parse_spec(package)
@@ -459,7 +476,7 @@ def install_pip(
         timeout_s = config.limits.pip_timeout_s
         _say(f"Asking pip what {spec} needs ...")
         plan = plan_install(spec, python, environ=os.environ, timeout_s=timeout_s)
-        scans = _scan_with_progress(spec, plan, python, config, policy, mode)
+        scans = _scan_with_progress(spec, plan, python, config, policy, mode, plugins)
         planned = {package.name for package in plan.packages}
         conflicts = find_conflicts(
             [(scan.package, scan.files) for scan in scans],
@@ -499,6 +516,7 @@ def _scan_with_progress(
     config: Config,
     policy: Policy,
     mode: Mode,
+    plugins: tuple[ExternalPlugin, ...],
 ) -> tuple[PackageScan, ...]:
     count = len(plan.packages)
     if not count:
@@ -510,30 +528,97 @@ def _scan_with_progress(
         length=count, label=label, file=sys.stderr, show_pos=True, show_eta=False
     ) as bar:
         return scan_plan(
-            spec, plan, python.target, config, policy, mode, done=lambda package: bar.update(1)
+            spec,
+            plan,
+            python.target,
+            config,
+            policy,
+            mode,
+            done=lambda package: bar.update(1),
+            added_plugins=plugins,
         )
+
+
+def _added_plugins(config: Config) -> tuple[ExternalPlugin, ...]:
+    return store.load_added(store.default_folder(), timeout_s=config.limits.plugin_timeout_s)
 
 
 @click.group()
 def plugin():
-    """Manage risk-scorer plugins."""
+    """Manage the plugins: the checks that every scan runs."""
     pass
 
 
+@contextmanager
+def _store_errors() -> Iterator[None]:
+    try:
+        yield
+    except store.PluginStoreError as exc:
+        _fail(EXIT_USAGE_ERROR, str(exc))
+
+
 @plugin.command("add")
-@click.argument("name")
-def plugin_add(name):
-    """Add a third-party plugin (not available yet)."""
-    click.echo(f"boomstack: cannot add {terminal_safe(name)!r}: {PLUGINS_NOT_BUILT_YET}", err=True)
-    raise SystemExit(EXIT_USAGE_ERROR)
+@click.argument("file", type=click.Path(path_type=Path))
+@click.option(
+    "--mandatory",
+    is_flag=True,
+    help="Leave a scan incomplete if the plugin fails or does not cover the package.",
+)
+@click.option("--yes", is_flag=True, help="Add it without asking.")
+def plugin_add(file, mandatory, yes):
+    """Add the plugin in FILE to every scan that you run from now on.
+
+    A copy of FILE is kept, so a later change to it has no effect until it is added again. One with
+    the same id is replaced. The plugin is not run now, but it runs in every scan, with your
+    rights: only add code that you have read.
+
+    Exit codes: 0 added, 2 not added.
+    """
+    s = terminal_safe
+    with _store_errors():
+        folder = store.default_folder()
+        new = store.read_plugin(
+            file, mandatory=mandatory, timeout_s=load_config().limits.plugin_timeout_s
+        )
+        click.echo(f"{s(new.id)} {s(new.version)}: {s(new.summary)}")
+        click.echo(f"  checks:  {', '.join(sorted(new.ecosystems))} packages")
+        click.echo(f"  kind:    {'mandatory' if mandatory else 'optional'}")
+        click.echo(f"  sha256:  {new.sha256}")
+        click.echo(
+            "It will run in every scan. It gets a process of its own and a time limit, but that is "
+            "no sandbox:\nit can read your files and use the network. Only add code that you have "
+            "read.",
+            err=True,
+        )
+        if not yes and not _interactive():
+            _fail(EXIT_USAGE_ERROR, "nobody to ask; add --yes if you have read the file")
+        if not yes and not _agrees("Add it? [y/N]"):
+            _fail(EXIT_USAGE_ERROR, "the plugin was not added")
+        store.add(new, folder)
+    click.echo(f"Added {s(new.id)}. `boomstack plugin remove {s(new.id)}` takes it out again.")
+
+
+@plugin.command("remove")
+@click.argument("plugin_id", metavar="ID")
+def plugin_remove(plugin_id):
+    """Take out a plugin that was added. The built-in ones always run."""
+    with _store_errors():
+        store.remove(plugin_id, store.default_folder())
+    click.echo(f"Removed {terminal_safe(plugin_id)}.")
 
 
 @plugin.command("list")
 def plugin_list():
     """List the plugins every scan runs."""
-    for item in builtin_plugins():
-        kind = "mandatory" if item.mandatory else "optional"
-        click.echo(f"{item.id:<18} {item.version:<8} {kind:<10} {item.summary}")
+    with _store_errors():
+        added = _added_plugins(load_config())
+        for origin, plugins in (("built-in", builtin_plugins()), ("added", added)):
+            for item in plugins:
+                kind = "mandatory" if item.mandatory else "optional"
+                click.echo(
+                    f"{item.id:<18} {item.version:<8} {origin:<9} {kind:<10} "
+                    f"{terminal_safe(item.summary)}"
+                )
     click.echo(
         "A mandatory plugin that fails makes the scan incomplete; an optional one is "
         "reported and skipped."

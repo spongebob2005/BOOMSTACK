@@ -112,10 +112,10 @@ def test_plugin_list_names_the_built_in_plugins():
         assert plugin_id in result.stdout
 
 
-def test_plugin_add_is_refused():
+def test_plugin_add_without_a_file_is_refused():
     result = CliRunner().invoke(cli.main, ["plugin", "add", "x\x1b[2J"])
     assert result.exit_code == 2
-    assert "not supported" in result.stderr
+    assert "added from a file" in result.stderr
     assert "\x1b" not in result.stderr
 
 

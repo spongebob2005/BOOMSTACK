@@ -446,6 +446,7 @@ def _plugins(run: ScanRun) -> list[dict[str, Any]]:
             "status": _plugin_status(o),
             "duration_ms": o.duration_ms,
             "error": o.detail if o.status == "error" else None,
+            "sha256": o.sha256,
         }
         for o in plugin_run.outcomes
     ]
@@ -714,6 +715,12 @@ def _limitations(run: ScanRun, config: Config, seconds: float) -> list[str]:
             f"The {o.id} plugin was skipped: {o.detail}."
             for o in evaluation.plugin_run.outcomes
             if o.status == "skipped"
+        )
+        # A mandatory one is among the reasons why the scan is incomplete.
+        notes.extend(
+            f"The {o.id} plugin failed, so its check was not made: {o.detail}."
+            for o in evaluation.plugin_run.outcomes
+            if o.status == "error" and not o.mandatory
         )
     return notes
 

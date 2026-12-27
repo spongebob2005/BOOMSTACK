@@ -158,6 +158,14 @@ def no_network(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def plugin_folder(tmp_path, monkeypatch):
+    """No test sees the plugins that whoever runs it has added, or adds one to them."""
+    path = tmp_path / "added-plugins"
+    monkeypatch.setattr("boomstack.plugins.store.default_folder", lambda: path)
+    return path
+
+
+@pytest.fixture(autouse=True)
 def audit_log(tmp_path, monkeypatch):
     """Every test writes audit events to its own folder, never to the real home directory."""
     path = tmp_path / "audit" / "events.log"

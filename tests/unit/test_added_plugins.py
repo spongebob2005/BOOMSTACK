@@ -1,0 +1,437 @@
+"""Plugins that the user adds: what they can report, and what they cannot do to a scan."""
+
+import json
+import multiprocessing
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from boomstack import cli
+from boomstack.acquisition.unpack import read_archive
+from boomstack.ecosystems.pypi.spec import parse_spec
+from boomstack.features.npm_extract import extract
+from boomstack.models import PackageIdentity, Severity
+from boomstack.plugins import store
+from boomstack.plugins.base import AnalysisContext, run_plugins
+from boomstack.plugins.registry import builtin_plugins
+from boomstack.policy.engine import load_policy
+from boomstack.scan import run_scan
+from boomstack.tree import scan_plan
+from tests.conftest import REGISTRY, StaticAdvisories
+from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest
+from tests.fixtures.python_packages import TARGET
+from tests.unit.test_tree import WHEELS, index_with, plan_of
+
+NOW = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
+EXAMPLE = Path(__file__).parents[2] / "samples" / "plugins" / "wallet_files.py"
+HEAD = """
+from boomstack.plugins.api import *
+class Plugin:
+    id = "my-check"
+    version = "1.2.3"
+    ecosystems = {"npm", "pypi"}
+    summary = "A check for tests"
+    def analyse(self, context):
+"""
+FOUND = (
+    'finding(self, "seen", Severity.HIGH, 0.8, [Evidence("file", "package/a.js:1", "x")], "Why.")'
+)
+
+
+def source(body: str) -> str:
+    return HEAD + "".join(f"        {line}\n" for line in body.splitlines())
+
+
+def write(folder: Path, text: str, name: str = "check.py") -> Path:
+    path = folder / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def plugin(folder: Path, body: str, *, mandatory: bool = False, timeout_s: int = 30):
+    return store.read_plugin(write(folder, source(body)), mandatory=mandatory, timeout_s=timeout_s)
+
+
+@pytest.fixture
+def context(config):
+    contents = read_archive(build("bs-fixture-benign"), config.limits)
+    identity = PackageIdentity("npm", "bs-fixture-benign", "1.0.0", REGISTRY)
+    return AnalysisContext(identity, contents, extract(contents, config.limits), None, NOW)
+
+
+def outcome(added, context):
+    run = run_plugins([added], context)
+    return run, run.outcomes[0]
+
+
+# What it reports
+
+
+def test_a_finding_arrives_whole(tmp_path, context):
+    run, result = outcome(plugin(tmp_path, f"yield {FOUND}"), context)
+    assert (result.status, result.findings) == ("ok", 1)
+    assert len(result.sha256) == 64
+    (finding,) = run.findings
+    assert (finding.plugin_id, finding.plugin_version) == ("my-check", "1.2.3")
+    assert finding.signal_id == "x_my_check.seen"
+    assert (finding.severity, finding.confidence) == (Severity.HIGH, 0.8)
+    assert finding.evidence[0].location == "package/a.js:1"
+    assert finding.explanation == "Why."
+    assert finding.in_script is None
+
+
+def test_it_sees_the_package_as_the_built_in_plugins_do(tmp_path, context):
+    body = """
+yield finding(self, "seen", Severity.INFO, 1, [], repr((
+    context.identity.spec, len(context.contents.files), len(context.extraction.observations),
+    len(context.extraction.features.values), context.now.year)))
+"""
+    run, _ = outcome(plugin(tmp_path, body), context)
+    assert run.findings[0].explanation == repr(
+        (
+            "bs-fixture-benign@1.0.0",
+            len(context.contents.files),
+            len(context.extraction.observations),
+            len(context.extraction.features.values),
+            2026,
+        )
+    )
+
+
+def test_it_can_say_that_it_cannot_check_a_package(tmp_path, context):
+    run, result = outcome(plugin(tmp_path, 'raise SkipPlugin("no history")'), context)
+    assert (result.status, result.detail) == ("skipped", "no history")
+    assert run.complete
+
+
+# What it cannot do
+
+
+@pytest.mark.parametrize(
+    ("body", "detail"),
+    [
+        ("raise RuntimeError('boom')", "RuntimeError: boom"),
+        ("import sys; sys.exit(0)", "SystemExit: 0"),
+        ("import os; os._exit(0)", "ended without an answer (exit code 0)"),
+        ("import os; os._exit(7)", "ended without an answer (exit code 7)"),
+        ("return ['text']", "something other than a finding"),
+        ("return None", "TypeError"),
+        ("while True: yield " + FOUND, "more than 1000 findings"),
+        ("yield make_finding", "NameError"),
+    ],
+)
+def test_a_faulty_plugin_ends_alone(tmp_path, context, body, detail):
+    run, result = outcome(plugin(tmp_path, body), context)
+    assert result.status == "error"
+    assert detail in result.detail
+    assert run.findings == ()
+    assert run.complete
+    assert not outcome(plugin(tmp_path, body, mandatory=True), context)[0].complete
+
+
+def test_it_is_stopped_at_its_time_limit(tmp_path, context):
+    body = "import time\nwhile True: time.sleep(1)"
+    _, result = outcome(plugin(tmp_path, body, timeout_s=1), context)
+    assert "did not finish within 1 seconds" in result.detail
+
+
+@pytest.mark.parametrize("signal", ["integrity.mismatch", "x_other.seen", "x_my_check"])
+def test_it_cannot_speak_for_another_check(tmp_path, context, signal):
+    body = f"""
+from boomstack.plugins.base import make_finding
+from types import SimpleNamespace
+item = {FOUND}
+object.__setattr__(item, "signal_id", {signal!r})
+yield item
+"""
+    run, result = outcome(plugin(tmp_path, body), context)
+    assert result.status == "error"
+    assert "x_my_check." in result.detail
+    assert run.findings == ()
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("confidence", 7),
+        ("confidence", float("nan")),
+        ("confidence", True),
+        ("severity", "fatal"),
+        ("explanation", 3),
+        ("in_script", "yes"),
+    ],
+)
+def test_a_value_that_makes_no_sense_is_refused(tmp_path, context, name, value):
+    shown = 'float("nan")' if value != value else repr(value)
+    body = f"item = {FOUND}\nobject.__setattr__(item, {name!r}, {shown})\nyield item"
+    run, result = outcome(plugin(tmp_path, body), context)
+    assert result.status == "error"
+    assert "a finding cannot be used" in result.detail
+    assert run.findings == ()
+
+
+def test_what_it_prints_does_not_reach_the_answer(tmp_path, context, capfd):
+    body = f"""
+import os, sys
+print("noise", flush=True)
+os.write(1, b"noise")
+print("noise", file=sys.stderr)
+yield {FOUND}
+"""
+    run, _ = outcome(plugin(tmp_path, body), context)
+    assert len(run.findings) == 1
+    assert capfd.readouterr() == ("", "")
+
+
+def test_it_gets_no_secrets_from_the_environment(tmp_path, context, monkeypatch):
+    monkeypatch.setenv("NPM_TOKEN", "secret")
+    body = 'import os\nyield finding(self, "seen", Severity.INFO, 1, [], str(sorted(os.environ)))'
+    run, _ = outcome(plugin(tmp_path, body), context)
+    assert "NPM_TOKEN" not in run.findings[0].explanation
+    assert "PATH" in run.findings[0].explanation
+
+
+def test_it_cannot_change_what_others_found(tmp_path, context):
+    body = """
+import boomstack.risk.engine as engine
+engine.assess = None
+object.__setattr__(context.extraction, "observations", ())
+return []
+"""
+    before = context.extraction.observations
+    outcome(plugin(tmp_path, body), context)
+    assert context.extraction.observations is before
+
+
+def test_a_long_text_is_cut(tmp_path, context):
+    body = 'yield finding(self, "seen", Severity.INFO, 1, [], "a" * 9999)'
+    run, _ = outcome(plugin(tmp_path, body), context)
+    assert len(run.findings[0].explanation) == 500
+
+
+# Reading a file
+
+
+def test_a_file_is_not_run_to_read_what_it_says(tmp_path):
+    marker = tmp_path / "ran"
+    text = f"open({str(marker)!r}, 'w')\n" + source("return []")
+    found = store.read_plugin(write(tmp_path, text), mandatory=True, timeout_s=5)
+    assert (found.id, found.version, found.mandatory) == ("my-check", "1.2.3", True)
+    assert found.ecosystems == {"npm", "pypi"}
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("spelling", ['["npm"]', '("npm",)', 'frozenset({"npm"})', '{"npm"}'])
+def test_ecosystems_in_any_spelling(tmp_path, spelling):
+    text = source("return []").replace('{"npm", "pypi"}', spelling)
+    found = store.read_plugin(write(tmp_path, text), mandatory=False, timeout_s=5)
+    assert found.ecosystems == {"npm"}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("class Plugin", "class Other", "no class 'Plugin'"),
+        ("def analyse", "def check", "no method 'analyse'"),
+        ('id = "my-check"', "", "'id'"),
+        ('id = "my-check"', 'id = "my" + input()', "'id'"),
+        ("my-check", "My Check", "lowercase"),
+        ("my-check", "a" * 41, "lowercase"),
+        ("my-check", "typosquat", "built-in"),
+        ("my-check", "policy", "built-in"),
+        ("my-check", "known-malicious", "built-in"),
+        ("1.2.3", "1 2", "version"),
+        ("A check for tests", "two\\nlines", "one line"),
+        ('{"npm", "pypi"}', '{"cargo"}', "ecosystems"),
+        ('{"npm", "pypi"}', "[]", "ecosystems"),
+        ('{"npm", "pypi"}', '"npm"', "ecosystems"),
+        ('{"npm", "pypi"}', "[[1]]", "ecosystems"),
+        ("class Plugin:", "class Plugin", "not valid Python"),
+        ("class Plugin:", "\0", "Python"),
+    ],
+)
+def test_a_file_that_is_no_plugin_is_refused(tmp_path, old, new, message):
+    path = write(tmp_path, source("return []").replace(old, new))
+    with pytest.raises(store.PluginStoreError, match=message):
+        store.read_plugin(path, mandatory=False, timeout_s=5)
+
+
+def test_a_file_that_is_too_large_or_missing_is_refused(tmp_path):
+    with pytest.raises(store.PluginStoreError, match="larger"):
+        plugin(tmp_path, "return []\n" + "#" * (1024 * 1024))
+    with pytest.raises(store.PluginStoreError, match="cannot read"):
+        store.read_plugin(tmp_path / "none.py", mandatory=False, timeout_s=5)
+
+
+# Keeping it
+
+
+def test_it_is_kept_replaced_and_removed(tmp_path):
+    folder = tmp_path / "store"
+    assert store.load_added(folder, timeout_s=5) == ()
+    first = plugin(tmp_path, "return []", mandatory=True, timeout_s=5)
+    store.add(first, folder)
+    assert store.load_added(folder, timeout_s=5) == (first,)
+    second = plugin(tmp_path, "return []  # changed", timeout_s=5)
+    store.add(second, folder)
+    assert store.load_added(folder, timeout_s=5) == (second,)
+    assert len(list(folder.iterdir())) == 2  # the list and one file
+    store.remove("my-check", folder)
+    assert store.load_added(folder, timeout_s=5) == ()
+    assert [path.name for path in folder.iterdir()] == ["plugins.json"]
+    with pytest.raises(store.PluginStoreError, match="no plugin"):
+        store.remove("my-check", folder)
+
+
+def test_a_changed_or_missing_copy_is_never_skipped_silently(tmp_path):
+    folder = tmp_path / "store"
+    added = plugin(tmp_path, "return []")
+    store.add(added, folder)
+    copy = folder / f"{added.sha256}.py"
+    copy.write_bytes(added.source + b"\n")
+    with pytest.raises(store.PluginStoreError, match="changed on disk"):
+        store.load_added(folder, timeout_s=5)
+    copy.unlink()
+    with pytest.raises(store.PluginStoreError, match="cannot be read"):
+        store.load_added(folder, timeout_s=5)
+    store.remove("my-check", folder)  # still possible, and the way out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "[]",
+        "{}",
+        '{"plugins": []}',
+        '{"plugins": {"a": 1}}',
+        '{"plugins": {"a": {"sha256": "../../x", "mandatory": false}}}',
+        '{"plugins": {"../a": {"sha256": "' + "0" * 64 + '", "mandatory": false}}}',
+        '{"plugins": {"a": {"sha256": "' + "0" * 64 + '", "mandatory": 1}}}',
+    ],
+)
+def test_a_damaged_list_is_an_error(tmp_path, text):
+    write(tmp_path, text, "plugins.json")
+    with pytest.raises(store.PluginStoreError, match="damaged"):
+        store.load_added(tmp_path, timeout_s=5)
+
+
+# The commands
+
+
+@pytest.fixture
+def run(monkeypatch):
+    monkeypatch.delenv("CI", raising=False)
+    return lambda *args, **options: CliRunner().invoke(cli.main, [*map(str, args)], **options)
+
+
+@pytest.fixture
+def benign(tmp_path):
+    path = tmp_path / "benign.tgz"
+    path.write_bytes(build("bs-fixture-benign"))
+    return path
+
+
+def test_an_added_plugin_counts_in_every_scan(run, tmp_path, benign, audit_log):
+    assert run("scan", benign).exit_code == 0
+    added = run("plugin", "add", write(tmp_path, source(f"yield {FOUND}")), "--yes")
+    assert added.exit_code == 0
+    assert "no sandbox" in added.stderr
+
+    result = run("scan", benign, "--json")
+    assert result.exit_code == 3
+    report = json.loads(result.stdout)
+    assert [p["id"] for p in report["plugins"]][-1] == "my-check"
+    assert report["plugins"][-1]["status"] == "finding"
+    assert report["plugins"][-1]["sha256"] in added.stdout
+    assert report["plugins"][0]["sha256"] is None
+    assert report["risk"]["family_scores"]["x_my_check"] == pytest.approx(0.44)
+    assert report["risk"]["rules_fired"] == []
+    event = json.loads(audit_log.read_text(encoding="utf-8").splitlines()[-1])
+    assert event["plugins"][-1]["sha256"] == report["plugins"][-1]["sha256"]
+
+    listed = run("plugin", "list").stdout
+    assert "my-check           1.2.3    added     optional" in listed
+    assert all(item.id in listed for item in builtin_plugins())
+    assert run("plugin", "remove", "my-check").exit_code == 0
+    assert run("scan", benign).exit_code == 0
+
+
+def test_nothing_is_added_without_a_yes(run, tmp_path, plugin_folder, monkeypatch):
+    path = write(tmp_path, source("return []"))
+    result = run("plugin", "add", path)
+    assert result.exit_code == 2
+    assert "--yes" in result.stderr
+    monkeypatch.setattr("boomstack.commands._interactive", lambda: True)
+    assert run("plugin", "add", path, input="\n").exit_code == 2
+    assert not plugin_folder.exists()
+    assert run("plugin", "add", path, input="y\n").exit_code == 0
+    assert plugin_folder.exists()
+
+
+def test_a_failing_plugin_is_named_in_the_report(run, tmp_path, benign):
+    path = write(tmp_path, source("raise RuntimeError('boom')"))
+    run("plugin", "add", path, "--yes")
+    result = run("scan", benign)
+    assert result.exit_code == 0
+    assert "The my-check plugin failed" in result.stdout.replace("\n", " ")
+    run("plugin", "add", path, "--yes", "--mandatory")
+    result = run("scan", benign, "--json")
+    assert result.exit_code == 3
+    report = json.loads(result.stdout)
+    assert not report["risk"]["complete"]
+    assert "mandatory plugin my-check failed" in report["risk"]["incomplete_reasons"][0]
+
+
+def test_there_is_no_scan_with_a_plugin_that_was_changed(run, tmp_path, benign, plugin_folder):
+    run("plugin", "add", write(tmp_path, source("return []")), "--yes")
+    next(plugin_folder.glob("*.py")).write_text("", encoding="utf-8")
+    result = run("scan", benign)
+    assert result.exit_code == 2
+    assert "changed on disk" in result.stderr
+    assert result.stdout == ""
+
+
+def test_it_runs_for_every_package_of_an_install(tmp_path, config):
+    added = plugin(tmp_path, f"yield {FOUND}")
+    scans = scan_plan(
+        parse_spec("app"),
+        plan_of(WHEELS),
+        TARGET,
+        config,
+        load_policy(),
+        "developer",
+        fetcher=index_with(WHEELS),
+        advisories=StaticAdvisories(),
+        now=NOW,
+        added_plugins=[added],
+    )
+    assert len(scans) == len(WHEELS)
+    for scan in scans:
+        assert "x_my_check.seen" in {f["signal_id"] for f in scan.report["findings"]}
+    assert multiprocessing.active_children() == []
+
+
+# The example
+
+
+def test_the_example_finds_what_it_says(tmp_path, config):
+    added = store.read_plugin(EXAMPLE, mandatory=False, timeout_s=30)
+    path = tmp_path / "p.tgz"
+    code = b"// one\nconst place = 'Exodus/exodus.wallet';\n"
+    members = [
+        Member("package/package.json", manifest("p", scripts={"postinstall": "node a.js"})),
+        Member("package/a.js", code),
+        Member("package/b.js", code),
+        Member("package/c.js", b"module.exports = 1;\n"),
+    ]
+    path.write_bytes(make_tgz(members))
+    run = run_scan(str(path), config, load_policy(), "developer", now=NOW, added_plugins=[added])
+    found = {
+        f.evidence[0].location: f.severity
+        for f in run.evaluation.assessment.findings
+        if f.plugin_id == "wallet-files"
+    }
+    assert found == {"package/a.js:2": Severity.HIGH, "package/b.js:2": Severity.MEDIUM}

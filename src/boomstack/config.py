@@ -69,6 +69,7 @@ class Limits:
     max_code_total_mb: int
     npm_install_timeout_s: int
     pip_timeout_s: int
+    plugin_timeout_s: int
 
     @property
     def longest_scan_s(self) -> int:

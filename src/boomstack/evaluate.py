@@ -7,8 +7,9 @@ and the policy still decides, so a tampered package is blocked rather than left 
 Each ecosystem has its own extractor, for the language its packages are written in.
 
 The deadline of the scan only ever cuts the analysis short. Plugins, risk and policy take little
-time and always run, on whatever was found until then, and the scan is then incomplete. A package
-with much Python code gets more time (``limits.python_s_per_mb``).
+time and always run, on whatever was found until then, and the scan is then incomplete. A plugin
+that the user added has a time limit of its own (``limits.plugin_timeout_s``). A package with much
+Python code gets more time (``limits.python_s_per_mb``).
 """
 
 from __future__ import annotations
@@ -83,9 +84,11 @@ def evaluate(
     mode: Mode,
     *,
     plugins: Sequence[Plugin] | None = None,
+    added_plugins: Sequence[Plugin] = (),
     now: datetime | None = None,
     deadline: Deadline = NO_DEADLINE,
 ) -> Evaluation:
+    """``added_plugins`` run after the built-in ones; ``plugins`` replaces those, for tests."""
     now = now or datetime.now(UTC)
     identity = acquisition.identity
     findings = list(acquisition.findings)
@@ -113,7 +116,8 @@ def evaluate(
             identity, acquisition.contents, extraction, acquisition.history, now
         )
         started = time.perf_counter()
-        plugin_run = run_plugins(builtin_plugins() if plugins is None else plugins, context)
+        builtin = builtin_plugins() if plugins is None else plugins
+        plugin_run = run_plugins([*builtin, *added_plugins], context)
         durations["plugins"] = _elapsed_ms(started)
         findings.extend(plugin_run.findings)
         complete = complete and plugin_run.complete
