@@ -2,20 +2,29 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 from pathlib import Path
 
 from ..advisories import AdvisoryLookup
 from ..config import Config
 from ..deadline import NO_DEADLINE, Deadline
+from ..ecosystems.errors import PackageNotFound, RegistryError, VersionNotFound
 from ..ecosystems.npm.history import package_history
 from ..ecosystems.npm.registry import Resolution, fetch_packument, resolve
 from ..ecosystems.npm.spec import PackageSpec, is_exact_version, is_valid_name
+from ..installers.plan import PlannedPackage
 from ..models import ArchiveContents, Evidence, PackageIdentity, PluginFinding, Severity
 from ..untrusted import parse_json
 from .archive import MB
 from .fetch import Fetcher
-from .integrity import ACQUISITION_PLUGIN_ID, ACQUISITION_VERSION, verify
+from .integrity import (
+    ACQUISITION_PLUGIN_ID,
+    ACQUISITION_VERSION,
+    IntegrityResult,
+    parse_sri,
+    verify,
+)
 from .pipeline import UNKNOWN, Acquisition, Reading, Release, acquire_file, acquire_release
 from .unpack import read_archive
 
@@ -37,13 +46,7 @@ def acquire_registry(
     """
 
     def find_release() -> Release:
-        packument = fetch_packument(
-            spec.name,
-            registry=config.registry,
-            fetcher=fetcher,
-            max_bytes=config.limits.max_packument_mb * MB,
-        )
-        resolution = resolve(spec, packument)
+        resolution = _resolve(spec, config, fetcher)
         return Release(
             identity=PackageIdentity("npm", resolution.name, resolution.version, config.registry),
             url=resolution.tarball_url,
@@ -56,6 +59,69 @@ def acquire_registry(
 
     requested = PackageIdentity("npm", spec.name, UNKNOWN, config.registry)
     return acquire_release(requested, find_release, config, fetcher, advisories)
+
+
+def acquire_planned(
+    package: PlannedPackage,
+    installer: str,
+    config: Config,
+    fetcher: Fetcher,
+    advisories: AdvisoryLookup | None = None,
+    deadline: Deadline = NO_DEADLINE,
+) -> Acquisition:
+    """Look up, download, verify and read the file that npm put in its plan.
+
+    The plan can have its hash from a lockfile that came with the project, so the registry has to
+    agree with it. ``installer`` names the npm that made the plan.
+    """
+
+    def find_release() -> Release:
+        wanted = PackageSpec(package.name, package.version, "version")
+        try:
+            found = _resolve(wanted, config, fetcher)
+        except (PackageNotFound, VersionNotFound) as exc:  # nobody mistyped a name here
+            raise RegistryError(f"npm chose {wanted}, but {exc}") from exc
+        if not _names_the_same_file(package.integrity, found):
+            raise RegistryError(f"the registry has another hash for {wanted} than npm's plan")
+        return Release(
+            identity=planned,
+            url=package.url,
+            integrity=package.integrity,
+            described_as="package tarball",
+            resolved=f"{installer} chose {wanted}",
+            check=lambda data: _verify_planned(data, package.integrity, found),
+            read=lambda data: _read_release(data, found, config, deadline),
+        )
+
+    planned = PackageIdentity("npm", package.name, package.version, config.registry)
+    return acquire_release(planned, find_release, config, fetcher, advisories)
+
+
+def _names_the_same_file(planned: str, found: Resolution) -> bool:
+    """Whether the registry has the planned hash. Old lockfiles only have the sha1 of a package."""
+    ours, listed = parse_sri(planned), parse_sri(found.integrity or "")
+    if not listed and found.integrity:
+        return False
+    with contextlib.suppress(ValueError):
+        listed.setdefault("sha1", [bytes.fromhex(found.shasum or "")])
+    shared = ours.keys() & listed.keys()
+    return bool(shared) and all(set(ours[name]) & set(listed[name]) for name in shared)
+
+
+def _verify_planned(data: bytes, planned: str, found: Resolution) -> IntegrityResult:
+    """Check the bytes against the registry's own hash, and against the one that npm will use."""
+    result = verify(data, found.integrity, found.shasum)
+    return verify(data, planned, None) if result.ok else result
+
+
+def _resolve(spec: PackageSpec, config: Config, fetcher: Fetcher) -> Resolution:
+    packument = fetch_packument(
+        spec.name,
+        registry=config.registry,
+        fetcher=fetcher,
+        max_bytes=config.limits.max_packument_mb * MB,
+    )
+    return resolve(spec, packument)
 
 
 def _read_release(

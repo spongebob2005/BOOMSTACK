@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import time
@@ -5,7 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from boomstack.acquisition.acquire import acquire_local, acquire_registry
+from boomstack.acquisition.acquire import (
+    _verify_planned,
+    acquire_local,
+    acquire_planned,
+    acquire_registry,
+)
 from boomstack.acquisition.fetch import (
     FetchError,
     FetchTimedOut,
@@ -13,10 +19,14 @@ from boomstack.acquisition.fetch import (
     ResponseTooLarge,
     UrlRefused,
 )
+from boomstack.acquisition.integrity import compute_sri
 from boomstack.acquisition.pipeline import LocalFileError
+from boomstack.asked import AskedNpm
 from boomstack.deadline import NO_DEADLINE
 from boomstack.ecosystems.errors import PackageNotFound, VersionNotFound
+from boomstack.ecosystems.npm.registry import Resolution
 from boomstack.ecosystems.npm.spec import parse_spec
+from boomstack.installers.plan import PlannedPackage
 from tests.conftest import REGISTRY, FakeFetcher, packument, serve
 from tests.fixtures.build_fixtures import Member, build, make_tgz
 
@@ -269,3 +279,99 @@ def test_version_parts_npm_cleans_on_publish_are_not_a_mismatch(config, version)
     )
     assert result.complete
     assert result.findings == ()
+
+
+# The file that npm planned
+
+
+def planned(data=BENIGN, version="1.0.0", integrity=None, name="bs-fixture-benign"):
+    file = f"{name}-{version}.tgz"
+    url = f"{REGISTRY}/{name}/-/{file}"
+    return PlannedPackage(name, version, file, url, integrity or compute_sri(data), True)
+
+
+def acquire(package, fetcher, config):
+    asked = AskedNpm(parse_spec(package.name), REGISTRY)
+    return asked.acquire(package, "npm 11.0.0", config, fetcher, None, NO_DEADLINE)
+
+
+def served_dist(fetcher, **changes):
+    """Change what the registry says about the file."""
+    url = f"{REGISTRY}/bs-fixture-benign"
+    doc = json.loads(fetcher.responses[url])
+    dist = doc["versions"]["1.0.0"]["dist"]
+    dist.update(changes)
+    doc["versions"]["1.0.0"]["dist"] = {k: v for k, v in dist.items() if v is not None}
+    fetcher.responses[url] = json.dumps(doc).encode()
+    return fetcher
+
+
+def test_the_planned_file_is_verified_and_read(config):
+    # Not the newest version, which is what a look at the registry alone would give.
+    fetcher = serve("bs-fixture-benign", {"1.0.0": BENIGN, "2.0.0": b"never downloaded"})
+    package = planned()
+    result = acquire(package, fetcher, config)
+    assert result.complete
+    assert result.artifact.identity.spec == "bs-fixture-benign@1.0.0"
+    assert (result.artifact.integrity, result.artifact.integrity_verified) == (
+        package.integrity,
+        True,
+    )
+    assert result.stages[0].detail == "npm 11.0.0 chose bs-fixture-benign@1.0.0"
+    assert result.history is not None
+    assert fetcher.requests == [f"{REGISTRY}/bs-fixture-benign", package.url]
+
+
+@pytest.mark.parametrize(
+    ("integrity", "dist"),
+    [
+        (compute_sri(b"other bytes"), {}),
+        (
+            f"{compute_sri(b'other bytes')} {compute_sri(BENIGN, 'sha1')}",
+            {"shasum": hashlib.sha1(BENIGN).hexdigest()},
+        ),
+        (compute_sri(b"other bytes", "sha1"), {"shasum": hashlib.sha1(BENIGN).hexdigest()}),
+        (None, {"integrity": compute_sri(BENIGN, "sha256")}),
+        (None, {"integrity": "sha512-broken", "shasum": hashlib.sha1(BENIGN).hexdigest()}),
+        (None, {"integrity": None, "shasum": hashlib.sha1(BENIGN).hexdigest()}),
+        (None, {"integrity": None, "shasum": "zz"}),
+        (None, {"integrity": None}),
+    ],
+)
+def test_the_registry_has_to_confirm_the_planned_hash(config, integrity, dist):
+    fetcher = served_dist(serve("bs-fixture-benign", {"1.0.0": BENIGN}), **dist)
+    result = acquire(planned(integrity=integrity), fetcher, config)
+    assert (result.complete, result.artifact) == (False, None)
+    assert "the registry has another hash for bs-fixture-benign@1.0.0" in result.stages[0].detail
+    assert len(fetcher.requests) == 1
+
+
+@pytest.mark.parametrize("listed", [compute_sri(BENIGN), None])
+def test_an_old_lockfile_can_have_only_a_sha1(config, listed):
+    dist = {"shasum": hashlib.sha1(BENIGN).hexdigest(), "integrity": listed}
+    fetcher = served_dist(serve("bs-fixture-benign", {"1.0.0": BENIGN}), **dist)
+    result = acquire(planned(integrity=compute_sri(BENIGN, "sha1")), fetcher, config)
+    assert [f.signal_id for f in result.findings] == ["integrity.weak_sha1"]
+    assert (result.complete, result.artifact.integrity_verified) == (True, True)
+
+
+def test_bytes_have_to_match_the_plan_and_the_registry(config):
+    fetcher = serve("bs-fixture-benign", {"1.0.0": BENIGN})
+    fetcher.responses[planned().url] = b"other bytes"
+    result = acquire(planned(), fetcher, config)
+    assert [f.signal_id for f in result.findings] == ["integrity.mismatch"]
+    assert result.contents is None
+    found = Resolution("x", "1.0.0", "", compute_sri(BENIGN), None)
+    assert _verify_planned(BENIGN, compute_sri(BENIGN), found).ok
+    assert _verify_planned(BENIGN, compute_sri(b"other bytes"), found).status == "mismatch"
+    assert _verify_planned(b"other bytes", compute_sri(b"other bytes"), found).status == "mismatch"
+
+
+@pytest.mark.parametrize("package", [planned(version="1.0.1"), planned(name="nobody")])
+def test_a_planned_package_that_the_registry_does_not_have_is_no_usage_error(config, package):
+    result = acquire_planned(
+        package, "npm 11.0.0", config, serve("bs-fixture-benign", {"1.0.0": BENIGN})
+    )
+    assert not result.complete
+    assert [f.signal_id for f in result.findings] == ["acquisition.registry_invalid"]
+    assert f"npm chose {package.name}@{package.version}, but" in result.stages[0].detail

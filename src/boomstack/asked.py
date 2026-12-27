@@ -9,12 +9,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar, Protocol
 
+from .acquisition import acquire as npm_packages
+from .acquisition import pypi as pypi_projects
 from .acquisition.fetch import Fetcher
 from .acquisition.pipeline import Acquisition
-from .acquisition.pypi import acquire_planned
 from .advisories import AdvisoryLookup
 from .config import Config
 from .deadline import Deadline
+from .ecosystems.npm.spec import PackageSpec
 from .ecosystems.pypi.index import PYPI
 from .ecosystems.pypi.spec import ProjectSpec
 from .ecosystems.pypi.target import PythonTarget
@@ -86,9 +88,43 @@ class AskedPip:
         deadline: Deadline,
     ) -> Acquisition:
         asked = self.spec if package.requested else None
-        return acquire_planned(
+        return pypi_projects.acquire_planned(
             package, installer, asked, config, fetcher, self.python, advisories, deadline
         )
 
     def files_of(self, contents: ArchiveContents) -> Files:
         return files_of(contents)
+
+
+@dataclass(frozen=True, slots=True)
+class AskedNpm:
+    package_manager: ClassVar[PackageManager] = "npm"
+
+    spec: PackageSpec
+    registry: str
+
+    def __str__(self) -> str:
+        return str(self.spec)
+
+    @property
+    def name(self) -> str:
+        return self.spec.name
+
+    def spec_of(self, package: PlannedPackage) -> str:
+        return f"{package.name}@{package.version}"
+
+    def acquire(
+        self,
+        package: PlannedPackage,
+        installer: str,
+        config: Config,
+        fetcher: Fetcher,
+        advisories: AdvisoryLookup | None,
+        deadline: Deadline,
+    ) -> Acquisition:
+        return npm_packages.acquire_planned(
+            package, installer, config, fetcher, advisories, deadline
+        )
+
+    def files_of(self, contents: ArchiveContents) -> Files:
+        return {}  # npm gives every package a folder of its own
