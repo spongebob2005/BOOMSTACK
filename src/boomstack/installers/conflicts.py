@@ -63,12 +63,12 @@ def files_of(contents: ArchiveContents) -> dict[str, str]:
             continue
         folder, _, name = file.path.partition("/")
         if not folder.lower().endswith(".dist-info"):
-            found[_short(_place_in_wheel(file.path))] = _digest(file)
+            found[shortened(_place_in_wheel(file.path))] = digest(file)
         elif name == "entry_points.txt":
             for group, command, target in read_entry_points(file.text or ""):
                 if group in _COMMAND_GROUPS:
                     content = hashlib.sha256(target.encode("utf-8", "replace")).hexdigest()
-                    found[_short(_command(command))] = content
+                    found[shortened(_command(command))] = content
     return _with_shared(found)
 
 
@@ -82,12 +82,17 @@ def _with_shared(files: dict[str, str]) -> dict[str, str]:
     return files
 
 
-def _digest(file: ArchiveFile) -> str:
-    content = file.data if file.text is None else file.text.encode("utf-8", "surrogatepass")
-    return "" if content is None else hashlib.sha256(content).hexdigest()
+def digest(file: ArchiveFile) -> str:
+    """The sha256 of the content in hex, or "" if the scan did not read it."""
+    if file.data is not None:  # also of a text that is not valid, which ``text`` has with changes
+        return hashlib.sha256(file.data).hexdigest()
+    if file.text is None:
+        return ""
+    return hashlib.sha256(file.text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _short(place: str) -> str:
+def shortened(place: str) -> str:
+    """The same place, but not longer than it has to be to tell it from all others."""
     if len(place) <= _MAX_PLACE_CHARS:
         return place
     return place[:_MAX_PLACE_CHARS] + hashlib.sha256(place.encode("utf-8", "replace")).hexdigest()
@@ -128,7 +133,7 @@ def read_record(text: str) -> dict[str, str]:
     try:
         for row in csv.reader(text.splitlines()):
             if len(row) >= 2 and row[0] and ".dist-info/" not in row[0]:
-                found[_short(_place_in_record(row[0].replace("\\", "/")))] = _recorded(row[1])
+                found[shortened(_place_in_record(row[0].replace("\\", "/")))] = _recorded(row[1])
     except csv.Error:
         pass  # what follows cannot be read
     return _with_shared(found)
