@@ -25,6 +25,7 @@ from typing import Any
 
 from boomstack.acquisition.fetch import FetchError
 from boomstack.acquisition.integrity import compute_sri
+from boomstack.asked import AskedPip
 from boomstack.config import load_config
 from boomstack.deadline import NO_DEADLINE
 from boomstack.ecosystems.pypi.spec import parse_spec
@@ -118,17 +119,16 @@ def tree_sample_report() -> dict[str, Any]:
         if name == "sample-gone":
             fetcher.responses[file_url(file)] = FetchError("the server answered with status 503")
     plan = InstallPlan(tuple(packages), ("sample-old",), "pip 26.3")
-    asked = parse_spec("sample-app")
+    asked = AskedPip(parse_spec("sample-app"), TARGET)
     scans = []
     for package in plan.packages:
         run = scan_planned(
             package,
             plan.installer,
-            asked if package.requested else None,
+            asked,
             config,
             policy,
             "developer",
-            python=TARGET,
             fetcher=fetcher,
             advisories=StaticAdvisories(),
             deadline=NO_DEADLINE,

@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from boomstack.asked import AskedPip
 from boomstack.config import load_config
 from boomstack.ecosystems.pypi.spec import parse_spec
 from boomstack.installers.conflicts import Conflict
@@ -34,13 +35,14 @@ from boomstack.tree_report import (
     NOTHING_TO_INSTALL,
     build_tree_report,
 )
+from tests.fixtures.python_packages import TARGET
 from tests.fixtures.report_sample import TREE_SAMPLE_PATH, tree_sample_report
 from tests.unit.test_report import ROOT, STAGE_STATUSES, TOP_LEVEL
 
 NOW = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
 CONFIG = load_config()
 POLICY = load_policy()
-ASKED = parse_spec("app")
+ASKED = AskedPip(parse_spec("app"), TARGET)
 EXIT_CODES = {"allow": EXIT_ALLOWED, "warn": EXIT_WARN_NOT_CONFIRMED, "block": EXIT_BLOCKED}
 
 
@@ -52,7 +54,7 @@ def planned(name: str, requested: bool = False) -> PlannedPackage:
 
 @functools.cache
 def _unfinished_report(name: str) -> str:
-    run = scan_without_result(planned(name), "it hung", None, CONFIG, POLICY, "developer", now=NOW)
+    run = scan_without_result(planned(name), "it hung", ASKED, CONFIG, POLICY, "developer", now=NOW)
     return json.dumps(build_report(run, CONFIG, POLICY))
 
 
@@ -129,7 +131,7 @@ def test_an_unknown_action_blocks(action):
 
 @pytest.mark.parametrize(("mode", "action"), [("developer", "warn"), ("ci", "block")])
 def test_a_dependency_that_nobody_checked_is_not_allowed(mode, action):
-    run = scan_without_result(planned("lost"), "it hung", None, CONFIG, POLICY, mode, now=NOW)
+    run = scan_without_result(planned("lost"), "it hung", ASKED, CONFIG, POLICY, mode, now=NOW)
     lost = PackageScan(planned("lost"), build_report(run, CONFIG, POLICY))
     report = tree(scanned("app"), lost, mode=mode)
     assert report["decision"]["action"] == action
@@ -187,8 +189,8 @@ def test_a_stricter_decision_stays_what_it_is(action):
 
 
 def test_replaced_versions_are_named():
-    installed = {"one": ("0.8", "0.9"), "other": ("3.0",)}
-    report = tree(scanned("app"), scanned("one"), installed=installed)
+    replaced = {planned("one"): ("0.8", "0.9"), planned("app", requested=True): ()}
+    report = tree(scanned("app"), scanned("one"), replaced=replaced)
     assert report["replaced"] == [{"name": "one", "from": "0.8, 0.9", "to": "1.0"}]
     assert "Replaces:  one 0.8, 0.9 by 1.0\n" in render_text(report)
     nothing = tree(scanned("app"), scanned("one"))
@@ -197,20 +199,18 @@ def test_replaced_versions_are_named():
 
 
 def test_text_shows_only_the_first_of_many():
-    installed = {f"p{number}": ("0.9",) for number in range(40)}
-    scans = [scanned(name) for name in installed]
-    conflicts = [conflict(name, "x") for name in installed]
-    text = render_text(tree(scanned("app"), *scans, installed=installed, conflicts=conflicts))
+    replaced = {planned(f"p{number}"): ("0.9",) for number in range(40)}
+    scans = [scanned(package.name) for package in replaced]
+    conflicts = [conflict(package.name, "x") for package in replaced]
+    text = render_text(tree(scanned("app"), *scans, replaced=replaced, conflicts=conflicts))
     assert text.count(" and x both have the module x") == text.count(" 0.9 by 1.0") < 40
     assert text.count("more (use --json)") == 2
 
 
 def test_names_from_an_environment_are_untrusted():
     hostile = Conflict(planned("one"), "two", "file a\x1b[31m\u202e", 1)
-    installed = {"one": ("1\x1b[2J",)}
-    text = render_text(
-        tree(scanned("app"), scanned("one"), conflicts=[hostile], installed=installed)
-    )
+    replaced = {planned("one"): ("1\x1b[2J",)}
+    text = render_text(tree(scanned("app"), scanned("one"), conflicts=[hostile], replaced=replaced))
     assert "\x1b" not in text
     assert "\u202e" not in text
 

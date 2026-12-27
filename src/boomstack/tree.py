@@ -23,11 +23,10 @@ from urllib3.util.retry import Retry
 
 from .acquisition.fetch import Fetcher
 from .advisories import AdvisoryLookup
+from .asked import Asked
 from .config import Config
 from .deadline import Deadline
-from .ecosystems.pypi.spec import ProjectSpec
-from .ecosystems.pypi.target import PythonTarget
-from .installers.conflicts import Files, files_of
+from .installers.conflicts import Files
 from .installers.plan import InstallPlan, PlannedPackage
 from .models import Mode
 from .policy.engine import Policy
@@ -51,9 +50,8 @@ class PackageScan:
 class _Settings:
     """What is the same for every package of a plan."""
 
-    asked: ProjectSpec
+    asked: Asked
     installer: str
-    python: PythonTarget
     config: Config
     policy: Policy
     mode: Mode
@@ -61,14 +59,10 @@ class _Settings:
     advisories: AdvisoryLookup | None
     now: datetime | None
 
-    def asked_for(self, package: PlannedPackage) -> ProjectSpec | None:
-        return self.asked if package.requested else None
-
 
 def scan_plan(
-    asked: ProjectSpec,
+    asked: Asked,
     plan: InstallPlan,
-    python: PythonTarget,
     config: Config,
     policy: Policy,
     mode: Mode,
@@ -78,14 +72,12 @@ def scan_plan(
     advisories: AdvisoryLookup | None = None,
     now: datetime | None = None,
 ) -> tuple[PackageScan, ...]:
-    """Scan the packages of ``plan``, which pip made for ``asked`` and ``python``, in its order.
+    """Scan the packages of ``plan``, which was made for ``asked``, in its order.
 
     ``done`` is called after each scan, for whoever waits. ``fetcher``, ``advisories`` and ``now``
     are for tests, as in ``run_scan``.
     """
-    settings = _Settings(
-        asked, plan.installer, python, config, policy, mode, fetcher, advisories, now
-    )
+    settings = _Settings(asked, plan.installer, config, policy, mode, fetcher, advisories, now)
     scans: dict[int, PackageScan] = {}
     for index, answer in run_in_workers(
         _scan_one,
@@ -98,10 +90,7 @@ def scan_plan(
     ):
         package = plan.packages[index]
         if isinstance(answer, Failed):
-            asked_for = settings.asked_for(package)
-            run = scan_without_result(
-                package, answer.reason, asked_for, config, policy, mode, now=now
-            )
+            run = scan_without_result(package, answer.reason, asked, config, policy, mode, now=now)
             scans[index] = PackageScan(package, build_report(run, config, policy))
         else:
             scans[index] = PackageScan(package, *answer)
@@ -137,21 +126,22 @@ def _scan_one(
     """The report and the files of ``PackageScan``."""
     config = settings.config
     deadline = Deadline(config.limits.scan_timeout_s, at_most=seconds)
-    fetcher = settings.fetcher or default_fetcher(config, "pip", deadline, _session("index"))
+    fetcher = settings.fetcher or default_fetcher(
+        config, settings.asked.package_manager, deadline, _session("registry")
+    )
     advisories = settings.advisories or default_advisories(config, deadline, _session("advisories"))
     run = scan_planned(
         package,
         settings.installer,
-        settings.asked_for(package),
+        settings.asked,
         config,
         settings.policy,
         settings.mode,
-        python=settings.python,
         fetcher=fetcher,
         advisories=advisories,
         deadline=deadline,
         now=settings.now,
     )
     contents = run.acquisition.contents
-    files = {} if contents is None else files_of(contents)
+    files = {} if contents is None else settings.asked.files_of(contents)
     return build_report(run, config, settings.policy, seconds=seconds), files

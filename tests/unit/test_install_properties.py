@@ -45,7 +45,9 @@ def test_one_package_that_is_not_allowed_stops_all(data):
     scores = st.floats(0, 1, allow_nan=False)
     scans = [scanned(name, action, data.draw(scores)) for name, action in actions.items()]
     pairs = [conflict(name, "zed") for name in chosen if data.draw(st.booleans())]
-    report = tree(*scans, conflicts=pairs, installed=data.draw(environments))
+    before = data.draw(environments)
+    replaced = {scan.package: before.get(scan.package.name, ()) for scan in scans}
+    report = tree(*scans, conflicts=pairs, replaced=replaced)
 
     found = {action if action in ACTIONS else "block" for action in actions.values()}
     if pairs:
@@ -101,11 +103,11 @@ def test_a_plan_that_is_accepted_is_a_safe_one(data):
         )
         place[key] = data.draw(st.one_of(wrong, near))
     try:
-        plan = read_report(json.dumps(entries).encode(), ASKED)
+        plan = read_report(json.dumps(entries).encode(), ASKED.spec)
     except ValueError:
         return
     assert len({package.name for package in plan.packages}) == len(plan.packages)
-    assert [p.name for p in plan.packages if p.requested] in ([], [ASKED.name])
+    assert [p.name for p in plan.packages if p.requested] in ([], [ASKED.spec.name])
     assert not {package.name for package in plan.packages} & set(plan.kept)
     for package in plan.packages:
         assert is_valid_name(package.name)
@@ -123,7 +125,7 @@ def test_a_plan_that_is_accepted_is_a_safe_one(data):
 @given(st.binary(max_size=60))
 def test_bytes_that_are_no_report_are_refused(raw):
     try:
-        read_report(raw, ASKED)
+        read_report(raw, ASKED.spec)
     except (ValueError, RecursionError):
         return
     raise AssertionError("it was accepted")

@@ -13,10 +13,11 @@ import click
 
 from . import audit
 from .acquisition.pipeline import LocalFileError
+from .asked import Asked, AskedPip
 from .config import Config, ConfigError, load_config
 from .ecosystems.errors import PackageNotFound, SpecError, VersionNotFound
-from .ecosystems.pypi.environment import PythonEnvironment, PythonNotUsable, find_environment
-from .ecosystems.pypi.spec import ProjectSpec, parse_spec
+from .ecosystems.pypi.environment import PythonNotUsable, find_environment
+from .ecosystems.pypi.spec import parse_spec
 from .installers import npm as npm_installer
 from .installers.conflicts import find_conflicts
 from .installers.gate import Installer, InstallError, gate
@@ -459,21 +460,22 @@ def install_pip(
         timeout_s = config.limits.pip_timeout_s
         _say(f"Asking pip what {spec} needs ...")
         plan = plan_install(spec, python, environ=os.environ, timeout_s=timeout_s)
-        scans = _scan_with_progress(spec, plan, python, config, policy, mode)
+        asked = AskedPip(spec, python.target)
+        scans = _scan_with_progress(asked, plan, config, policy, mode)
         planned = {package.name for package in plan.packages}
         conflicts = find_conflicts(
             [(scan.package, scan.files) for scan in scans],
             functools.partial(folders.owners, besides=planned),
         )
         report = build_tree_report(
-            spec,
+            asked,
             plan,
             scans,
             config,
             policy,
             mode,
             duration_ms=int((time.perf_counter() - started) * 1000),
-            installed=before,
+            replaced={package: before.get(package.name, ()) for package in plan.packages},
             conflicts=conflicts,
         )
         installer = PipInstaller(plan, scans, python, folders, before, timeout_s, os.environ, _say)
@@ -493,9 +495,8 @@ def install_pip(
 
 
 def _scan_with_progress(
-    spec: ProjectSpec,
+    asked: Asked,
     plan: InstallPlan,
-    python: PythonEnvironment,
     config: Config,
     policy: Policy,
     mode: Mode,
@@ -509,9 +510,7 @@ def _scan_with_progress(
     with click.progressbar(
         length=count, label=label, file=sys.stderr, show_pos=True, show_eta=False
     ) as bar:
-        return scan_plan(
-            spec, plan, python.target, config, policy, mode, done=lambda package: bar.update(1)
-        )
+        return scan_plan(asked, plan, config, policy, mode, done=lambda package: bar.update(1))
 
 
 @click.group()
