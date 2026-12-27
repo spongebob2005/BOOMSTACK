@@ -158,6 +158,8 @@ def _shown(value: Any) -> str | None:
 
 def _summary(plan: NpmPlan, optional: Sequence[str]) -> str:
     count = len(plan.install.packages)
+    if not count:
+        return "no package has changed"
     what = "1 package is" if count == 1 else f"all {count} packages are"
     if optional:
         what = f"npm left out the optional {named(optional)}; all other packages are"

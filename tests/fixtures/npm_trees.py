@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +38,7 @@ def read(
     """The plan if npm answers with ``app-lib`` and ``packages``."""
     packages = {"": {}, "node_modules/app-lib": entry("app-lib"), **packages}
     npm = Npm(Path("npm"), "11.0.0", "prefix", "cache", platform)
-    tree = ResolvedTree(b"{}", "package-lock.json", b"{}", packages, npm)
+    tree = ResolvedTree({}, b"{}", "package-lock.json", b"{}", packages, npm)
     return read_plan(tree, parse_spec(spec), project, registry=REGISTRY)
 
 
@@ -52,3 +53,24 @@ def put(project: Path, packages: dict[str, Any]) -> None:
         write_project(project / place, {"name": name, "version": found.get("version")})
     recorded = {"lockfileVersion": 3, "packages": packages}
     (project / RECORD).write_text(json.dumps(recorded))
+
+
+def replace(project: Path, place: str, version: str) -> None:
+    """Put a new folder there as npm does it: the old one is only deleted after that."""
+    folder = project / place
+    if folder.exists():
+        folder.rename(project.parent / f"old-{len(list(project.parent.iterdir()))}")
+    write_project(folder, {"name": place.rpartition("node_modules/")[2], "version": version})
+
+
+def install_as_npm(
+    project: Path,
+    plan: NpmPlan,
+    change: Callable[[Path, dict[str, Any]], object] = lambda project, record: None,
+) -> None:
+    """Do what npm would do for ``plan``, but ``change`` has a part in it."""
+    for place, package in plan.places.items():
+        replace(project, place, package.version)
+    record = {place: found for place, found in plan.tree.packages.items() if place}
+    change(project, record)
+    (project / RECORD).write_text(json.dumps({"packages": record}))

@@ -378,7 +378,7 @@ def test_sizes_are_limited(monkeypatch):
 
 def test_an_unusable_plan_is_an_install_error(tmp_path, monkeypatch):
     npm = Npm(Path("npm"), "11.0.0", "prefix", "cache", HERE)
-    tree = ResolvedTree(b"{}", "package-lock.json", b"{}", {}, npm)
+    tree = ResolvedTree({}, b"{}", "package-lock.json", b"{}", {}, npm)
     monkeypatch.setattr(npm_plan, "resolve", lambda *_, **__: tree)
     with pytest.raises(InstallError, match="plan for app-lib@latest cannot be used") as failed:
         options = {"registry": REGISTRY, "environ": {}, "timeout_s": 1}

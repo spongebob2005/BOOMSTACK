@@ -8,7 +8,7 @@ import pytest
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.installers.npm_check import confirm, left_out, look_at, would_be_kept
 from tests.fixtures.npm_registry import link_folder, write_project
-from tests.fixtures.npm_trees import RECORD, entry, put, read
+from tests.fixtures.npm_trees import RECORD, entry, install_as_npm, put, read, replace
 
 APP, HELPER, USED = (f"node_modules/{name}" for name in ("app-lib", "helper", "used"))
 OPTIONAL = {"node_modules/maybe": entry("maybe", optional=True)}
@@ -21,24 +21,12 @@ def project(tmp_path):
     return tmp_path / "app"
 
 
-def replace(project, place, version):
-    """As npm does it: the old folder is only deleted when all new ones are there."""
-    folder = project / place
-    if folder.exists():
-        folder.rename(project.parent / f"old-{len(list(project.parent.iterdir()))}")
-    write_project(folder, {"name": place.rpartition("node_modules/")[2], "version": version})
-
-
 def install(project, packages=None, change=lambda project, record: None, spec="app-lib"):
     """What the check says about an install that ``change`` has a part in."""
     packages = {HELPER: entry("helper"), USED: entry("used"), **(packages or {})}
     plan = read(packages, project, spec)
     before = look_at(project, plan)
-    for place, package in plan.places.items():
-        replace(project, place, package.version)
-    record = {place: found for place, found in plan.tree.packages.items() if place}
-    change(project, record)
-    (project / RECORD).write_text(json.dumps({"packages": record}))
+    install_as_npm(project, plan, change)
     return confirm(plan, before, look_at(project, plan))
 
 

@@ -15,8 +15,8 @@ from boomstack.ecosystems.npm.spec import PackageSpec, parse_spec
 from boomstack.installers import npm as npm_installer
 from boomstack.installers import npm_resolve, programs
 from boomstack.installers.gate import InstallError
-from boomstack.installers.npm import Npm, Platform, environment_in, examine, find_npm
-from boomstack.installers.npm_resolve import resolve
+from boomstack.installers.npm import Npm, Platform, environment_in, examine, failure, find_npm
+from boomstack.installers.npm_resolve import read_project, resolve
 from tests.fixtures.npm_registry import (
     HAS_NPM,
     LocalRegistry,
@@ -175,6 +175,22 @@ def test_workspaces_keep_what_they_need(ask, registry, project):
     assert refused.value.kind == "usage"
 
 
+@pytest.mark.parametrize("name", ["package.json", "package-lock.json"])
+@pytest.mark.parametrize("dangling", [False, True])
+def test_a_file_that_the_install_writes_is_no_link(project, tmp_path, name, dangling):
+    target = tmp_path / "elsewhere"
+    if not dangling:
+        target.write_text("{}", encoding="utf-8")
+    (project / name).unlink(missing_ok=True)
+    try:
+        (project / name).symlink_to(target)
+    except OSError:
+        pytest.skip("this account cannot make symbolic links")
+    with pytest.raises(InstallError, match=f"{name} is a link") as refused:
+        read_project(project)
+    assert refused.value.kind == "usage"
+
+
 @needs_npm
 def test_a_project_beside_the_workspaces_is_one_of_its_own(ask, registry, project):
     registry.publish("app-lib", "1.0.0")
@@ -268,7 +284,7 @@ def test_what_npm_says_is_passed_on(ask, registry, spec, message):
 )
 def test_the_reason_npm_gives(output, errors, expected):
     completed = subprocess.CompletedProcess([], 1, output, errors)
-    assert npm_resolve._failure(completed) == expected
+    assert failure(completed) == expected
 
 
 # Without npm

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import functools
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -44,6 +44,20 @@ class PackageScan:
     package: PlannedPackage
     report: dict[str, Any]  # as from ``build_report``
     files: Files = field(default_factory=dict)  # where they go; none if the scan has no result
+
+
+def unverified(scans: Iterable[PackageScan]) -> list[PlannedPackage]:
+    """The packages of which the scan did not read the very file that would be installed."""
+    found = []
+    for scan in scans:
+        planned, read = scan.package, scan.report["package"] or {}
+        if (
+            read.get("integrity_verified") is not True
+            or read.get("integrity") != planned.integrity
+            or (read.get("name"), read.get("version")) != (planned.name, planned.version)
+        ):
+            found.append(planned)
+    return found
 
 
 @dataclass(frozen=True, slots=True)

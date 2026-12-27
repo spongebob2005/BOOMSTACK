@@ -66,6 +66,14 @@ _SAFE_ARGUMENT_RE = re.compile(r"^[A-Za-z0-9@/._~:=+-]+\Z")
 # Python quotes the npm path only when it contains a space, and cmd.exe expands % and ! and
 # reads the rest as operators even then, so a path containing any of these is refused.
 _UNSAFE_PATH_CHARACTERS = frozenset('%!^"&|<>\r\n')
+_NOT_ALLOWED = {
+    "EALLOWGIT": "a source repository",
+    "EALLOWREMOTE": "an address on the web",
+    "EALLOWFILE": "an archive on this computer",
+    "EALLOWDIRECTORY": "a folder on this computer",
+}
+_ERROR_LINE_RE = re.compile(r"npm (?:ERR!|error) (?!code |errno |syscall |A complete log)(.*\S)")
+_MAX_REASON = 300
 _STRONGEST_FIRST = ("sha512", "sha384", "sha256", "sha1")
 
 # npm settings a project or user .npmrc could use to run scripts, install somewhere other than
@@ -93,6 +101,10 @@ _OWN_SETTINGS = {
     # To install a copy of a folder instead of a link, npm 10 and older run its "prepare" script.
     "install_links": "false",
     "update_notifier": "false",
+    # In milliseconds. By itself npm waits for 10 and then 60 seconds before it asks once more, also
+    # if a file has the wrong hash.
+    "fetch_retry_mintimeout": "1000",
+    "fetch_retry_maxtimeout": "10000",
 }
 # npm reads the ``.npmrc`` of the project that it runs in, and only a setting in its environment
 # comes before that. These would change what is installed, or where.
@@ -211,6 +223,19 @@ def safe_argv(npm: str, arguments: Sequence[str]) -> list[str]:
         if not _SAFE_ARGUMENT_RE.match(argument):
             raise InstallError(f"refusing an unsafe npm argument: {argument!r}", "usage")
     return [npm, *arguments]
+
+
+def failure(completed: subprocess.CompletedProcess[bytes]) -> str:
+    """Why npm failed, in its own words. They can quote the registry, so they are untrusted."""
+    try:
+        error = parse_json(completed.stdout)["error"]
+        code, reason = str(error["code"]), str(error["summary"])
+        if code in _NOT_ALLOWED:
+            reason = f"a dependency would come from {_NOT_ALLOWED[code]}. {error['detail']}"
+    except (ValueError, KeyError, TypeError):  # npm 8 and older say it in words only
+        lines = _ERROR_LINE_RE.finditer(completed.stderr.decode("utf-8", "replace"))
+        reason = next((line[1] for line in lines), "")
+    return " ".join(reason.split())[:_MAX_REASON] or f"exit code {completed.returncode}"
 
 
 def npm_environment(environ: Mapping[str, str], project: Path) -> dict[str, str]:

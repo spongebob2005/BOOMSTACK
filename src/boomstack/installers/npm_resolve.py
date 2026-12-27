@@ -34,13 +34,16 @@ from ..ecosystems.npm.spec import PackageSpec, parse_spec
 from ..untrusted import parse_json
 from .gate import InstallError
 from .npm import (
+    LOCKFILE,
     MANIFEST,
     MAX_ANSWER_BYTES,
     MAX_LOCKFILE_BYTES,
     QUESTION_TIMEOUT_S,
+    SHRINKWRAP,
     Npm,
     environment_in,
     examine,
+    failure,
     install_arguments,
     lockfile_name,
     own_environment,
@@ -55,23 +58,16 @@ _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 _MAX_MANIFESTS = 5_000
 _MAX_FOLDERS = 100_000
 _NOT_SEARCHED = frozenset({"node_modules", ".git"})
-_MAX_REASON = 300
 
 _DEPENDENCIES = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 _FOLDER_RE = re.compile(r"file:|[.~]{0,2}[/\\]|[A-Za-z]:[/\\]", re.IGNORECASE)
-_NOT_ALLOWED = {
-    "EALLOWGIT": "a source repository",
-    "EALLOWREMOTE": "an address on the web",
-    "EALLOWFILE": "an archive on this computer",
-    "EALLOWDIRECTORY": "a folder on this computer",
-}
-_ERROR_LINE_RE = re.compile(r"npm (?:ERR!|error) (?!code |errno |syscall |A complete log)(.*\S)")
 
 
 @dataclass(frozen=True, slots=True)
 class ResolvedTree:
     """The files npm would write into the project. Nothing in them was checked."""
 
+    before: Mapping[str, bytes]  # the files of the project that npm made its plan from
     manifest: bytes
     lockfile_name: str
     lockfile: bytes
@@ -98,7 +94,11 @@ def resolve(
             home = Path(name)
             folder = home / "project"
             folder.mkdir()
-            lockfile = _copy_project(project, folder)
+            files = read_project(project)
+            for place, content in files.items():
+                (folder / place).parent.mkdir(parents=True, exist_ok=True)
+                (folder / place).write_bytes(content)
+            lockfile = SHRINKWRAP if SHRINKWRAP in files else LOCKFILE
             found = examine(npm, project, environ, home)
             _require_own_project(project, found, environ, home)
             env = own_environment(environ, project, home)
@@ -113,7 +113,7 @@ def resolve(
         raise InstallError(
             f"npm {found.version} did not say what it would install: {reason}", "tool"
         )
-    return ResolvedTree(manifest, lockfile, raw, lock["packages"], found)
+    return ResolvedTree(files, manifest, lockfile, raw, lock["packages"], found)
 
 
 def _require_own_project(project: Path, npm: Npm, environ: Mapping[str, str], home: Path) -> None:
@@ -150,26 +150,34 @@ def _has_workspaces(folder: Path) -> bool:
     return isinstance(manifest, dict) and bool(manifest.get("workspaces"))
 
 
-def _copy_project(project: Path, folder: Path) -> str:
-    """Copy what npm reads to plan an install; returns the name of the lockfile."""
-    raw = _read(project / MANIFEST, _MAX_MANIFEST_BYTES)
+def read_project(project: Path) -> dict[str, bytes]:
+    """What npm reads to plan an install, by path: the manifest, the lockfile and, if there can be
+    workspaces, their manifests."""
+    files = {MANIFEST: _read_own(project / MANIFEST, _MAX_MANIFEST_BYTES)}
     try:
-        manifest = parse_json(raw)
+        manifest = parse_json(files[MANIFEST])
     except ValueError as exc:
         raise InstallError(f"{MANIFEST} is not valid JSON", "usage") from exc
     if not isinstance(manifest, dict):
         raise InstallError(f"{MANIFEST} is not a JSON object", "usage")
-    (folder / MANIFEST).write_bytes(raw)
     name = lockfile_name(project)
-    if (project / name).is_file():
-        (folder / name).write_bytes(_read(project / name, MAX_LOCKFILE_BYTES))
+    if (project / name).is_symlink() or (project / name).is_file():
+        files[name] = _read_own(project / name, MAX_LOCKFILE_BYTES)
     if _has_own_folders(manifest):
         # Without them npm would take the packages that only a workspace needs out of the lockfile.
         for path in _other_manifests(project):
-            copy = folder / path.relative_to(project)
-            copy.parent.mkdir(parents=True, exist_ok=True)
-            copy.write_bytes(_read(path, _MAX_MANIFEST_BYTES))
-    return name
+            files[path.relative_to(project).as_posix()] = _read(path, _MAX_MANIFEST_BYTES)
+    return files
+
+
+def _read_own(path: Path, limit: int) -> bytes:
+    """For a file that the install writes as well. In a project from a stranger a link could lead
+    to any file of the person."""
+    if path.is_symlink():
+        raise InstallError(
+            f"{path.name} is a link to another file, which is not supported", "usage"
+        )
+    return _read(path, limit)
 
 
 def _has_own_folders(manifest: Mapping[str, Any]) -> bool:
@@ -240,17 +248,4 @@ def _run_npm(
             f"npm did not work out what {spec} needs within {timeout_s} seconds", "tool"
         ) from exc
     if completed.returncode != 0:
-        raise InstallError(f"npm found no way to install {spec}: {_failure(completed)}", "tool")
-
-
-def _failure(completed: subprocess.CompletedProcess[bytes]) -> str:
-    """Why npm failed, in its own words. They can quote the registry, so they are untrusted."""
-    try:
-        error = parse_json(completed.stdout)["error"]
-        code, reason = str(error["code"]), str(error["summary"])
-        if code in _NOT_ALLOWED:
-            reason = f"a dependency would come from {_NOT_ALLOWED[code]}. {error['detail']}"
-    except (ValueError, KeyError, TypeError):  # npm 8 and older say it in words only
-        lines = _ERROR_LINE_RE.finditer(completed.stderr.decode("utf-8", "replace"))
-        reason = next((line[1] for line in lines), "")
-    return " ".join(reason.split())[:_MAX_REASON] or f"exit code {completed.returncode}"
+        raise InstallError(f"npm found no way to install {spec}: {failure(completed)}", "tool")
