@@ -56,6 +56,14 @@ def require_project(project: Path) -> None:
         )
 
 
+def patches_refused() -> InstallError:
+    return InstallError(
+        "the project has patches for its packages (patchedDependencies). They change files after "
+        "the scan, so this is not supported yet",
+        "usage",
+    )
+
+
 def read_own(path: Path, limit: int) -> bytes:
     """For a file that the install writes as well. In a project from a stranger a link could lead
     to any file of the person."""

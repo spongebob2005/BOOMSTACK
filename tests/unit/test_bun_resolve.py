@@ -310,6 +310,8 @@ def test_answers_that_cannot_be_used(answers, project):
     assert "did not say what it would install" in str(answers({"bun.lock": b"{"}))
     assert "404" in str(answers({}, 1, b"error: GET x - 404\n"))
     assert "would also change yarn.lock" in str(answers({"bun.lock": good, "yarn.lock": b""}))
+    # As Bun 1.2 writes the character U+0000.
+    assert "not valid JSON" in str(answers({"bun.lock": good, "package.json": b'{"a": "\\x00"}'}))
     patched = write_lock({}, patchedDependencies={"a@1.0.0": "x"})
     assert "has patches" in str(answers({"bun.lock": patched}))
     ignored = answers({"bun.lock": good}, 0, b"warn: Ignoring lockfile\n")

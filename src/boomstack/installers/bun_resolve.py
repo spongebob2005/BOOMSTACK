@@ -44,6 +44,7 @@ from .node_project import (
     MAX_MANIFEST_BYTES,
     has_own_folders,
     other_manifests,
+    patches_refused,
     read_file,
     read_own,
     require_project,
@@ -117,8 +118,17 @@ def resolve(
         raise InstallError(
             f"Bun {found.version} did not say what it would install: {LOCKFILE}: {exc}", "tool"
         ) from exc
+    try:
+        parse_json(manifest)
+    except ValueError as exc:
+        # Older versions write some characters in a way that JSON does not have.
+        raise InstallError(
+            f"Bun {found.version} would make a {MANIFEST} that is not valid JSON of the one in "
+            "this project",
+            "tool",
+        ) from exc
     if lock.patched:
-        raise _patched()
+        raise patches_refused()
     return ResolvedTree(files, manifest, lockfile, lock, found)
 
 
@@ -133,7 +143,7 @@ def read_project(project: Path) -> dict[str, bytes]:
     if not isinstance(manifest, dict):
         raise InstallError(f"{MANIFEST} is not a JSON object", "usage")
     if manifest.get("patchedDependencies"):
-        raise _patched()
+        raise patches_refused()
     files |= _read_lockfile(project)
     if has_own_folders(manifest):
         for path in other_manifests(project):
@@ -163,14 +173,6 @@ def _read_lockfile(project: Path) -> dict[str, bytes]:
 
 def _is_there(path: Path) -> bool:
     return path.is_symlink() or path.is_file()
-
-
-def _patched() -> InstallError:
-    return InstallError(
-        "the project has patches for its packages (patchedDependencies). They change files after "
-        "the scan, so this is not supported yet",
-        "usage",
-    )
 
 
 def _write_root(folder: Path, workspaces: Any) -> None:
