@@ -141,8 +141,9 @@ yield finding(self, "seen", Severity.CRITICAL, 0.9, [], "last")
 
 def test_a_package_cannot_silence_a_plugin_by_giving_it_too_much_to_find(tmp_path, context):
     run, result = outcome(plugin(tmp_path, FLOOD), context)
-    assert (result.status, result.findings, result.unfinished) == ("ok", 401, True)
-    assert not run.complete  # though the plugin is optional
+    assert (result.status, result.findings, result.unfinished) == ("ok", 41, False)
+    assert "more of the same" in result.detail
+    assert run.complete  # what is missing would not change the decision
     assert {"decides", "last"} <= {f.explanation for f in run.findings}
 
 
@@ -154,8 +155,20 @@ for n in range(200):
     yield finding(self, "seen", Severity.HIGH, 0.8, proof, long)
 """
     run, result = outcome(plugin(tmp_path, body), context)
-    assert (result.status, result.findings, result.unfinished) == ("ok", 200, False)
+    assert (result.status, result.findings, result.unfinished) == ("ok", 20, False)
     assert len(run.findings[0].evidence) == 10
+
+
+def test_a_plugin_with_too_many_signals_leaves_the_scan_incomplete(tmp_path, context):
+    body = """
+for n in range(3000):
+    yield finding(self, f"seen_{n}", Severity.HIGH, 0.1, [], str(n))
+yield finding(self, "strong", Severity.HIGH, 0.8, [], "decides")
+"""
+    run, result = outcome(plugin(tmp_path, body), context)
+    assert (result.status, result.findings, result.unfinished) == ("ok", 70, True)
+    assert not run.complete  # though the plugin is optional
+    assert "decides" in {f.explanation for f in run.findings}
 
 
 def test_an_unknown_severity_is_refused(tmp_path, context):
@@ -417,16 +430,36 @@ def test_a_failing_plugin_is_named_in_the_report(run, tmp_path, benign):
     assert "mandatory plugin my-check failed" in report["risk"]["incomplete_reasons"][0]
 
 
-def test_the_report_says_that_not_all_findings_count(run, tmp_path, benign):
+def test_a_flood_of_one_signal_does_not_hide_one_that_the_policy_blocks(run, tmp_path, benign):
+    body = """
+yield finding(self, "rare", Severity.HIGH, 0.01, [], "blocked by the policy")
+for n in range(5000):
+    yield finding(self, "noise", Severity.HIGH, 0.1, [], str(n))
+"""
+    policy = """
+version = "test"
+[[rule]]
+id = "no-rare"
+when = { signal = "x_my_check.rare" }
+action = "block"
+[[rule]]
+id = "default"
+action = "allow"
+"""
+    run("plugin", "add", write(tmp_path, source(body)), "--yes")
+    result = run("scan", benign, "--json", "--policy", write(tmp_path, policy, "policy.toml"))
+    assert result.exit_code == 4
+    assert json.loads(result.stdout)["decision"]["rule_id"] == "no-rare"
+
+
+def test_the_report_says_that_not_all_findings_are_listed(run, tmp_path, benign):
     run("plugin", "add", write(tmp_path, source(FLOOD.replace("0.9", "0"))), "--yes")
     result = run("scan", benign, "--json")
     assert result.exit_code == 3
     report = json.loads(result.stdout)
-    assert report["risk"]["band"] == "unknown"
+    assert report["risk"]["complete"]
     assert report["risk"]["family_scores"]["x_my_check"] == pytest.approx(0.44)
-    assert report["risk"]["incomplete_reasons"] == [
-        "plugin my-check: it found more than a report holds; the strongest count"
-    ]
+    assert any("Not all findings of the my-check plugin" in n for n in report["limitations"])
 
 
 def test_there_is_no_scan_with_a_plugin_that_was_changed(run, tmp_path, benign, plugin_folder):

@@ -25,7 +25,7 @@ from ..models import Ecosystem, Evidence, EvidenceKind, PluginFinding, Severity
 from ..untrusted import parse_json
 from .api import signal_family
 from .base import AnalysisContext, PartialFindings, SkipPlugin
-from .child import MAX_EVIDENCE, MAX_OF_A_SEVERITY, MAX_TEXT
+from .child import MAX_EVIDENCE, MAX_OF_A_SIGNAL, MAX_SIGNALS, MAX_TEXT
 
 # In isolated mode Python takes no folder and no setting from its surroundings. The import path is
 # that of this process, so that the plugin finds the same BoomStack and the same libraries.
@@ -40,7 +40,7 @@ _ENVIRONMENT = frozenset(
         *("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "USERPROFILE", "TEMP", "TMP"),
     }
 )
-_MAX_FINDINGS = MAX_OF_A_SEVERITY * len(Severity)
+_MAX_FINDINGS = MAX_OF_A_SIGNAL * (MAX_SIGNALS + len(Severity))
 # More than the longest answer that ``child.py`` gives, with every character written as an escape.
 _MAX_ANSWER_BYTES = 128 * 1024 * 1024
 
@@ -75,8 +75,12 @@ class ExternalPlugin:
             usable = [self._finding(item) for item in findings]
         except (KeyError, TypeError, ValueError) as exc:
             raise PluginFailed(f"a finding cannot be used: {exc}") from exc
-        if answer.get("dropped"):
-            raise PartialFindings("it found more than a report holds; the strongest count", usable)
+        if answer.get("more_others"):
+            reason = "it found more kinds of signals than a report holds"
+            raise PartialFindings(reason, usable, decisive=True)
+        if answer.get("more_alike"):
+            reason = "it found more of the same, which changes nothing in the decision"
+            raise PartialFindings(reason, usable, decisive=False)
         return usable
 
     def _ask(self, context: AnalysisContext) -> dict[str, Any]:

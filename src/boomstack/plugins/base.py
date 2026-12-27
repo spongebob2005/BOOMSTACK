@@ -48,13 +48,15 @@ class SkipPlugin(Exception):  # noqa: N818 (a signal, not an error)
 class PartialFindings(Exception):  # noqa: N818 (a signal, not an error)
     """Raised with what a plugin found if that is not all of it (the message says why).
 
-    Whoever made the package can bring this about, so the findings count and the scan is
-    incomplete, even if the plugin is optional.
+    Whoever made the package can bring this about, so the findings count in any case. If those
+    that are missing could change the decision (``decisive``), the scan is incomplete, even if the
+    plugin is optional.
     """
 
-    def __init__(self, reason: str, findings: Sequence[PluginFinding]) -> None:
+    def __init__(self, reason: str, findings: Sequence[PluginFinding], *, decisive: bool) -> None:
         super().__init__(reason)
         self.findings = tuple(findings)
+        self.decisive = decisive
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,7 +89,8 @@ class PluginOutcome:
     duration_ms: int
     findings: int = 0
     detail: str = ""  # why it was skipped, the error, or why its findings are not all
-    # A mandatory check that was not made, or findings that are not all: the scan is incomplete.
+    # A mandatory check that was not made, or missing findings that could change the decision: the
+    # scan is incomplete.
     unfinished: bool = False
     sha256: str | None = None  # of the file of a plugin that the user added
 
@@ -142,11 +145,11 @@ def run_plugins(plugins: Sequence[Plugin], context: AnalysisContext) -> PluginRu
                     _outcome(plugin, started, "skipped", detail, unfinished=plugin.mandatory)
                 )
                 continue
-            partial = ""
+            partial, decisive = "", False
             try:
                 produced = list(plugin.analyse(context))
             except PartialFindings as exc:
-                produced, partial = list(exc.findings), str(exc)
+                produced, partial, decisive = list(exc.findings), str(exc), exc.decisive
             for item in produced:
                 if not isinstance(item, PluginFinding) or item.plugin_id != plugin.id:
                     raise TypeError(f"returned something other than its own findings: {item!r}")
@@ -164,7 +167,7 @@ def run_plugins(plugins: Sequence[Plugin], context: AnalysisContext) -> PluginRu
             continue
         findings.extend(produced)
         outcomes.append(
-            _outcome(plugin, started, "ok", partial, len(produced), unfinished=bool(partial))
+            _outcome(plugin, started, "ok", partial, len(produced), unfinished=decisive)
         )
     complete = not any(o.unfinished for o in outcomes)
     return PluginRun(tuple(findings), tuple(outcomes), complete)

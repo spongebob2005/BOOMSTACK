@@ -93,7 +93,8 @@ one `HIGH` finding with a confidence of 0.8 gives 0.44, which is a Warn by itsel
 |---|---|---|
 | It fails, or takes more than `limits.plugin_timeout_s` (30 s) | The report says so, and the scan goes on | The scan is incomplete, which is a Warn at least |
 | It does not cover the ecosystem, or skips the package | The report says so | The same |
-| It has more than 200 findings of one severity | The most certain count, and the scan is incomplete | The same |
+| It has more than 20 findings with the same signal and severity | The most certain are listed, and the report says so. More of them would not change the decision | The same |
+| It has more than 50 different signals | The strongest count, and the scan is incomplete | The same |
 
 Whoever makes a package can try to make a plugin fail, for example with files that take it very long. Use
 `--mandatory` for a check that you rely on. Rather than one finding for each of many files, report one with a

@@ -718,6 +718,11 @@ def _limitations(run: ScanRun, config: Config, seconds: float) -> list[str]:
             for o in evaluation.plugin_run.outcomes
             if o.status == "skipped"
         )
+        notes.extend(
+            f"Not all findings of the {o.id} plugin are listed: {o.detail}."
+            for o in evaluation.plugin_run.outcomes
+            if o.status == "ok" and o.detail and not o.unfinished
+        )
         # A mandatory one is among the reasons why the scan is incomplete.
         notes.extend(
             f"The {o.id} plugin failed, so its check was not made: {o.detail}."

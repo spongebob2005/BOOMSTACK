@@ -11,6 +11,7 @@ import json
 import os
 import pickle
 import sys
+from collections import Counter
 from collections.abc import Iterable
 from types import ModuleType
 from typing import Any
@@ -20,7 +21,8 @@ from .base import AnalysisContext, SkipPlugin
 
 # The package decides how much a plugin finds, so what is over a limit is left out. It is no error:
 # that would silence the plugin. Texts are cut for the same reason.
-MAX_OF_A_SEVERITY = 200
+MAX_OF_A_SIGNAL = 20  # and of one severity
+MAX_SIGNALS = 50  # counted once for each severity
 MAX_EVIDENCE = 10
 MAX_TEXT = 500
 _MODULE = "boomstack_added_plugin"
@@ -48,39 +50,48 @@ def run_source(source: bytes, plugin_id: str, context: AnalysisContext) -> dict[
         sys.modules[_MODULE] = module  # where dataclasses and the like look for it
         exec(compile(source, f"{plugin_id}.py", "exec"), module.__dict__)  # noqa: S102
         produced = module.Plugin().analyse(context)
-        findings, dropped = _strongest(produced)
-        return {"findings": [_as_json(item) for item in findings], "dropped": dropped}
+        findings, alike, others = _strongest(produced)
+        return {
+            "findings": [_as_json(item) for item in findings],
+            "more_alike": alike,
+            "more_others": others,
+        }
     except SkipPlugin as exc:
         return {"skipped": _short(str(exc))}
     except BaseException as exc:  # noqa: BLE001 - also sys.exit(), which would look like an answer
         return {"error": _short(f"{type(exc).__name__}: {exc}")}
 
 
-def _strongest(produced: Iterable[Any]) -> tuple[list[PluginFinding], int]:
-    """The findings to report, and how many were left out.
+def _strongest(produced: Iterable[Any]) -> tuple[list[PluginFinding], int, int]:
+    """The findings to report, how many more there were like them, and how many of other signals.
 
-    Of each severity, the most certain ones are kept. The one that decides the score is therefore
-    always among them, whatever weights are configured.
+    The score needs the strongest finding, and a policy can name any signal. So the most certain
+    findings of each signal and severity are kept, and more of the same would change nothing.
+    Signals over the limit share the room of one. The strongest finding is kept even then, but one
+    that a policy names could be missing.
     """
-    kept: dict[Severity, list[PluginFinding]] = {severity: [] for severity in Severity}
-    dropped = 0
+    kept: dict[tuple[str | None, Severity], list[PluginFinding]] = {}
+    cut: Counter[bool] = Counter()  # by whether it was among the signals over the limit
     for item in produced:
         if not isinstance(item, PluginFinding):
             raise TypeError(f"returned something other than a finding: {item!r}")
-        same = kept[Severity(item.severity)]
+        key = (item.signal_id, Severity(item.severity))
+        if key not in kept and len(kept) >= MAX_SIGNALS:
+            key = (None, key[1])
+        same = kept.setdefault(key, [])
         same.append(item)
-        if len(same) >= 2 * MAX_OF_A_SEVERITY:
-            dropped += _cut(same)
-    dropped += sum(_cut(same) for same in kept.values())
-    return [item for same in kept.values() for item in same], dropped
+        if len(same) >= 2 * MAX_OF_A_SIGNAL:
+            cut[key[0] is None] += _cut(same)
+    for key, same in kept.items():
+        cut[key[0] is None] += _cut(same)
+    return [item for same in kept.values() for item in same], cut[False], cut[True]
 
 
 def _cut(findings: list[PluginFinding]) -> int:
-    over = len(findings) - MAX_OF_A_SEVERITY
-    if over <= 0:
-        return 0
-    findings.sort(key=lambda item: -item.confidence)
-    del findings[MAX_OF_A_SEVERITY:]
+    over = max(0, len(findings) - MAX_OF_A_SIGNAL)
+    if over:
+        findings.sort(key=lambda item: -item.confidence)
+        del findings[MAX_OF_A_SIGNAL:]
     return over
 
 
