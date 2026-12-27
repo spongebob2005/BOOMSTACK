@@ -150,41 +150,6 @@ def test_git_is_never_started_by_an_npm_without_a_setting_for_it(ask, registry, 
 
 
 @needs_npm
-@pytest.mark.parametrize("source", ["file:../../secret", "file:../../secret.tgz"])
-def test_a_package_cannot_bring_files_of_this_computer(ask, registry, source):
-    registry.publish("app-lib", "1.0.0", dependencies={"helper": source})
-    # npm without the setting looks for the archive, but in the temporary folder.
-    reason = r"come from an? (folder|archive) on this computer|boomstack-.*secret\.tgz"
-    with pytest.raises(InstallError, match=reason):
-        ask("app-lib")
-
-
-@pytest.mark.parametrize(
-    ("source", "message"),
-    [
-        ("file:../../secret", "come from a folder on this computer"),
-        ("file:../../secret.tgz", "come from an archive on this computer"),
-        ("git+https://example.invalid/helper.git", "come from a source repository"),
-        ("https://example.invalid/helper.tgz", "come from an address on the web"),
-    ],
-)
-def test_registry_packages_cannot_declare_dependencies_from_elsewhere(source, message):
-    packages = {
-        "node_modules/app-lib": {"dependencies": {"helper": source}},
-    }
-    with pytest.raises(InstallError, match=message):
-        npm_resolve._reject_unsupported_dependencies(packages)
-
-
-def test_local_dependencies_of_the_project_are_not_rejected():
-    packages = {
-        "": {"dependencies": {"own": "file:own"}},
-        "parts/one": {"dependencies": {"helper": "file:../helper"}},
-    }
-    npm_resolve._reject_unsupported_dependencies(packages)
-
-
-@needs_npm
 def test_workspaces_keep_what_they_need(ask, registry, project):
     for name in ("app-lib", "helper", "local-helper"):
         registry.publish(name, "1.0.0")

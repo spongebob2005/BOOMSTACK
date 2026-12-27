@@ -21,7 +21,6 @@ npm keeps what it downloads in its usual cache and checks it against the hashes 
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import tempfile
 from collections.abc import Mapping
@@ -34,8 +33,6 @@ from ..ecosystems.npm.spec import PackageSpec, parse_spec
 from ..untrusted import parse_json
 from .gate import InstallError
 from .node_project import (
-    DEPENDENCIES,
-    FOLDER_RE,
     MANIFEST,
     MAX_MANIFEST_BYTES,
     has_own_folders,
@@ -62,9 +59,6 @@ from .npm import (
     safe_argv,
 )
 from .programs import run_captured
-
-_REPOSITORY_SPEC_RE = re.compile(r"git[+:@]|ssh:|(?:github|gitlab|bitbucket|gist):", re.IGNORECASE)
-_REMOTE_SPEC_RE = re.compile(r"https?://", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,38 +111,7 @@ def resolve(
         raise InstallError(
             f"npm {found.version} did not say what it would install: {reason}", "tool"
         )
-    _reject_unsupported_dependencies(lock["packages"])
     return ResolvedTree(files, manifest, lockfile, raw, lock["packages"], found)
-
-
-def _reject_unsupported_dependencies(packages: Mapping[str, Any]) -> None:
-    """A package from the registry cannot bring in dependencies from somewhere else."""
-    for place, entry in packages.items():
-        if (
-            "node_modules" not in place.lower().split("/")
-            or not isinstance(entry, dict)
-            or entry.get("link") is True
-        ):
-            continue
-        for section in DEPENDENCIES:
-            dependencies = entry.get(section)
-            if not isinstance(dependencies, dict):
-                continue
-            for source in dependencies.values():
-                if not isinstance(source, str):
-                    continue
-                if FOLDER_RE.match(source):
-                    suffix = source.partition("?")[0].partition("#")[0].lower()
-                    kind = "archive" if suffix.endswith((".tgz", ".tar", ".tar.gz")) else "folder"
-                    raise InstallError(
-                        f"a dependency would come from {'an' if kind == 'archive' else 'a'} "
-                        f"{kind} on this computer",
-                        "tool",
-                    )
-                if _REPOSITORY_SPEC_RE.match(source):
-                    raise InstallError("a dependency would come from a source repository", "tool")
-                if _REMOTE_SPEC_RE.match(source):
-                    raise InstallError("a dependency would come from an address on the web", "tool")
 
 
 def _require_own_project(project: Path, npm: Npm, environ: Mapping[str, str], home: Path) -> None:

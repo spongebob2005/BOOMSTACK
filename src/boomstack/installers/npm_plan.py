@@ -13,7 +13,8 @@ is not known for certain to be in place, or to stay out, belongs to it.
   these are follows from ``bundleDependencies``, as it does for npm. An entry that only calls itself
   bundled would be downloaded.
 * **Everything else** has to be one file of the registry with a hash. A repository, an address or a
-  folder can hold something else tomorrow, so an install that would add one is refused.
+  folder can hold something else tomorrow, so an install that would add one is refused. Only the
+  project itself can ask for a link to one of its folders.
 
 The lockfile can come from a stranger's project and repeats what packages say about themselves.
 """
@@ -123,6 +124,9 @@ def read_plan(tree: ResolvedTree, spec: PackageSpec, project: Path, *, registry:
             if old not in (None, found[1]):
                 replaced.setdefault(found, []).append(old)
 
+    new_links = {link for link in links if not _was_linked(entries[link], before.get(link))}
+    _require_no_folder_for_packages(entries, new_links)
+
     packages = {}
     for (name, version, url, integrity), folders in planned.items():
         package = PlannedPackage(
@@ -221,6 +225,41 @@ def _is_known_link(entry: Entry, entries: Mapping[str, Entry]) -> bool:
     if target in entries:
         return not entries[target].get("link")
     return is_inside_project(target.split("/"))
+
+
+def _was_linked(entry: Entry, old: Any) -> bool:
+    """Whether npm recorded this link before. The folder it leads to need not exist."""
+    return isinstance(old, dict) and all(
+        old.get(key) == entry.get(key) for key in ("link", "resolved")
+    )
+
+
+def _require_no_folder_for_packages(entries: Mapping[str, Entry], links: set[str]) -> None:
+    """Raises ``ValueError`` if a package asks for one of ``links`` by the path of a folder.
+
+    Such a path can lead into the project. Recent versions of npm refuse it, older ones link.
+    """
+    if not links:
+        return
+    for place, entry in entries.items():
+        for need in links.intersection(_needs(place, entries)):
+            name = need.rpartition(f"{MODULES}/")[2]
+            for section in _NEEDS:
+                source = table(entry.get(section)).get(name)
+                if source is not None and _is_path(source):
+                    label = _label(place, entry)
+                    raise ValueError(f"{label} needs {name} from {shown(source)}, a folder")
+
+
+def _is_path(source: Any) -> bool:
+    """Whether npm could take it for a path, which need not start like one: "a/../../b" is one."""
+    if not isinstance(source, str):
+        return True
+    source = source.strip().lower()
+    if source.startswith("npm:"):  # an alias, such as "npm:@team/lib@1"
+        return False
+    # No version, range or tag has one of these characters.
+    return source.startswith(".") or any(character in source for character in "/\\:")
 
 
 # In place

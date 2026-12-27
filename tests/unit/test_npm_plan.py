@@ -294,6 +294,65 @@ def test_other_links_are_refused(target):
         read({"node_modules/one": {"resolved": target, "link": True}})
 
 
+@pytest.mark.parametrize("section", ["dependencies", "optionalDependencies", "peerDependencies"])
+@pytest.mark.parametrize(
+    "source",
+    [
+        "file:../../own",
+        "FILE:own",
+        " ../../own",
+        "..",
+        " ..",
+        "a/../../../own",
+        "a\\..\\own",
+        "C:own",
+        1,
+    ],
+)
+def test_a_package_cannot_ask_for_a_folder(tmp_path, section, source):
+    packages = {
+        "node_modules/one": entry("one", **{section: {"two": source}}),
+        "node_modules/two": {"resolved": "own", "link": True},
+    }
+    with pytest.raises(ValueError, match=r"one@1\.0\.0 needs two from .*, a folder"):
+        read(packages, tmp_path)
+    # The project had it before, and npm links to a folder that does not exist as well.
+    put(tmp_path, packages)
+    shutil.rmtree(tmp_path / "node_modules" / "two")
+    assert labels(read(packages, tmp_path)) == ["app-lib@1.0.0"]
+    packages["node_modules/two"] = {"resolved": "other", "link": True}
+    with pytest.raises(ValueError, match="a folder"):
+        read(packages, tmp_path)
+
+
+def test_a_bundled_package_cannot_ask_for_a_folder():
+    packages = {
+        "node_modules/outer": entry("outer", bundleDependencies=["one"]),
+        "node_modules/outer/node_modules/one": {
+            "version": "1.0.0",
+            "inBundle": True,
+            "dependencies": {"two": "file:../../../../own"},
+        },
+        "node_modules/two": {"resolved": "own", "link": True},
+    }
+    with pytest.raises(ValueError, match=r"one@1\.0\.0 needs two from"):
+        read(packages)
+
+
+@pytest.mark.parametrize(
+    "source", ["^1.0.0", "1 - 2 || >=3.0.0-rc.1+x", "latest", "", "npm:@a/b@1", "NPM:b@1"]
+)
+def test_a_package_can_use_a_workspace(source):
+    packages = {
+        "node_modules/one": entry("one", dependencies={"two": source}),
+        "node_modules/two": {"resolved": "parts/two", "link": True},
+        # The project can ask for its own folders in any way.
+        "parts/two": {"version": "1.0.0", "dependencies": {"three": "file:../three"}},
+        "node_modules/three": {"resolved": "parts/three", "link": True},
+    }
+    assert labels(read(packages)) == ["app-lib@1.0.0", "one@1.0.0"]
+
+
 # What was asked for
 
 
@@ -538,3 +597,22 @@ def test_npm_installs_what_is_planned(world, tmp_path, prepare):
             package.integrity,
         )
     assert len(plan.install.elsewhere) == 2
+
+
+@pytest.mark.parametrize("source", ["file:../../own", "a/../../../own", "file:../../own.tgz"])
+def test_npm_plans_no_files_of_this_computer(world, tmp_path, source):
+    registry, environ = world
+    registry.publish("asks", "1.0.0", dependencies={"helper": source})
+    project = write_project(tmp_path / "app", {"name": "app"})
+    write_project(project / "own", {"name": "helper", "version": "1.0.0"})
+    # An npm without a setting for it looks for the archive, but in the temporary folder.
+    reason = r"from .*, a folder|from an? (folder|archive) on this|boomstack-.*own\.tgz"
+    with pytest.raises(InstallError, match=reason):
+        plan_install(
+            parse_spec("asks"),
+            project,
+            find_npm(project, environ),
+            registry=registry.url,
+            environ=environ,
+            timeout_s=60,
+        )

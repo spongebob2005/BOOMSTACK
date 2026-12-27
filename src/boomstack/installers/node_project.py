@@ -28,10 +28,10 @@ _MAX_FOLDERS = 100_000
 _NOT_SEARCHED = frozenset({MODULES, ".git"})
 _MAX_SHOWN = 200
 
-DEPENDENCIES = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+_DEPENDENCIES = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 _URL_RE = re.compile(r"[A-Za-z0-9@/._~%+:-]{1,2000}\.tgz")
 _REPOSITORY_RE = re.compile(r"git[+:@]|ssh:|(?:github|gitlab|bitbucket|gist):", re.IGNORECASE)
-FOLDER_RE = re.compile(r"file:|[.~]{0,2}[/\\]|[A-Za-z]:[/\\]", re.IGNORECASE)
+_FOLDER_RE = re.compile(r"file:|[.~]{0,2}[/\\]|[A-Za-z]:[/\\]", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,9 +77,9 @@ def read_file(path: Path, limit: int) -> bytes:
 def has_own_folders(manifest: Mapping[str, Any]) -> bool:
     if manifest.get("workspaces"):
         return True
-    sections = (manifest.get(section) for section in DEPENDENCIES)
+    sections = (manifest.get(section) for section in _DEPENDENCIES)
     return any(
-        isinstance(wanted, str) and FOLDER_RE.match(wanted.strip())
+        isinstance(wanted, str) and _FOLDER_RE.match(wanted.strip())
         for section in sections
         if isinstance(section, dict)
         for wanted in section.values()
