@@ -1,4 +1,5 @@
-"""Find behaviour in JavaScript source with a syntax tree, so comments never count as code.
+"""Find behaviour in JavaScript and TypeScript source with a syntax tree, so that comments never
+count as code.
 
 tree-sitter is error tolerant: a file with syntax errors still gives a tree. Such a tree can take
 code for a string or a comment, so the file gets a regex pass over its text as well, and
@@ -13,6 +14,12 @@ written would let one escape hide a module, a path or an address. Calls are reco
 function is reached (``eval``, ``globalThis.eval``, ``globalThis['eval']``), since obfuscators
 reach functions indirectly.
 
+Types are walked like code. Skipping them would be quieter, but then whatever the parser takes for a
+type and the runtime does not would be hidden.
+
+Bun has functions of its own that Node lacks, and it lets a comment choose the function that JSX
+calls and the module it comes from. Both only count in a scan for Bun.
+
 At the deadline of the scan the analysis of a file stops and gives what it has found so far.
 
 Observations keep their line number and a short excerpt of the source line. The source is
@@ -21,12 +28,14 @@ untrusted text; it is never evaluated.
 
 from __future__ import annotations
 
+import posixpath
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Set
 from contextlib import suppress
 from dataclasses import dataclass, field
 
 import tree_sitter_javascript
+import tree_sitter_typescript
 from tree_sitter import Language, Node
 
 from ..deadline import NO_DEADLINE, Deadline, OutOfTime
@@ -105,6 +114,7 @@ _KIND_CAPABILITIES: Mapping[str, Capability] = {
     **SIGN_CAPABILITIES,
 }
 _STARTS_PROGRAM = frozenset({"exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync"})
+_STARTS_IN_BUN = _STARTS_PROGRAM | {"$"}  # $`command` is a shell
 _SOCKET_MODULES = frozenset({"net", "tls"})
 _SHELL_RE = re.compile(
     r"(?:/(?:usr/)?bin/)?(?:ba|z|da)?sh|(?:cmd|powershell)(?:\.exe)?", re.IGNORECASE
@@ -128,14 +138,40 @@ _BINDING_MODULES = {
 _GLOBAL_OBJECTS = frozenset({"globalThis", "global", "window", "self"})
 # More than the names of the objects that are looked for have, such as globalThis.process.
 _MAX_OBJECT_PARTS = 4
+# What the functions of Bun do, as the module of Node that does the same. An object that is loaded
+# as a whole can start programs, so that is what it counts as.
+_BUN_MODULES: Mapping[str, str] = {
+    **dict.fromkeys(
+        ("$", "spawn", "spawnSync", "Terminal", "openInEditor", "cron", "FFI"), "child_process"
+    ),
+    **dict.fromkeys(("connect", "listen"), "net"),
+    "udpSocket": "dgram",
+    **dict.fromkeys(("fetch", "serve", "s3", "S3Client"), "http"),
+    **dict.fromkeys(("file", "write", "mmap"), "fs"),
+    **dict.fromkeys(("gunzipSync", "inflateSync", "zstdDecompress", "zstdDecompressSync"), "zlib"),
+}
+_BUN_OBJECTS = frozenset({"Bun", "bun"})  # the global one, and the module
+_BUN_NATIVE = "bun:ffi"  # calls native libraries, and compiles C to run it
+_JSX = frozenset({"jsx_element", "jsx_self_closing_element"})
+_JSX_MODULES = ("", "/jsx-runtime", "/jsx-dev-runtime")  # of the package that gives the functions
+_JSX_PRAGMA_RE = re.compile(r"@jsx(ImportSource|Frag|)[^\S\n]++([^\s*]++(?:\*(?!/)[^\s*]*+)*+)")
 _LOADERS = frozenset({"require", "_load", "getBuiltinModule"})
 _FORKS = "child_process"  # the module whose fork() runs a file
 # Loading one of these gives the object that code otherwise reaches by this name.
-_OBJECT_MODULES = frozenset({"process", "os", "vm"})
+_OBJECT_MODULES = frozenset({"process", "os", "vm", "bun"})
 # In a call, these can hardly be anything but the name of a module, whatever the function that
 # gets it is called: bundlers and obfuscators rename require.
 _ONLY_MODULE_NAMES = frozenset({"child_process", "node:child_process"})
 _FUNCTION_LITERALS = frozenset({"arrow_function", "function_expression", "generator_function"})
+# "a.b", which is a nested_identifier in the TypeScript declaration "import e = globalThis.eval".
+_MEMBERS = frozenset({"member_expression", "subscript_expression", "nested_identifier"})
+# Where it shows which parts of a module are taken.
+_SHOWS_PARTS = _MEMBERS | {"variable_declarator"}
+_OPERATIONS = frozenset({"await_expression", "binary_expression", "unary_expression"})
+# "x as T", "x satisfies T", "x!" and "f<T>" are x and f at run time.
+_TYPED = frozenset(
+    {"as_expression", "satisfies_expression", "non_null_expression", "instantiation_expression"}
+)
 _BYTE_ESCAPE_RE = re.compile(r"\\x([0-9A-Fa-f]{2})")
 # Obfuscators hide words as byte escapes ("\x63\x6f\x6e..."). Lookup tables and regex ranges use
 # escapes for accented or control characters instead, so only escapes of letters and digits count.
@@ -207,7 +243,27 @@ def decode_escapes(text: str) -> str:
     return _ESCAPE_RE.sub(lambda m: _unescape(m.group(0)), text)
 
 
-_PARSER = SourceParser(Language(tree_sitter_javascript.language()))
+JAVASCRIPT = SourceParser(Language(tree_sitter_javascript.language()))  # with JSX
+TYPESCRIPT = SourceParser(Language(tree_sitter_typescript.language_typescript()))
+TSX = SourceParser(Language(tree_sitter_typescript.language_tsx()))  # does not know "<T>x"
+_GRAMMARS = {
+    **dict.fromkeys((".js", ".cjs", ".mjs", ".jsx"), JAVASCRIPT),
+    **dict.fromkeys((".ts", ".mts", ".cts"), TYPESCRIPT),
+    ".tsx": TSX,
+}
+
+
+def _grammars_for(path: str, for_bun: bool) -> tuple[SourceParser, ...]:
+    """The grammars for a file by its extension; the first one that fits is the right one.
+
+    Without a known extension a file is JavaScript for Node and TypeScript for Bun. In a scan for
+    Bun it can be run by either, as commands can ask for node. Code that is valid in both languages
+    does the same in both.
+    """
+    known = _GRAMMARS.get(posixpath.splitext(path)[1].lower())
+    if known:
+        return (known,)
+    return (JAVASCRIPT, TSX, TYPESCRIPT) if for_bun else (JAVASCRIPT,)
 
 
 @dataclass(slots=True)
@@ -215,6 +271,7 @@ class FileAnalysis:
     path: str
     method: str  # "ast" or "regex"
     had_errors: bool = False  # the tree may take code for something else
+    invalid: bool = False  # by the rules of the grammar it was read with
     observations: list[Observation] = field(default_factory=list)
     relative_requires: list[str] = field(default_factory=list)  # "./x", "../y", "."
     package_requires: list[str] = field(default_factory=list)  # "name", "@scope/name/sub"
@@ -291,29 +348,42 @@ def normalise_module(name: str) -> str:
 
 
 def analyse_js(
-    path: str, source: str, *, use_tree: bool = True, deadline: Deadline = NO_DEADLINE
+    path: str,
+    source: str,
+    *,
+    use_tree: bool = True,
+    deadline: Deadline = NO_DEADLINE,
+    for_bun: bool = False,
 ) -> FileAnalysis:
     if use_tree:
-        result = FileAnalysis(path, "ast")
+        read = []
         try:
-            with suppress(OutOfTime):  # what was found before is kept
-                _analyse_tree(result, source, deadline)
-                if result.had_errors:
-                    _add_regex_pass(result, source, deadline)
+            for grammar in _grammars_for(path, for_bun):
+                result = FileAnalysis(path, "ast")
+                read.append(result)
+                with suppress(OutOfTime):  # what was found before is kept
+                    _analyse_tree(result, source, deadline, grammar, for_bun)
+                if deadline.expired or not result.invalid:
+                    break
+            else:
+                result = read[0]
+            if result.had_errors:
+                with suppress(OutOfTime):
+                    _add_regex_pass(result, source, deadline, for_bun)
             return result.finish()
         except (RecursionError, MemoryError, ValueError):
             pass
     result = FileAnalysis(path, "regex")
     with suppress(OutOfTime):
-        _analyse_regex(result, source, deadline)
+        _analyse_regex(result, source, deadline, for_bun)
     return result.finish()
 
 
-def _add_regex_pass(result: FileAnalysis, source: str, deadline: Deadline) -> None:
+def _add_regex_pass(result: FileAnalysis, source: str, deadline: Deadline, for_bun: bool) -> None:
     """Add what the text shows and the tree does not."""
     found = FileAnalysis(result.path, "regex")
     try:
-        _analyse_regex(found, source, deadline)
+        _analyse_regex(found, source, deadline, for_bun)
     finally:
         known = {(o.kind, o.line, o.detail) for o in result.observations}
         for o in found.observations:
@@ -335,7 +405,21 @@ def _as_node_reads(source: str) -> str:
     return _LONE_CARRIAGE_RETURN_RE.sub("\n", source.translate(_ODD_SPACES))
 
 
-_AMBIGUOUS = frozenset({"<", "await", "yield", "regex_flags"})
+# In TypeScript these only are what the parser takes them for if one word is on the line of its
+# neighbour: the first word of a declaration on that of the next, the others on that of the last.
+_DECLARING = frozenset(
+    {"abstract", "declare", "global", "interface", "module", "namespace", "type"}
+)
+_FOLLOWING = frozenset({"as", "satisfies", "!", "["})
+_ON_ONE_LINE: Mapping[str, Set[str]] = {
+    **dict.fromkeys(
+        ("abstract_class_declaration", "ambient_declaration", "interface_declaration"), _DECLARING
+    ),
+    **dict.fromkeys(("internal_module", "module", "type_alias_declaration"), _DECLARING),
+    **dict.fromkeys(("array_type", "as_expression", "lookup_type"), _FOLLOWING),
+    **dict.fromkeys(("non_null_expression", "satisfies_expression"), _FOLLOWING),
+}
+_AMBIGUOUS = _ON_ONE_LINE.keys() | {"<", ">", ">>", ">>>", "await", "yield", "regex"}
 
 
 def _is_ambiguous(source: bytes, node: Node) -> bool:
@@ -345,15 +429,31 @@ def _is_ambiguous(source: bytes, node: Node) -> bool:
     "await" and "yield" can be ordinary names in a script; "/" then divides and "<" compares, where
     the parser sees a regular expression or an element. Either way a backtick or a slash decides
     which part of the file is code. And the parser takes a word for the flags of a regular
-    expression even with a comment between them. Published packages have no use for any of this.
+    expression even with a comment between them. In TypeScript, "a<b>/c/d" divides, where the parser
+    sees a comparison with a regular expression. And "interface" or "x as" at the end of a line is
+    no type: what follows is code. Published packages have no use for any of this.
     """
+    if node.type in _ON_ONE_LINE:
+        return _is_split(node, _ON_ONE_LINE[node.type])
     if node.type == "<":
         return source.startswith(b"<!--", node.start_byte)
-    if node.type == "regex_flags":
-        before = node.prev_sibling
-        return before is not None and before.type == "comment"
+    if node.type == "regex":
+        return any(c.type == "comment" for c in node.children)
     following = _SPACES_AND_COMMENTS_RE.match(source, node.end_byte).end()
-    return source[following : following + 1] in (b"/", b"<")
+    return source[following : following + 1] in ((b"/",) if ">" in node.type else (b"/", b"<"))
+
+
+def _is_split(node: Node, words: Set[str]) -> bool:
+    """Whether the line ends between one of ``words`` and the part of ``node`` it belongs to.
+
+    Also within a comment, which the parser does not count as the end of a line.
+    """
+    parts = [c for c in node.children if c.type != "comment"]
+    for index, part in enumerate(parts):
+        if part.type in words and part.child_count == 0:
+            pair = parts[index : index + 2] if words is _DECLARING else parts[index - 1 : index + 1]
+            return len(pair) == 2 and pair[0].end_point.row != pair[1].start_point.row
+    return False
 
 
 def _name(source: bytes, node: Node | None) -> str:
@@ -429,15 +529,30 @@ def _first_argument(call: Node) -> Node | None:
 
 
 def _unwrap(node: Node | None) -> Node | None:
-    """``(x)``, ``(0, x)`` and ``(y = x)`` evaluate to ``x``."""
+    """``(x)``, ``(0, x)`` and ``(y = x)`` evaluate to ``x``, and so does ``x`` with a type."""
     while node is not None:
-        if node.type in ("parenthesized_expression", "sequence_expression"):
+        if node.type in _TYPED:
+            node = next(iter(_operands(node)), None)
+        elif node.type in ("parenthesized_expression", "sequence_expression", "type_assertion"):
             inner = _operands(node)
             node = inner[-1] if inner else None
         elif node.type == "assignment_expression":
             node = node.child_by_field_name("right")
         else:
             break
+    return node
+
+
+def _last_operand(node: Node | None) -> Node | None:
+    """What a call or a "." after ``node`` applies to.
+
+    The parser reads "a / b!(c)" as "(a / b)!(c)", but it is b that gets called.
+    """
+    if node is None or node.type != "non_null_expression":
+        return node
+    node = next(iter(_operands(node)), None)
+    while node is not None and node.type in _OPERATIONS:
+        node = next(reversed(_operands(node)), None)
     return node
 
 
@@ -448,7 +563,7 @@ def _member_name(source: bytes, node: Node | None) -> str | None:
         return None
     if node.type == "identifier":
         return _name(source, node)
-    if node.type == "member_expression":
+    if node.type in ("member_expression", "nested_identifier"):
         return _name(source, node.child_by_field_name("property"))
     if node.type == "subscript_expression":
         return _string_value(source, node.child_by_field_name("index"))
@@ -457,8 +572,8 @@ def _member_name(source: bytes, node: Node | None) -> str | None:
 
 def _object_of(node: Node | None) -> Node | None:
     node = _unwrap(node)
-    if node is not None and node.type in ("member_expression", "subscript_expression"):
-        return node.child_by_field_name("object")
+    if node is not None and node.type in _MEMBERS:
+        return _last_operand(node.child_by_field_name("object"))
     return None
 
 
@@ -474,9 +589,9 @@ def _object_name(source: bytes, node: Node | None) -> str:
         node = _unwrap(node)
         if node is None:
             return ""
-        if node.type in ("member_expression", "subscript_expression"):
+        if node.type in _MEMBERS:
             names.append(_member_name(source, node) or "")
-            node = node.child_by_field_name("object")
+            node = _last_operand(node.child_by_field_name("object"))
             continue
         if node.type == "identifier":
             names.append(_name(source, node))
@@ -494,7 +609,7 @@ def _object_name(source: bytes, node: Node | None) -> str:
 
 
 def _callee(call: Node) -> Node | None:
-    return call.child_by_field_name("function")
+    return _last_operand(call.child_by_field_name("function"))
 
 
 def _is_loader(source: bytes, function: Node | None) -> bool:
@@ -510,6 +625,8 @@ def _is_loader(source: bytes, function: Node | None) -> bool:
     if function.type == "call_expression":
         return _member_name(source, _callee(function)) == "createRequire"
     name = _member_name(source, function)
+    if name == "import":  # in a decorator the parser takes the word for a name
+        return function.type == "identifier"
     return name in _LOADERS and (name != "_load" or _object_of(function) is not None)
 
 
@@ -542,7 +659,7 @@ def _is_received(source: bytes, node: Node | None) -> bool:
                 return True
             if name == "parse" and _object_name(source, node) == "JSON":
                 return True
-        elif node.type in ("member_expression", "subscript_expression"):
+        elif node.type in _MEMBERS:
             if _member_name(source, node) in _CONTENT_NAMES:
                 return True
             node = _object_of(node)
@@ -565,6 +682,9 @@ def _runs_eval(source: bytes, name: str | None, function: Node) -> bool:
 def _command_texts(source: bytes, call: Node) -> Iterator[str]:
     """The strings in the arguments of a call, and in lists among them."""
     arguments = call.child_by_field_name("arguments")
+    if arguments is not None and arguments.type == "template_string":  # f`text`
+        yield decode_escapes(_string_content(source, arguments))
+        return
     for argument in _operands(arguments) if arguments is not None else ():
         for node in _operands(argument) if argument.type == "array" else (argument,):
             if node.type in ("string", "template_string"):
@@ -588,11 +708,18 @@ def _makes_functions(source: bytes, name: str | None, function: Node | None) -> 
     )
 
 
-def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: int = 0) -> None:
+def _analyse_tree(
+    result: FileAnalysis,
+    code: str,
+    deadline: Deadline,
+    grammar: SourceParser,
+    for_bun: bool,
+    depth: int = 0,
+) -> None:
     code = _as_node_reads(code)
     source = code.encode("utf-8", "replace")
-    root = _PARSER.parse(source, deadline).root_node
-    result.had_errors = root.has_error
+    root = grammar.parse(source, deadline).root_node
+    result.had_errors = result.invalid = root.has_error
     excerpts = Excerpts(code)
     has_escapes = _ESCAPED_ASCII_RE.search(code) is not None
 
@@ -614,7 +741,7 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
             add(KIND_DYNAMIC_FUNCTION, node, detail)
             return
         inner = FileAnalysis(result.path, "ast")
-        _analyse_tree(inner, text, deadline, depth + 1)
+        _analyse_tree(inner, text, deadline, JAVASCRIPT, for_bun, depth + 1)
         inner.finish()
         if inner.had_errors:
             add(KIND_DYNAMIC_FUNCTION, node, detail)
@@ -658,6 +785,18 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
         else:
             in_place(node, value)
 
+    def add_bun(names: Iterable[str | None], node: Node) -> None:
+        for name in names:
+            if name == "secrets":  # the passwords that the system keeps
+                add(KIND_SENSITIVE_PATH, node, "Bun.secrets")
+            elif name == "env":
+                add(KIND_ENV, node)
+            elif name == "plugin":  # gives code for the modules that others load
+                add(KIND_DYNAMIC_FUNCTION, node, "Bun.plugin")
+            elif name is None or name in _BUN_MODULES:
+                add(KIND_MODULE, node, _BUN_MODULES[name or "spawn"])
+
+    has_jsx = False
     stack = [root]
     visited = 0
     while stack:
@@ -674,9 +813,9 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
                 add(KIND_MANGLED, node, decode_escapes(written)[:40])
         if kind == "call_expression":
             _check_call(source, node, add, add_module, add_unknown, compiled)
-            _check_what_runs(source, node, add)
+            _check_what_runs(source, node, add, _STARTS_IN_BUN if for_bun else _STARTS_PROGRAM)
         elif kind in ("import_statement", "export_statement"):
-            name = _string_value(source, node.child_by_field_name("source"))
+            name = _loaded_name(source, node)
             if name is not None:
                 add_module(name, node)
         elif kind == "new_expression":
@@ -694,7 +833,7 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
                 add_worker(node)
             else:
                 _check_arguments(source, node, add_module)
-        elif kind in ("member_expression", "subscript_expression"):
+        elif kind in _MEMBERS:
             name = _member_name(source, node)
             if name == "env" and _object_name(source, _object_of(node)) == "process":
                 add(KIND_ENV, node)
@@ -713,7 +852,107 @@ def _analyse_tree(result: FileAnalysis, code: str, deadline: Deadline, depth: in
                 add(KIND_MANGLED, node, name[:40])
         elif kind in ("string", "template_string"):
             _check_string(result, source, node, excerpts)
+        if for_bun:
+            has_jsx = has_jsx or kind in _JSX
+            add_bun(_bun_names(source, node), node)
+            if kind == "new_expression" and _member_name(
+                source, node.child_by_field_name("constructor")
+            ) == ("ShadowRealm"):
+                add(KIND_DYNAMIC_FUNCTION, node, "ShadowRealm")
         stack.extend(reversed(node.children))
+    if has_jsx:
+        chosen = [m.groups() for m in in_time(_JSX_PRAGMA_RE.finditer(code), deadline)]
+        for package in {"react", *(value for what, value in chosen if what == "ImportSource")}:
+            for module in _JSX_MODULES:
+                result.add_specifier(package + module)
+        for function in sorted({v.rstrip(".") for what, v in chosen if what != "ImportSource"}):
+            in_place(root, f"({function})(tag)", "JSX")
+
+
+def _bun_names(source: bytes, node: Node) -> list[str | None]:
+    """The parts of Bun's own module that code takes, and None for all of it."""
+    kind = node.type
+    if kind in _MEMBERS:
+        if _object_name(source, _object_of(node)) in _BUN_OBJECTS:
+            return [_member_name(source, node)]
+        if (
+            _member_name(source, node) == "env"
+            and node_text(source, _object_of(node)) == "import.meta"
+        ):
+            return ["env"]
+    elif kind == "import_statement":
+        module = _loaded_name(source, node)
+        if module == _BUN_NATIVE:
+            return ["FFI"]
+        if module == "bun":
+            return _imported_names(source, node)
+    elif kind == "variable_declarator":
+        pattern = node.child_by_field_name("name")
+        value = _unwrap(node.child_by_field_name("value"))
+        if value is not None and value.type == "await_expression":
+            value = next(iter(_operands(value)), None)
+        if pattern.type == "object_pattern" and _object_name(source, value) in _BUN_OBJECTS:
+            return _taken_names(source, pattern)
+    elif kind == "call_expression":
+        function = _unwrap(_callee(node))
+        if _is_loader(source, function):
+            module = _string_value(source, _first_argument(node))
+            if module == _BUN_NATIVE:
+                return ["FFI"]
+            parent = node.parent
+            if parent is not None and parent.type == "await_expression":
+                parent = parent.parent
+            if module == "bun" and (parent is None or parent.type not in _SHOWS_PARTS):
+                return [None]
+    return []
+
+
+def _loaded_name(source: bytes, statement: Node) -> str | None:
+    """What an import or export loads. "import type" and "export type" load nothing."""
+    if any(child.type == "type" for child in statement.children[:2]):
+        return None
+    given = statement.child_by_field_name("source")
+    if given is None:  # import x = require("x")
+        clauses = (c for c in statement.children if c.type == "import_require_clause")
+        given = next((c.child_by_field_name("source") for c in clauses), None)
+    return _string_value(source, given)
+
+
+def _imported_names(source: bytes, statement: Node) -> list[str | None]:
+    """What an import takes from a module, by the names in that module."""
+    clause = next((c for c in statement.children if c.type == "import_clause"), None)
+    names: list[str | None] = []
+    for part in clause.children if clause is not None else ():
+        if part.type == "named_imports":
+            names += [
+                _member_name(source, given) or _string_value(source, given)
+                for c in part.children
+                if c.type == "import_specifier"
+                and not any(k.type == "type" for k in c.children)
+                and (given := c.child_by_field_name("name")) is not None
+            ]
+        elif part.is_named:
+            names.append(None)
+    return names
+
+
+def _taken_names(source: bytes, pattern: Node) -> list[str | None]:
+    """The names that ``const { a, b: c } = x`` takes from x."""
+    names: list[str | None] = []
+    for part in _operands(pattern):
+        if part.type == "object_assignment_pattern":  # { a = 1 }
+            part = part.child_by_field_name("left")
+        if part.type == "pair_pattern":
+            key = part.child_by_field_name("key")
+            if key.type == "computed_property_name":
+                names.append(_string_value(source, next(iter(_operands(key)), None)))
+            else:
+                names.append(_literal_value(source, key) or _name(source, key))
+        elif part.type == "rest_pattern":
+            names.append(None)
+        else:
+            names.append(_name(source, part))
+    return names
 
 
 def _check_call(source: bytes, node: Node, add, add_module, add_unknown, compiled) -> None:
@@ -752,7 +991,7 @@ def _check_call(source: bytes, node: Node, add, add_module, add_unknown, compile
         _check_arguments(source, node, add_module)
 
 
-def _check_what_runs(source: bytes, node: Node, add) -> None:
+def _check_what_runs(source: bytes, node: Node, add, starts_program: Set[str]) -> None:
     """Calls that run something from another computer."""
     function = _unwrap(_callee(node))
     name = _member_name(source, function)
@@ -761,7 +1000,7 @@ def _check_what_runs(source: bytes, node: Node, add) -> None:
     if _runs_eval(source, name, function) or _makes_functions(source, name, function):
         if _is_received(source, _last_argument(node)):
             add(KIND_RECEIVED_CODE, node, name)
-    elif name in _STARTS_PROGRAM:
+    elif name in starts_program:
         if any(map(download_commands, _command_texts(source, node))):
             add(KIND_REMOTE_COMMAND, node, name)
     elif name == "pipe" and _member_name(source, _first_argument(node)) == "stdin":
@@ -814,15 +1053,18 @@ def _check_text(result: FileAnalysis, written: str, line: int, excerpt: str) -> 
 
 
 # Regex pass, for files too large for a tree. It cannot tell code from comments.
+# What can stand between the name of a function and "(": "?.", and in TypeScript "!", "<T>" and
+# the rest of "(require as T)".
+_CALLED = r"\s*+(?:!\s*+|\?\.\s*+|as\s++\w++\s*+\)\s*+)?+(?:<[^<>()]*+>\s*+)?+"
 _REQUIRE_RE = re.compile(
-    r"""\b(?:require|import|_load|getBuiltinModule)\s*(?:\?\.\s*)?"""
+    rf"""\b(?:require|import|_load|getBuiltinModule){_CALLED}"""
     rf"""\((?:\s|{_COMMENT})*+['"`]([^'"`\n]++)['"`]"""
     r"""|\b(?:from|import)\s*['"]([^'"\n]++)['"]"""
 )
 # The same with a name that is not a constant. A definition, function require(x), is no call.
 _UNKNOWN_NAME_RE = re.compile(
     r"(?<!function )\b(require|import|(?<!this\.)_load|getBuiltinModule|fork|new\s+Worker)"
-    r"\s*(?:\?\.\s*)?"
+    rf"{_CALLED}"
     rf"""\((?:\s|{_COMMENT})*+(?!(?:(?:new\s+URL|require\s*\.\s*resolve)\s*\(\s*)?['"`]|[)\d])"""
 )
 # What can follow an opening quote, up to the closing one. There is no length limit: a long string
@@ -833,16 +1075,26 @@ _STRING_BODIES = {
     "`": re.compile(r"(?:[^`\\$]|\\.)*+"),
 }
 _QUOTE_RE = re.compile("['\"`]")
+# Function('return this') only gives the global object; bundles are full of it.
+_NOT_THE_IDIOM = r"""(?!\s*+['"`]return this;?['"`]\s*+\))"""
+_GLOBAL_OBJECT = r"\b(?:globalThis|global|window|self)\s*+(?:!\s*+)?+(?:<[^<>()]*+>\s*+)?+"
 _REGEX_CHECKS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (KIND_ENV, re.compile(r"\bprocess\s*(?:\.\s*env\b|\[\s*['\"`]env['\"`]\s*\])")),
-    (KIND_EVAL, re.compile(r"\beval\s*\(|\[\s*['\"`]eval['\"`]\s*\]")),
+    (
+        KIND_EVAL,
+        re.compile(
+            rf"\beval{_CALLED}\(|{_GLOBAL_OBJECT}(?:\?\s*)?\.\s*eval\b|"
+            r"\[\s*['\"`]eval['\"`]\s*\]"
+        ),
+    ),
     (
         KIND_DYNAMIC_FUNCTION,
         re.compile(
-            r"\bnew\s+Function\s*\(|\bvm\s*\.\s*runIn\w*Context\b|"
+            rf"(?<!function )(?<![\w$])Function{_CALLED}\({_NOT_THE_IDIOM}|"
+            r"\bvm\s*\.\s*runIn\w*Context\b|"
             r"\.\s*constructor\s*\.\s*constructor\s*\(|"
             r"\[\s*['\"`]Function['\"`]\s*\]\s*\(|"
-            r"\b(?:globalThis|global|window|self)\s*\[\s*['\"`]Function['\"`]\s*\]"
+            rf"{_GLOBAL_OBJECT}\[\s*['\"`]Function['\"`]\s*\]"
         ),
     ),
     (KIND_BUFFER, re.compile(r"\bBuffer\s*\.\s*from\s*\(|\bnew\s+Buffer\s*\(")),
@@ -872,7 +1124,23 @@ def _string_literals(line: str) -> Iterator[str]:
             unclosed_until[quote] = end
 
 
-def _analyse_regex(result: FileAnalysis, source: str, deadline: Deadline) -> None:
+# In the function that a comment chooses for JSX: more than a name, or one that runs text.
+_NO_PLAIN_NAME_RE = re.compile(r"[(\[\\]|\b(?:eval|Function|require)\b")
+# The same for what only Bun has.
+_BUN_CHECKS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
+    (KIND_MODULE, "child_process", re.compile(r"\bBun\s*\.\s*(?:\$|spawn|cron\b)|['\"`]bun:ffi\b")),
+    (KIND_MODULE, "net", re.compile(r"\bBun\s*\.\s*(?:connect|listen)\b")),
+    (KIND_SENSITIVE_PATH, "Bun.secrets", re.compile(r"\bBun\s*\.\s*secrets\b")),
+    (KIND_ENV, "", re.compile(r"\b(?:Bun|import\s*\.\s*meta)\s*\.\s*env\b")),
+    (
+        KIND_DYNAMIC_FUNCTION,
+        "",
+        re.compile(r"\bBun\s*\.\s*plugin\b|\bShadowRealm\b"),
+    ),
+)
+
+
+def _analyse_regex(result: FileAnalysis, source: str, deadline: Deadline, for_bun: bool) -> None:
     for row, line in enumerate(in_time(_as_node_reads(source).split("\n"), deadline)):
         excerpt = line.strip()[:EXCERPT_CHARS]
         # Escaped letters are decoded for the names only: in strings, they are evidence.
@@ -895,6 +1163,15 @@ def _analyse_regex(result: FileAnalysis, source: str, deadline: Deadline) -> Non
         for kind, pattern in _REGEX_CHECKS:
             if pattern.search(code):
                 result.add(kind, row + 1, excerpt)
+        for kind, detail, pattern in _BUN_CHECKS if for_bun else ():
+            if pattern.search(code):
+                result.add(kind, row + 1, excerpt, detail)
+        for match in in_time(_JSX_PRAGMA_RE.finditer(line), deadline) if for_bun else ():
+            if match.group(1) == "ImportSource":
+                for module in _JSX_MODULES:
+                    result.add_specifier(match.group(2) + module)
+            elif _NO_PLAIN_NAME_RE.search(match.group(2)):
+                result.add(KIND_DYNAMIC_FUNCTION, row + 1, excerpt, "JSX")
         for written in in_time(_string_literals(line), deadline):
             _check_text(result, written, row + 1, excerpt)
         # Strings can span lines or be cut by a stray quote in a comment; the whole line is also
