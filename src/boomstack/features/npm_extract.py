@@ -118,8 +118,7 @@ def extract(
             manifests.append(_Manifest(parsed, entry.text or "", entry.path, package_root))
 
     # The last readable copy, as an installer would keep it.
-    kept = [item for item in manifests if item.package_root == root]
-    own = [item.content for item in kept]
+    own = [item.content for item in manifests if item.package_root == root]
     name = own[-1].get("name") if own else None
     files = PackageFiles.from_entries(
         root, contents.files, name if isinstance(name, str) and is_valid_name(name) else None
@@ -161,8 +160,9 @@ def extract(
 
     script_files = {copy.path for path in reached for copy in files.copies(path)}
     observations = list(script_observations)
-    if kept:
-        observations.extend(dependency_addresses(kept[-1].content, kept[-1].text, kept[-1].path))
+    # npm also installs what a bundled package asks for and the archive does not hold.
+    for item in manifests:
+        observations.extend(dependency_addresses(item.content, item.text, item.path))
     observations.extend(unscanned)
     for analysis in analyses:
         in_script = analysis.path in script_files
