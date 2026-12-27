@@ -213,8 +213,11 @@ text above leaves a choice:
   with no requirements.
 - **Installs with Bun.** The same as for npm, with `package_manager: "bun"` and the ecosystem `npm`.
   `npm_version` is null and `installer` names the Bun. In a dry run `argv` has `--config=no-settings.toml`: an
-  install gives the full path of an empty file there. A package with TypeScript or JSX files has
-  `risk.complete: false`, as Bun can run them and they are not analysed.
+  install gives the full path of an empty file there.
+- **Scans for Bun.** With `package_manager: "bun"` the TypeScript and JSX files of a package are analysed as well
+  (not `.d.ts`, unless something loads one). What only Bun has counts like its counterpart in Node: `Bun.spawn` is
+  `exec.child_process`, `Bun.env` is `env.read`, `Bun.plugin` is `code.dynamic_eval`, and `Bun.secrets`, which reads
+  the passwords that the system keeps, is `fs.sensitive_path`.
 - **Installs with pip.** `install pip` scans every package that pip would add (6.10). `argv` has the options
   that pip is given, with `pip` as the program name in a dry run. In an install, `argv[0]` is the full path of
   the Python whose pip ran; the code that BoomStack starts pip with is left out. The files it installs are in
@@ -340,11 +343,12 @@ text above leaves a choice:
   too large to read, or one of those `package.json` files or that of a bundled package cannot be read, the
   scan is incomplete. A name that code puts together while it runs is reported, not followed, and commands written
   in another language are read as JavaScript only.
-- **JavaScript that the parser cannot follow.** A file with syntax errors, or with syntax that Node can read
-  in another way than the parser does, gets a pattern search as well (`code.parse_errors`, info). If it
-  runs at install time, that is a `hooks.runs_unreadable` finding (high) too. So are files that hold more
-  options for `node`, such as one with `NODE_OPTIONS` for `--env-file`. Code that an install script loads
-  from outside the package is a `hooks.runs_external` finding (medium).
+- **JavaScript or TypeScript that the parser cannot follow.** A file with syntax errors, or with
+  syntax that Node or Bun can read in another way than the parser does, gets a pattern search as well
+  (`code.parse_errors`, info). If it runs at install time, that is a `hooks.runs_unreadable` finding (high)
+  too. So are files that hold more options for `node` or Bun, such as one with `NODE_OPTIONS` for
+  `--env-file`, or a `bunfig.toml`. Code that an install script loads from outside the package is a
+  `hooks.runs_external` finding (medium).
 - **Stages.** Reading the archive is part of `acquisition`. `rules` is timed together with `risk`, so
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
   `audit` is `ok` when the CLI wrote the audit event (its `detail` names the event id) and `failed`

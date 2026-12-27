@@ -55,7 +55,7 @@ decision as a strong hint, not a guarantee.
 | Known-malicious lookup in OSV for the exact version, before download | Available; a cached answer is used when OSV cannot be reached |
 | Typosquatting check against 430 popular npm names and 597 popular PyPI names | Available |
 | Install gate for npm (every package scanned, scripts disabled, pinned by hash) | Available |
-| Scan (`--pm bun`) and install gate for Bun, the same as for npm | Available; a package with TypeScript or JSX files gets a Warn, as Bun runs them and they are not analysed yet |
+| Scan (`--pm bun`) and install gate for Bun, the same as for npm | Available; also reads the TypeScript and JSX files in a package, which Bun runs |
 | Local audit log | Available |
 | [Fixture benchmark](docs/benchmark.md) (decision and scan time per handmade test package) | Available; a small fixture set, not an evaluation |
 | [Evaluation](docs/evaluation.md) on 2,317 real packages, malicious and harmless | Available; the thresholds in use are not calibrated yet |
@@ -140,8 +140,9 @@ what its own `package.json` claims, so it is not looked up in OSV.
 #### Packages for Bun
 
 Bun installs the same packages as npm, but it runs more of what is in them: TypeScript and JSX files, which
-Node refuses to run in a package. With `--pm bun` a package that has such files gets a Warn, because they are
-not analysed yet. Type declarations (`.d.ts`) do not count.
+Node refuses to run in a package. With `--pm bun` these files are analysed too, and files are looked up the way
+Bun does it. Type declarations (`.d.ts`) only count if something loads them. So the same package can get
+another answer than with `--pm npm`.
 
 ```bash
 boomstack scan express --pm bun

@@ -89,8 +89,10 @@ name, and in every case but success the project gets its own files back. The cod
   refused.
 - Its settings can load code, name other registries or turn off the check of hashes. It cannot be given other
   values for all of them, so each file is kept away from it in its own way; `bun_install.py` and `bun.py` say how.
-- Bun runs TypeScript and JSX in packages. These files are not analysed yet, so a scan for Bun that finds any is
-  incomplete, and never an Allow.
+- Bun runs TypeScript and JSX in packages, and finds more files than Node does: `x.ts` for `./x.js`, whatever the
+  `paths` of a `tsconfig.json` in the package say, and the module that a comment such as
+  `@jsxImportSource ./lib` names. A scan for Bun follows all of them, whichever version of Bun would take them.
+  So does a scan for npm if an install script starts Bun or another program that runs TypeScript.
 
 ### npm
 
