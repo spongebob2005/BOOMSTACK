@@ -33,7 +33,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -52,7 +52,7 @@ LOCKFILE = "package-lock.json"
 SHRINKWRAP = "npm-shrinkwrap.json"
 
 # Far larger than any real lockfile, and still a bound on what is read into memory.
-_MAX_LOCKFILE_BYTES = 64 * 1024 * 1024
+MAX_LOCKFILE_BYTES = 64 * 1024 * 1024
 _VERSION_TIMEOUT_S = 30
 # Lockfile values are shown in the report; real versions and SRI strings are far shorter.
 _MAX_LOCK_VALUE = 200
@@ -125,23 +125,33 @@ def install_argv(npm: str, name: str, version: str, registry: str) -> list[str]:
         raise InstallError(f"refusing to install an unexpected package name: {name!r}", "usage")
     if not is_exact_version(version):
         raise InstallError(f"refusing to install a version that is not exact: {version!r}", "usage")
+    arguments = install_arguments(f"{name}@{version}", registry)
+    if name.startswith("@"):
+        # A project .npmrc can send a scope to another registry; pin it to the scanned one.
+        scope = name.split("/", 1)[0]
+        arguments.append(arguments[-1].replace("--", f"--{scope}:", 1))
+    return safe_argv(npm, arguments)
+
+
+def install_arguments(spec: str, registry: str) -> list[str]:
+    """What every ``npm install`` gets. The registry comes last."""
     try:
         registry = validate_registry_url(registry)
     except ConfigError as exc:
         raise InstallError(str(exc), "usage") from exc
-    arguments = [
+    return [
         "install",
-        f"{name}@{version}",
+        spec,
         "--ignore-scripts",
         "--save-exact",
         "--no-audit",
         "--no-fund",
         f"--registry={registry}/",
     ]
-    if name.startswith("@"):
-        # A project .npmrc can send a scope to another registry; pin it to the scanned one.
-        scope = name.split("/", 1)[0]
-        arguments.append(f"--{scope}:registry={registry}/")
+
+
+def safe_argv(npm: str, arguments: Sequence[str]) -> list[str]:
+    """The command line, or ``InstallError`` if cmd.exe could read an argument in another way."""
     for argument in arguments:
         if not _SAFE_ARGUMENT_RE.match(argument):
             raise InstallError(f"refusing an unsafe npm argument: {argument!r}", "usage")
@@ -196,13 +206,18 @@ def read_lockfile(project: Path) -> tuple[dict[str, Any] | None, str]:
     name = lockfile_name(project)
     try:
         with (project / name).open("rb") as stream:
-            raw = stream.read(_MAX_LOCKFILE_BYTES + 1)
+            raw = stream.read(MAX_LOCKFILE_BYTES + 1)
     except FileNotFoundError:
         return None, f"there is no {name}"
     except OSError as exc:
         return None, f"{name} could not be read: {exc.strerror or type(exc).__name__}"
-    if len(raw) > _MAX_LOCKFILE_BYTES:
-        return None, f"{name} is larger than {_MAX_LOCKFILE_BYTES // (1024 * 1024)} MB"
+    return parse_lockfile(raw, name)
+
+
+def parse_lockfile(raw: bytes, name: str) -> tuple[dict[str, Any] | None, str]:
+    """As ``read_lockfile``. One byte more than the limit is enough to be refused."""
+    if len(raw) > MAX_LOCKFILE_BYTES:
+        return None, f"{name} is larger than {MAX_LOCKFILE_BYTES // (1024 * 1024)} MB"
     try:
         data = parse_json(raw)
     except ValueError:

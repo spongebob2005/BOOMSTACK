@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
+
+_STOP_TIMEOUT_S = 10
 
 
 def is_inside(path: Path, folder: Path) -> bool:
@@ -33,6 +37,47 @@ def outside_folders(path_value: str, project: Path) -> list[str]:
         if not is_inside(resolved, project):
             kept.append(entry)
     return kept
+
+
+def run_captured(
+    argv: list[str], *, cwd: Path, env: Mapping[str, str], timeout_s: float, max_bytes: int
+) -> subprocess.CompletedProcess[bytes]:
+    """Run a program and return the beginning of what it wrote.
+
+    Raises ``subprocess.TimeoutExpired`` after stopping it and what it started. On Windows that is
+    more than one program whenever ``argv`` names a ``.cmd`` file. Its output goes to files: a pipe
+    is read until every program that has it ends, so one that lives on could not be left behind.
+    The caller has checked every argument.
+    """
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        with subprocess.Popen(  # noqa: S603 - arguments checked by the caller
+            argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err
+        ) as process:
+            try:
+                process.wait(timeout_s)
+            except BaseException:
+                _stop_all(process)
+                raise
+        written = []
+        for stream in (out, err):
+            stream.seek(0)
+            written.append(stream.read(max_bytes))
+    return subprocess.CompletedProcess(argv, process.returncode, *written)
+
+
+def _stop_all(process: subprocess.Popen[bytes]) -> None:
+    if os.name == "nt":
+        taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(  # noqa: S603 - fixed arguments
+                [str(taskkill), "/T", "/F", "/PID", str(process.pid)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=_STOP_TIMEOUT_S,
+                check=False,
+            )
+    process.kill()
 
 
 def _output() -> int:

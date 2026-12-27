@@ -384,7 +384,7 @@ def test_an_unusable_lockfile_skips_the_check_with_a_reason(project, content, re
 
 
 def test_an_oversized_lockfile_is_not_read(project, monkeypatch):
-    monkeypatch.setattr(installer, "_MAX_LOCKFILE_BYTES", 10)
+    monkeypatch.setattr(installer, "MAX_LOCKFILE_BYTES", 10)
     lock(project, {})
     data, reason = installer.read_lockfile(project)
     assert data is None
