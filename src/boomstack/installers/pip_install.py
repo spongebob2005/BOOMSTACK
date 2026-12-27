@@ -21,8 +21,8 @@ from ..models import InstallExecution, PostCheck
 from ..tree import PackageScan
 from .gate import InstallError
 from .pip import INSTALL_OPTIONS, failure, install_with_report
-from .pip_check import Installed, PackageFolders, changed, confirm, named
-from .plan import InstallPlan, PlannedPackage
+from .pip_check import Installed, PackageFolders, changed, confirm
+from .plan import InstallPlan, PlannedPackage, named
 
 _REQUIREMENTS = "requirements.txt"
 _ARGUMENTS = ("--no-deps", "--require-hashes", f"--requirement={_REQUIREMENTS}")

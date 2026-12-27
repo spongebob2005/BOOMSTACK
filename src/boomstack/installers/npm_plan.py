@@ -62,6 +62,9 @@ class NpmPlan:
     # By folder, such as "node_modules/a/node_modules/b". One package can go to several.
     places: Mapping[str, PlannedPackage]
     replaced: Mapping[PlannedPackage, tuple[str, ...]]  # the versions in these folders now
+    wanted: str  # the folder of the package that was asked for
+    in_place: frozenset[str]  # folders that stay as they are
+    links: frozenset[str]  # to folders of the project, and to packages with a folder of their own
 
 
 def plan_install(
@@ -97,9 +100,13 @@ def read_plan(tree: ResolvedTree, spec: PackageSpec, project: Path, *, registry:
     planned: dict[tuple[str, ...], list[str]] = {}
     replaced: dict[tuple[str, ...], list[str]] = {}
     kept: set[str] = set()
+    links: set[str] = set()
     elsewhere: set[str] = set()
     for place, entry in entries.items():
-        if place in bundled or _is_known_link(entry, entries):
+        if place in bundled:
+            continue
+        if _is_known_link(entry, entries):
+            links.add(place)
             continue
         if _is_in_place(project, place, entry, before.get(place)):
             kept.add(place)
@@ -134,6 +141,9 @@ def read_plan(tree: ResolvedTree, spec: PackageSpec, project: Path, *, registry:
         tree,
         places,
         {packages[key]: tuple(dict.fromkeys(versions)) for key, versions in replaced.items()},
+        wanted,
+        frozenset(kept),
+        frozenset(links),
     )
 
 

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+
+_MAX_NAMED = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,3 +34,9 @@ class InstallPlan:
     def requested(self) -> PlannedPackage | None:
         """None if the package itself was installed before."""
         return next((package for package in self.packages if package.requested), None)
+
+
+def named(names: Sequence[str]) -> str:
+    """The first few of them, for a sentence."""
+    rest = len(names) - _MAX_NAMED
+    return ", ".join(names[:_MAX_NAMED]) + (f" and {rest} more" if rest > 0 else "")

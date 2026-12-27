@@ -14,7 +14,7 @@ from boomstack.installers import npm as npm_installer
 from boomstack.installers import npm_plan
 from boomstack.installers.gate import InstallError
 from boomstack.installers.npm import Npm, Platform, find_npm
-from boomstack.installers.npm_plan import folder_id, plan_install, read_plan
+from boomstack.installers.npm_plan import folder_id, plan_install
 from boomstack.installers.npm_resolve import ResolvedTree
 from tests.fixtures.npm_registry import (
     HAS_NPM,
@@ -28,39 +28,9 @@ from tests.fixtures.npm_registry import (
     serving,
     write_project,
 )
+from tests.fixtures.npm_trees import REGISTRY, entry, labels, put, read
 
-REGISTRY = "https://registry.example"
 HERE, OTHER = Platform("win32", "x64"), {"os": ["linux"], "optional": True}
-
-
-def entry(name: str, version: str = "1.0.0", /, **fields) -> dict:
-    """As npm writes it for a package from the registry."""
-    return {
-        "version": version,
-        "resolved": f"{REGISTRY}/{name}/-/{name.rpartition('/')[2]}-{version}.tgz",
-        "integrity": compute_sri(f"{name}@{version}".encode()),
-        **fields,
-    }
-
-
-def read(packages: dict, project: Path = Path("nowhere"), spec: str = "app-lib", platform=HERE):
-    packages = {"": {}, "node_modules/app-lib": entry("app-lib"), **packages}
-    npm = Npm(Path("npm"), "11.0.0", "prefix", "cache", platform)
-    tree = ResolvedTree(b"{}", "package-lock.json", b"{}", packages, npm)
-    return read_plan(tree, parse_spec(spec), project, registry=REGISTRY)
-
-
-def labels(plan) -> list[str]:
-    return [f"{package.name}@{package.version}" for package in plan.install.packages]
-
-
-def put(project: Path, packages: dict) -> None:
-    """Make a project in which npm installed ``packages``."""
-    for place, found in packages.items():
-        name = found.get("name", place.rpartition("node_modules/")[2])
-        write_project(project / place, {"name": name, "version": found.get("version")})
-    recorded = {"lockfileVersion": 3, "packages": packages}
-    (project / "node_modules" / ".package-lock.json").write_text(json.dumps(recorded))
 
 
 # What is planned
