@@ -5,23 +5,30 @@ of the installed packages is missing, it takes the hash from the lockfile and wr
 a folder that anyone could have changed. So a planned package has to be in npm's record with the
 planned hash, and its folder has to be another one than before.
 
-An optional package that cannot be installed is left out, and npm ends as if all was well. That is
-the only reason for a planned package to be missing, and the check says which ones are.
+The record is not enough either. npm writes down the hash of the archive, and can change the files
+after that, as it does with a patch that a project has for a package. So they are compared with the
+scanned ones as well.
+
+An optional package that cannot be installed is left out, and npm ends as if all was well. It also
+leaves out what its own lockfile calls extraneous, because nothing needs it. Those are the only
+reasons for a planned package to be missing, and the check says which ones are.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ..models import PostCheck
+from ..tree import PackageScan
 from .folders import MODULES
 from .node_install import Confirmation, summary
 from .npm import same_integrity
 from .npm_plan import NpmPlan, folder_id, read_record
 from .plan import named
+from .unpacked import FilesFromNpm, is_as_npm_unpacks_it
 
 # Values of the record are shown in the report; real versions and hashes are far shorter.
 _MAX_SHOWN = 200
@@ -56,24 +63,27 @@ def would_be_kept(plan: NpmPlan, now: Modules) -> list[str]:
 
 
 def left_out(plan: NpmPlan, now: Modules) -> list[str]:
-    """The optional packages that npm did not install."""
+    """The packages that npm did not install and that nothing needs."""
     return [
         _label(plan, place)
         for place in plan.places
         if now.folders[place] is None
         and place not in now.record
-        and plan.tree.packages[place].get("optional") is True
+        and any(plan.tree.packages[place].get(name) is True for name in ("optional", "extraneous"))
         and place != plan.wanted
     ]
 
 
-def confirm(plan: NpmPlan, before: Modules, after: Modules) -> Confirmation:
+def confirm(
+    project: Path, plan: NpmPlan, scans: Sequence[PackageScan], before: Modules, after: Modules
+) -> Confirmation:
     """Whether what is there after the install is what was planned, and nothing else changed."""
     if not after.record:
         check = PostCheck("skipped", detail="npm did not write down what it installed")
         return Confirmation(check, 0)
 
     optional = left_out(plan, after)
+    scanned = {scan.package: FilesFromNpm.of(scan.files) for scan in scans}
     missing, old, others = [], [], []
     for place in plan.places:
         entry, folder = after.record.get(place), after.folders[place]
@@ -81,7 +91,9 @@ def confirm(plan: NpmPlan, before: Modules, after: Modules) -> Confirmation:
             missing.append(_label(plan, place))
         elif folder == before.folders[place]:
             old.append(_label(plan, place))
-        elif not _is_planned_file(plan, place, entry):
+        elif not _is_planned_file(plan, place, entry) or not _has_only_scanned_files(
+            project, plan, place, scanned[plan.places[place]]
+        ):
             others.append(_label(plan, place))
     missing = [label for label in missing if label not in optional]
     besides = [place for place in after.record if not _is_expected(place, plan, before, after)]
@@ -116,6 +128,14 @@ def _is_planned_file(plan: NpmPlan, place: str, entry: Any) -> bool:
         and _is_same(entry, plan.tree.packages[place])
         and same_integrity(entry.get("integrity"), plan.places[place].integrity)
     )
+
+
+def _has_only_scanned_files(project: Path, plan: NpmPlan, place: str, files: FilesFromNpm) -> bool:
+    def is_other(path: str) -> bool:
+        inner = f"{place}/{path}"
+        return inner in plan.places or inner in plan.in_place or inner in plan.links
+
+    return is_as_npm_unpacks_it(files, project / place, is_other)
 
 
 def _is_expected(place: str, plan: NpmPlan, before: Modules, after: Modules) -> bool:

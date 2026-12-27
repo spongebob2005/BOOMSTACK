@@ -10,7 +10,7 @@ has to be scanned.
 * **For other systems** are packages with another ``os`` or ``cpu``. Bun skips those, also if they
   are not optional.
 * **Bundled** packages come inside the archive of the one that they are below, and are scanned with
-  it. Bun does not download them.
+  it. Bun does not download them, nor what only they need, although that is in the lockfile.
 * **Everything else** has to be one file of the registry with a hash.
 
 Bun has two layouts. In the usual one the folders follow the lockfile, but not always: if a package
@@ -58,7 +58,8 @@ class BunPlan:
     # isolated layout Bun adds a hash to the folder of a package with peer dependencies.
     places: Mapping[str, PlannedPackage]
     replaced: Mapping[PlannedPackage, tuple[str, ...]]  # the versions in these folders now
-    optional: frozenset[PlannedPackage]  # Bun can leave them out, and ends as if all was well
+    # Bun can leave them out, and ends as if all was well.
+    optional: frozenset[PlannedPackage]
     wanted: str  # the folder of the package that was asked for, or the link to it
     in_place: frozenset[str]  # folders that stay as they are
 
@@ -198,7 +199,11 @@ def _is_bundled(key: Key, lock: BunLock) -> bool:
 def _required(tree: ResolvedTree, wanted: Key) -> set[Key]:
     def is_skipped(package: LockedPackage) -> bool:
         # Which C library this system has is not known here.
-        return _is_for_another(tree.bun.platform, package) or "libc" in package.details
+        return (
+            _is_for_another(tree.bun.platform, package)
+            or "libc" in package.details
+            or package.details.get("bundled") is True
+        )
 
     return tree.lock.required(wanted, is_skipped)
 

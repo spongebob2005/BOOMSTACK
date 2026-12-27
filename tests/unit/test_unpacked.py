@@ -5,8 +5,16 @@ import os
 
 import pytest
 
-from boomstack.installers.bun_files import OwnFiles, ScannedFiles, files_of, is_from, own_files
 from boomstack.installers.folders import as_is
+from boomstack.installers.unpacked import (
+    FilesFromNpm,
+    OwnFiles,
+    ScannedFiles,
+    files_of,
+    is_as_npm_unpacks_it,
+    is_from,
+    own_files,
+)
 from boomstack.models import ArchiveContents, ArchiveFile
 from tests.fixtures.build_fixtures import Member, make_tgz
 from tests.fixtures.bun_trees import LIMITS, put, read_archive
@@ -17,9 +25,16 @@ def sha256(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
-def scanned(content):
+def files_in(content):
     archive = make_tgz([Member(f"package/{path}", data) for path, data in content.items()])
-    return ScannedFiles.of(files_of(read_archive(archive, LIMITS)))
+    return files_of(read_archive(archive, LIMITS))
+
+
+ONLY = {"package.json": b"{}"}  # without it a scan cannot be complete
+
+
+def scanned(content):
+    return ScannedFiles.of(files_in(content))
 
 
 def test_the_files_of_an_archive_as_bun_unpacks_them():
@@ -40,6 +55,28 @@ def test_the_files_of_an_archive_as_bun_unpacks_them():
         "b": sha256(text),
         "lib/logo.png": "5 bytes",
     }
+
+
+@pytest.mark.parametrize(
+    ("archived", "unpacked", "archive", "folder", "same"),
+    [
+        # The end of the first line of a program.
+        ("tool.js", "tool.js", b"#!node\r\na\r\n", b"#!node\na\r\n", True),
+        ("tool.js", "tool.js", b"#!node\r\na\r\n", b"#!node\na\n", False),
+        ("tool.js", "tool.js", b"#!node\r\na", b"#!sh\na", False),
+        ("tool.js", "tool.js", b"a\r\nb", b"a\nb", False),
+        # A file for git becomes one for npm.
+        ("lib/.gitignore", "lib/.npmignore", b"a", b"a", True),
+        (".gitignore", ".npmignore", b"a", b"a", True),
+        ("lib/.gitignore", "lib/.npmignore", b"a", b"b", False),
+        ("lib/.npmignore", "lib/.gitignore", b"a", b"a", False),
+        ("lib/.gitignore", "other/.npmignore", b"a", b"a", False),
+    ],
+)
+def test_what_npm_changes_when_it_unpacks(tmp_path, archived, unpacked, archive, folder, same):
+    source = FilesFromNpm.of(files_in({**ONLY, archived: archive}))
+    found = put(tmp_path, {unpacked: folder})
+    assert is_as_npm_unpacks_it(source, found, lambda path: False) == same
 
 
 def test_a_text_that_is_not_valid_is_told_by_its_bytes(tmp_path):
@@ -121,3 +158,19 @@ def test_long_paths_and_names(tmp_path):
     with open(as_is(folder / deep), "wb") as stream:
         stream.write(b"b")
     assert not is_from(scanned(content), folder)
+
+
+def test_names_that_windows_does_not_have(tmp_path):
+    """npm writes "what?.js" there with another character, which any system can have in a name."""
+    source = FilesFromNpm.of(files_in({**ONLY, "what?.js": b"a"}))
+    found = put(tmp_path, {"what\uf03f.js": b"a"})
+    assert is_as_npm_unpacks_it(source, found, lambda path: False)
+
+
+def test_packages_that_npm_got_elsewhere_are_not_compared(tmp_path):
+    content = {**ONLY, "node_modules/in/a.js": b"b"}
+    source = FilesFromNpm.of(files_in(content))
+    more = {"node_modules/in/node_modules/.bin/a": b"", "node_modules/other/x.js": b"x"}
+    found = put(tmp_path, content | more)
+    assert is_as_npm_unpacks_it(source, found, lambda path: path == "node_modules/other")
+    assert not is_as_npm_unpacks_it(source, found, lambda path: False)

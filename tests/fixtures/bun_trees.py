@@ -12,12 +12,12 @@ from boomstack.acquisition.unpack import read_archive
 from boomstack.config import load_config
 from boomstack.ecosystems.npm.spec import parse_spec
 from boomstack.installers.bun import Bun
-from boomstack.installers.bun_files import files_of
 from boomstack.installers.bun_lock import parse_bun_lock
 from boomstack.installers.bun_plan import BunPlan, read_plan
 from boomstack.installers.bun_resolve import ResolvedTree
 from boomstack.installers.node_project import Platform
 from boomstack.installers.plan import PlannedPackage
+from boomstack.installers.unpacked import files_of
 from boomstack.tree import PackageScan
 
 from .build_fixtures import Member, make_tgz

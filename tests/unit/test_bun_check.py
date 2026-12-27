@@ -241,6 +241,32 @@ def test_a_planned_package_can_be_the_one_that_another_brought(project):
     assert found.check.status == "passed"
 
 
+def test_a_planned_package_that_another_brought_can_have_more_in_it(project):
+    contents, inner = bundling("part", "part/node_modules/deep"), f"{HELPER}/node_modules/part"
+    part = {"part": release("part")}
+    assert install(project, part, contents=contents).check.status == "passed"
+    shutil.rmtree(project / HELPER)
+    other = written(f"{inner}/node_modules/deep/index.js", b"other")
+    assert install(project, part, other, contents).check.status == "failed"
+
+
+def test_what_only_bundled_packages_need_can_be_left_out(project):
+    packages = {
+        "helper": release("helper", dependencies={"in": "*"}),
+        "helper/in": release("in", dependencies={"far": "*"}, bundled=True),
+        "far": release("far", dependencies={"behind": "*"}),
+        "behind": release("behind"),
+    }
+
+    def as_bun(project):
+        removed("node_modules/far")(project)
+        removed("node_modules/behind")(project)
+
+    found = install(project, packages, as_bun, bundling("in"))
+    assert found.check.status == "passed", found.check.detail
+    assert "Bun left out far@1.0.0, behind@1.0.0, which" in found.check.detail
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -286,7 +312,7 @@ WITH_MAYBE = {
 def test_optional_packages_can_be_left_out(project):
     found = install(project, WITH_MAYBE | OPTIONAL, removed(MAYBE))
     assert found.check.status == "passed"
-    assert "Bun left out the optional maybe@1.0.0; all other packages are" in found.check.detail
+    assert "Bun left out maybe@1.0.0, which the others can do without" in found.check.detail
     plan = plan_for(project, PACKAGES | WITH_MAYBE | OPTIONAL, **ROOT)
     assert left_out(project, plan, look_at(project, plan)) == ["maybe@1.0.0"]
 

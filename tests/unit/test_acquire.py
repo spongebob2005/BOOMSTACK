@@ -329,9 +329,8 @@ def test_bun_gets_the_same_packages_and_the_scan_keeps_their_files(config):
     assert (identity.package_manager, identity.ecosystem) == ("bun", "npm")
     assert result.stages[0].detail == "bun 1.5.0 chose bs-fixture-benign@1.0.0"
     spec = parse_spec("bs-fixture-benign")
-    assert set(AskedBun(spec, REGISTRY).files_of(result.contents)) == {"package.json", "index.js"}
-    # npm records which package is in a folder, so nobody has to look at the files.
-    assert AskedNpm(spec, REGISTRY).files_of(result.contents) == {}
+    for asked in (AskedBun(spec, REGISTRY), AskedNpm(spec, REGISTRY)):
+        assert set(asked.files_of(result.contents)) == {"package.json", "index.js"}
 
 
 @pytest.mark.parametrize(

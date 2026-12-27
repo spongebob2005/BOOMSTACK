@@ -6,8 +6,9 @@ to have the name and the files of a scanned package, or to come from the archive
 around it, or from the project itself. A link has to lead to such a folder, or to one that was in
 place before.
 
-An optional package that cannot be downloaded is left out, and Bun ends as if all was well. That is
-the only reason for a planned package to be missing, and the check says which ones are.
+An optional package that cannot be downloaded is left out, and Bun ends as if all was well. It also
+leaves out what only bundled packages need. Those are the only reasons for a planned package to be
+missing, and the check says which ones are.
 """
 
 from __future__ import annotations
@@ -19,12 +20,12 @@ from pathlib import Path
 
 from ..models import PostCheck
 from ..tree import PackageScan
-from .bun_files import OwnFiles, ScannedFiles, Source, is_from, own_files
 from .bun_plan import STORE, BunPlan, own_folder, without_hash
 from .folders import MODULES, as_is, is_folder
 from .node_install import Confirmation, summary
 from .node_project import MANIFEST, installed_package, installed_version
 from .plan import PlannedPackage, named
+from .unpacked import OwnFiles, ScannedFiles, Source, is_from, own_files
 
 # Values that another folder or file in the same place would not have.
 Mark = tuple[int, ...]
@@ -226,14 +227,17 @@ class _Expected:
 
     def other_source_of(self, place: str, around: Source | None) -> Source | None:
         """The same for a folder that came with the package around it, or from the project."""
-        folder, name = self._project / place, _name(place)
-        inner = around.inside(name) if around else None
-        if inner is not None and is_from(inner, folder):
-            return inner
-        if name in self.own:
+        if bundle := self.bundle_of(place, around):
+            return bundle
+        if (name := _name(place)) in self.own:
             own = OwnFiles(self._project / self.own[name])
-            return own if is_from(own, folder) else None
+            return own if is_from(own, self._project / place) else None
         return None
+
+    def bundle_of(self, place: str, around: Source | None) -> Source | None:
+        """``around`` as the source of a folder in it, if that has only files from there."""
+        inner = around.inside(_name(place)) if around else None
+        return inner if inner is not None and is_from(inner, self._project / place) else None
 
 
 def confirm(
@@ -248,10 +252,13 @@ def confirm(
         unchanged = after.folders[place] == before.folders.get(place)
         if unchanged and not expected.is_planned(place):
             continue
+        around = sources.get(_around(place))
         if planned := expected.source_of(place):
             found[planned[0]] = None
-            sources[place] = planned[1]
-        elif other := expected.other_source_of(place, sources.get(_around(place))):
+            # The same files can also be from the archive around them, and only that one has the
+            # packages in there as well.
+            sources[place] = expected.bundle_of(place, around) or planned[1]
+        elif other := expected.other_source_of(place, around):
             sources[place] = other
             if bundled := expected.bundled(place):
                 found[bundled] = None
@@ -263,8 +270,8 @@ def confirm(
             (old if unchanged else others).append(expected.label(place))
 
     for place, mark in after.files.items():
-        around = _around(place)
-        source, path = sources.get(around), place[len(around) + 1 :]
+        folder = _around(place)
+        source, path = sources.get(folder), place[len(folder) + 1 :]
         if mark != before.files.get(place) and not (
             source and source.has(path, os.path.join(as_is(project), *place.split("/")))
         ):
@@ -319,7 +326,7 @@ def is_in_every_place(project: Path, plan: BunPlan, now: Modules) -> bool:
 
 
 def left_out(project: Path, plan: BunPlan, now: Modules) -> list[str]:
-    """The optional packages that Bun did not install."""
+    """The packages that Bun did not install and that nothing needs."""
     there = {
         (_name(place), installed_package(project, place))
         for place in now.folders.keys() - plan.in_place

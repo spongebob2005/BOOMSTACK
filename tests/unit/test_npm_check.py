@@ -8,7 +8,7 @@ import pytest
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.installers.npm_check import confirm, left_out, look_at, would_be_kept
 from tests.fixtures.npm_registry import link_folder, write_project
-from tests.fixtures.npm_trees import RECORD, entry, install_as_npm, put, read, replace
+from tests.fixtures.npm_trees import RECORD, entry, install_as_npm, put, read, replace, scans_of
 
 APP, HELPER, USED = (f"node_modules/{name}" for name in ("app-lib", "helper", "used"))
 OPTIONAL = {"node_modules/maybe": entry("maybe", optional=True)}
@@ -27,7 +27,7 @@ def install(project, packages=None, change=lambda project, record: None, spec="a
     plan = read(packages, project, spec)
     before = look_at(project, plan)
     install_as_npm(project, plan, change)
-    return confirm(plan, before, look_at(project, plan))
+    return confirm(project, plan, scans_of(plan), before, look_at(project, plan))
 
 
 def test_all_that_was_planned_is_there(project):
@@ -90,9 +90,21 @@ def recorded(place, **fields):
     return change
 
 
+def written(path):
+    def change(project, record):
+        (project / path).parent.mkdir(parents=True, exist_ok=True)
+        (project / path).write_text("changed")
+
+    return change
+
+
 def only_a_link(project, record):
     (project / HELPER).rename(project.parent / "elsewhere")
     link_folder(project / HELPER, project.parent / "elsewhere")
+
+
+def with_a_link_in_it(project, record):
+    link_folder(project / HELPER / "lib", project.parent)
 
 
 def not_a_folder(project, record):
@@ -118,12 +130,18 @@ def not_a_folder(project, record):
         (recorded(HELPER, resolved="https://x.example/a.tgz"), "another file than the scanned"),
         (recorded(HELPER, name="other"), "another file than the scanned one"),
         (recorded(HELPER, link=True), "another file than the scanned one"),
+        (written(f"{HELPER}/package.json"), "another file than the scanned one for helper@1.0.0"),
+        (written(f"{HELPER}/new.js"), "another file than the scanned one for helper@1.0.0"),
+        (written(f"{HELPER}/node_modules/new/index.js"), "another file than the scanned one"),
+        (written(f"{HELPER}/node_modules/.bin/new"), None),  # npm makes these by itself
+        (written(f"{HELPER}/lib/.bin/new"), "another file than the scanned one"),
+        (with_a_link_in_it, "another file than the scanned one for helper@1.0.0"),
     ],
 )
 def test_a_planned_package_has_to_be_there_as_it_was_scanned(project, change, problem):
     found = install(project, change=change)
-    assert (found.check.status, found.unscanned) == ("failed", 0)
-    assert problem in found.check.detail
+    assert (found.check.status, found.unscanned) == ("failed" if problem else "passed", 0)
+    assert (problem or "all 2 packages are in place") in found.check.detail
 
 
 NEW = "node_modules/new"
@@ -155,11 +173,13 @@ def test_nothing_else_may_be_new(project, change, place):
         assert found.check.detail == expected
 
 
-def test_optional_packages_can_be_left_out(project):
-    found = install(project, OPTIONAL, without("node_modules/maybe"))
+@pytest.mark.parametrize("reason", ["optional", "extraneous"])
+def test_what_nothing_needs_can_be_left_out(project, reason):
+    maybe = {"node_modules/maybe": entry("maybe", **{reason: True})}
+    found = install(project, maybe, without("node_modules/maybe"))
     assert found.check.status == "passed"
-    assert "npm left out the optional maybe@1.0.0; all other" in found.check.detail
-    assert install(project, OPTIONAL).check.status == "passed"
+    assert "npm left out maybe@1.0.0, which the others can do without" in found.check.detail
+    assert install(project, maybe).check.status == "passed"
 
 
 @pytest.mark.parametrize(
@@ -186,7 +206,8 @@ def test_without_a_record_nothing_is_confirmed(project):
     plan = read({}, project)
     before = look_at(project, plan)
     (project / RECORD).unlink()
-    assert confirm(plan, before, look_at(project, plan)).check.status == "skipped"
+    found = confirm(project, plan, scans_of(plan), before, look_at(project, plan))
+    assert found.check.status == "skipped"
 
 
 def test_a_folder_that_npm_would_keep_is_known_before(project):

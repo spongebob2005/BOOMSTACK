@@ -284,20 +284,23 @@ class NodeInstaller(ABC, Generic[PlanT, ModulesT]):
         ]
         if missing := self._left_out(self._look()):
             notes.append(
-                f"{self.program} left out the optional {named(missing)}, for example because "
-                "this system is not one that they support."
+                f"{self.program} left out {named(missing)}, which the other packages can do "
+                "without."
             )
         return tuple(notes)
 
 
-def summary(program: str, count: int, optional: Sequence[str]) -> str:
-    """What the check says about ``count`` planned packages if there is nothing wrong. Those in
-    ``optional`` are missing."""
+def summary(program: str, count: int, missing: Sequence[str]) -> str:
+    """What the check says about ``count`` planned packages if there is nothing wrong, although
+    those in ``missing`` are not there."""
     if not count:
         return "no package has changed"
     what = "1 package is" if count == 1 else f"all {count} packages are"
-    if optional:
-        what = f"{program} left out the optional {named(optional)}; all other packages are"
+    if missing:
+        what = (
+            f"{program} left out {named(missing)}, which the others can do without; "
+            "all other packages are"
+        )
     return f"{what} in place, and no other package has changed"
 
 

@@ -20,7 +20,7 @@ from .ecosystems.npm.spec import PackageSpec
 from .ecosystems.pypi.index import PYPI
 from .ecosystems.pypi.spec import ProjectSpec
 from .ecosystems.pypi.target import PythonTarget
-from .installers import bun_files
+from .installers import unpacked
 from .installers.conflicts import Files, files_of
 from .installers.plan import PlannedPackage
 from .models import ArchiveContents, PackageManager
@@ -54,8 +54,7 @@ class Asked(Protocol):
         ...
 
     def files_of(self, contents: ArchiveContents) -> Files:
-        """Where the files of a package go, if packages share the folder they are put in, or if
-        only the files can tell which package is in a folder."""
+        """Where the files of a package go, to know them again after the install."""
         ...
 
 
@@ -129,12 +128,9 @@ class AskedNpm:
         )
 
     def files_of(self, contents: ArchiveContents) -> Files:
-        return {}  # every package has a folder of its own, and npm knows which one is in it
+        return unpacked.files_of(contents)
 
 
 @dataclass(frozen=True, slots=True)
 class AskedBun(AskedNpm):
     package_manager: ClassVar[PackageManager] = "bun"
-
-    def files_of(self, contents: ArchiveContents) -> Files:
-        return bun_files.files_of(contents)

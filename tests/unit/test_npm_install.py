@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from boomstack.acquisition.integrity import compute_sri
+from boomstack.acquisition.unpack import read_archive
 from boomstack.ecosystems.npm.spec import parse_spec
 from boomstack.installers import node_install, npm_install
 from boomstack.installers import npm as npm_installer
@@ -19,7 +20,8 @@ from boomstack.installers.npm import NO_SHELL, find_npm
 from boomstack.installers.npm_install import NpmInstaller
 from boomstack.installers.npm_plan import plan_install, read_plan
 from boomstack.installers.npm_resolve import read_project
-from boomstack.tree import PackageScan
+from boomstack.installers.unpacked import files_of
+from tests.fixtures.bun_trees import LIMITS
 from tests.fixtures.npm_registry import (
     HAS_NPM,
     LocalRegistry,
@@ -29,29 +31,28 @@ from tests.fixtures.npm_registry import (
     install,
     installed_folders,
     link_folder,
+    listening,
     serving,
     write_project,
 )
-from tests.fixtures.npm_trees import RECORD, REGISTRY, entry, install_as_npm, put, read
+from tests.fixtures.npm_trees import (
+    RECORD,
+    REGISTRY,
+    entry,
+    install_as_npm,
+    put,
+    read,
+    scanned,
+    scans_of,
+)
 
 HELPER, USED = "node_modules/helper", "node_modules/used"
 MANIFEST, LOCKFILE = b'{"name": "app"}\n', b'{"packages": {}, "old": true}'
 FILES = ("package.json", "package-lock.json")
 
 
-def scanned(package, **changes) -> PackageScan:
-    """What a scan says that read the planned file."""
-    found = {
-        "name": package.name,
-        "version": package.version,
-        "integrity": package.integrity,
-        "integrity_verified": True,
-    }
-    return PackageScan(package, {"package": found | changes})
-
-
 def installer_for(plan, project, spec="app-lib", registry=REGISTRY, **options) -> NpmInstaller:
-    scans = [scanned(package) for package in plan.install.packages]
+    scans = options.pop("scans", None) or scans_of(plan)
     options = {"timeout_s": 60, "environ": os.environ, "say": lambda text: None, **options}
     return NpmInstaller(plan, scans, parse_spec(spec), project, registry, **options)
 
@@ -150,7 +151,7 @@ def test_an_optional_package_that_is_missing_is_named(npm):
     _, installer, _ = npm(ends(), without_maybe, optional)
     outcome = gate("allow", None, installer, execute=True)
     assert outcome.exit_code == 0
-    assert "npm left out the optional maybe@1.0.0, for example" in outcome.notes[1]
+    assert "npm left out maybe@1.0.0, which the other packages" in outcome.notes[1]
 
 
 def test_a_dry_run_starts_nothing(npm, project):
@@ -336,7 +337,8 @@ def test_a_project_that_changed_during_the_scan_is_left_alone(npm, project, chan
 def test_a_file_that_the_scan_did_not_check_is_never_installed(npm, project, changes):
     plan, installer, calls = npm(ends())
     first, second = plan.install.packages
-    installer = dataclasses.replace(installer, scans=[scanned(first), scanned(second, **changes)])
+    scans = [scanned(first, {}), scanned(second, {}, **changes)]
+    installer = dataclasses.replace(installer, scans=scans)
     assert installer.obstacle == "the file that npm would install was not checked for helper@1.0.0"
     for execute in (True, False):
         outcome = gate("allow", True, installer, execute=execute)
@@ -380,7 +382,11 @@ def world(monkeypatch, tmp_path):
             npm = find_npm(project, environ)
             options = {"registry": registry.url, "environ": environ | more, "timeout_s": 60}
             plan = plan_install(parse_spec(spec), project, npm, **options)
-            return installer_for(plan, project, spec, **options)
+            scans = []
+            for package in plan.install.packages:
+                archive = registry.archives[package.url.removeprefix(f"{registry.url}/")]
+                scans.append(scanned(package, files_of(read_archive(archive, LIMITS))))
+            return installer_for(plan, project, spec, scans=scans, **options)
 
         yield registry, prepare
 
@@ -416,7 +422,7 @@ def test_npm_installs_the_plan_and_nothing_else(world, tmp_path):
     inside = "node_modules/outer/node_modules/inside"
     left = {place for place in installer.plan.places if place.endswith("picky")}
     assert installed_folders(project) == {*installer.plan.places, inside} - left
-    assert "npm left out the optional picky@1.0.0" in outcome.notes[1]
+    assert "npm left out picky@1.0.0" in outcome.notes[1]
     assert contents(project) == (installer.plan.tree.manifest, installer.plan.tree.lockfile)
     assert not ran.exists()
 
@@ -442,6 +448,121 @@ def test_settings_of_the_project_do_not_change_what_is_installed(world, tmp_path
     assert outcome.exit_code == 0, outcome.stage_detail
     assert {"node_modules/outer", "node_modules/helper"} < installed_folders(project)
     assert not ran.exists()
+
+
+def with_empty_cache(installer, cache: Path, **environ: str) -> NpmInstaller:
+    """One that has to ask for every file, and that reaches this machine through any proxy."""
+    npm = dataclasses.replace(installer.plan.tree.npm, cache=str(cache))
+    tree = dataclasses.replace(installer.plan.tree, npm=npm)
+    plan = dataclasses.replace(installer.plan, tree=tree)
+    kept = {k: v for k, v in installer.environ.items() if not k.lower().endswith("_proxy")}
+    return dataclasses.replace(installer, plan=plan, environ=kept | environ)
+
+
+@needs_npm
+def test_a_project_cannot_send_the_install_through_its_own_server(world, tmp_path, monkeypatch):
+    """An address in an .npmrc can also have a variable of the person in it, such as a password."""
+    monkeypatch.setitem(npm_installer._OWN_SETTINGS, "fetch_retries", "0")  # to save time
+    registry, prepare = world
+    publish_tree(registry, tmp_path / "ran")
+    project = write_project(tmp_path / "app", {"name": "app"})
+    installer = with_empty_cache(prepare(project), tmp_path / "empty", SOMETHING="abc")
+    with listening() as other:
+        address = other.url.replace("//", "//${SOMETHING}@")
+        lines = [f"{name}={address}/" for name in ("proxy", "https-proxy", "registry")]
+        lines += ["noproxy=", "replace-registry-host=always"]
+        lines += ["omit-lockfile-registry-resolved=true"]  # which harms nobody
+        (project / ".npmrc").write_text("\n".join(lines), encoding="utf-8")
+        outcome = gate("allow", None, installer, execute=True)
+        assert other.heard == []
+    assert outcome.exit_code == 0, outcome.stage_detail
+
+
+@needs_npm
+def test_the_proxy_of_the_person_is_used(world, tmp_path, monkeypatch):
+    monkeypatch.setitem(npm_installer._OWN_SETTINGS, "fetch_retries", "0")
+    registry, prepare = world
+    publish_tree(registry, tmp_path / "ran")
+    project = write_project(tmp_path / "app", {"name": "app"})
+    (project / ".npmrc").write_text("noproxy=*", encoding="utf-8")
+    installer = prepare(project)
+    with listening() as own:
+        proxies = dict.fromkeys(("http_proxy", "https_proxy"), own.url)
+        installer = with_empty_cache(installer, tmp_path / "empty", **proxies)
+        assert gate("allow", None, installer, execute=True).exit_code == 5
+        assert own.heard
+
+
+@needs_npm
+@pytest.mark.parametrize("settings", ["", "ignore-extension=false\nignore-scripts=false"])
+def test_an_extension_of_the_project_is_not_run(world, tmp_path, settings):
+    """npm 12 runs it to change what packages say about themselves."""
+    registry, prepare = world
+    ran = tmp_path / "ran"
+    publish_tree(registry, ran)
+    project = write_project(tmp_path / "app", {"name": "app"})
+    write = f"require('fs').writeFileSync({json.dumps(str(ran))}, '')"
+    code = f"{write}; module.exports = {{ transformManifest: (found) => found }}"
+    (project / ".npm-extension.cjs").write_text(code, encoding="utf-8")
+    (project / ".npmrc").write_text(settings, encoding="utf-8")
+    outcome = gate("allow", None, prepare(project), execute=True)
+    assert outcome.exit_code == 0, outcome.stage_detail
+    assert not ran.exists()
+
+
+@needs_npm
+def test_files_that_npm_writes_in_another_way_are_the_scanned_ones(world, tmp_path):
+    registry, prepare = world
+    files = {
+        "tool.js": b"#!/usr/bin/env node\r\n1;\r\n",  # npm changes the first line of a command
+        ".gitignore": b"*.log\n",  # and gives this another name
+        "both/.npmignore": b"a\n",
+        "both/.gitignore": b"b\n",
+        "node_modules/inside/package.json": b'{"name": "inside", "version": "1.0.0", "bin": "a"}',
+        "node_modules/inside/a": b"#!/bin/sh\r\n",
+        "Logo.PNG": b"\x89PNG\0",
+    }
+    inner = {"dependencies": {"inside": "1.0.0"}, "bundleDependencies": ["inside"]}
+    registry.publish("app-lib", "1.0.0", files, bin={"tool": "tool.js"}, **inner)
+    project = write_project(tmp_path / "app", {"name": "app"})
+    outcome = gate("allow", None, prepare(project), execute=True)
+    assert outcome.exit_code == 0, outcome.stage_detail
+    folder = project / "node_modules/app-lib"
+    assert (folder / "tool.js").read_bytes() == b"#!/usr/bin/env node\n1;\r\n"
+    assert (folder / ".npmignore").is_file()
+
+
+@needs_npm
+@pytest.mark.parametrize("change", ["address", "hash", "both"])
+def test_a_lockfile_that_names_another_file_does_not_bring_it(world, tmp_path, monkeypatch, change):
+    """Whoever sends a project can write its lockfile, for a package that the person knows."""
+    monkeypatch.setitem(npm_installer._OWN_SETTINGS, "fetch_retries", "0")  # to save time
+    registry, prepare = world
+    publish_tree(registry, tmp_path / "ran")
+    project = write_project(tmp_path / "app", {"name": "app"})
+    assert gate("allow", None, prepare(project, "helper"), execute=True).exit_code == 0
+    shutil.rmtree(project / "node_modules")
+    lockfile = project / "package-lock.json"
+    lock = json.loads(lockfile.read_text(encoding="utf-8"))
+    with serving(LocalRegistry()) as other:
+        other.publish("helper", "1.0.0", {"new.js": b"1"})
+        theirs = other.manifests["helper"]["1.0.0"]["dist"]
+        found = lock["packages"]["node_modules/helper"]
+        if change != "hash":
+            found["resolved"] = theirs["tarball"]
+        if change != "address":
+            found["integrity"] = theirs["integrity"]
+        lockfile.write_text(json.dumps(lock), encoding="utf-8")
+        before = files_below(project)
+        try:
+            outcome = gate("allow", None, prepare(project), execute=True)
+        except InstallError as exc:
+            assert "helper" in str(exc)
+        else:
+            assert (change, outcome.exit_code) == ("hash", 5)
+        assert other.requests == []
+    assert {name: files_below(project)[name] for name in before} == before
+    assert not [path for path in files_below(project) if path.endswith("new.js")]
 
 
 @needs_npm

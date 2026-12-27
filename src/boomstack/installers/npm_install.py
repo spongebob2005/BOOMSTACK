@@ -100,7 +100,7 @@ class NpmInstaller(NodeInstaller[NpmPlan, Modules]):
         )
 
     def _confirm(self, before: Modules, after: Modules) -> Confirmation:
-        return confirm(self.plan, before, after)
+        return confirm(self.project, self.plan, self.scans, before, after)
 
     def _changed_places(self, before: Modules, after: Modules) -> list[str]:
         # npm takes back what it did if it ends by itself.

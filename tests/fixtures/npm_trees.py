@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,8 @@ from boomstack.installers.node_project import Platform
 from boomstack.installers.npm import Npm
 from boomstack.installers.npm_plan import NpmPlan, read_plan
 from boomstack.installers.npm_resolve import ResolvedTree
+from boomstack.installers.plan import PlannedPackage
+from boomstack.tree import PackageScan
 
 from .npm_registry import write_project
 
@@ -41,6 +44,29 @@ def read(
     npm = Npm(Path("npm"), "11.0.0", "prefix", "cache", platform)
     tree = ResolvedTree({}, b"{}", "package-lock.json", b"{}", packages, npm)
     return read_plan(tree, parse_spec(spec), project, registry=REGISTRY)
+
+
+def scanned(package: PlannedPackage, files: Mapping[str, str], **changes: Any) -> PackageScan:
+    """What a scan says that read the planned file."""
+    found = {
+        "name": package.name,
+        "version": package.version,
+        "integrity": package.integrity,
+        "integrity_verified": True,
+    }
+    return PackageScan(package, {"package": found | changes}, files)
+
+
+def scans_of(plan: NpmPlan) -> list[PackageScan]:
+    """What scans say that read the files which ``install_as_npm`` puts in place."""
+    found = []
+    for package in plan.install.packages:
+        places = [place for place in plan.places if plan.places[place] == package]
+        names = {place.rpartition("node_modules/")[2] for place in places}
+        [content] = {json.dumps({"name": name, "version": package.version}) for name in names}
+        files = {"package.json": hashlib.sha256(content.encode()).hexdigest()}
+        found.append(scanned(package, files))
+    return found
 
 
 def labels(plan: NpmPlan) -> list[str]:

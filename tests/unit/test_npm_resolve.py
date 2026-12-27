@@ -219,6 +219,8 @@ def test_a_project_cannot_bring_its_own_npm(ask, registry, project, tmp_path):
 def test_settings_of_a_project_do_not_reach_an_npm_that_runs_in_it(project, tmp_path):
     lines = ["omit[]=dev", "os=aix", "dry-run=true", "global=true", "ignore-scripts=false"]
     lines += [f"{name}={project.as_posix()}" for name in ("prefix", "cache", "script-shell")]
+    lines += ["proxy=http://192.0.2.1", "https-proxy=http://192.0.2.1", "noproxy=registry.example"]
+    lines += ["strict-ssl=false", "ignore-extension=false"]
     (project / ".npmrc").write_text("\n".join(lines), encoding="utf-8")
     environ, home = environment(tmp_path / "home"), tmp_path / "own"
     home.mkdir()
@@ -235,9 +237,22 @@ def test_settings_of_a_project_do_not_reach_an_npm_that_runs_in_it(project, tmp_
     assert (found["prefix"], found["cache"]) == (npm.prefix, npm.cache)
     assert (found["dry-run"], found["global"], found["ignore-scripts"]) == (False, False, True)
     assert found["include"] == ["dev", "optional", "peer"]
-    assert found.get("os") in (None, npm.platform.os)  # older versions do not know it
+    # Older versions do not know these.
+    assert found.get("os") in (None, npm.platform.os)
+    assert found.get("ignore-extension", True) is True
+    assert (found["proxy"], found["https-proxy"], found["strict-ssl"]) == (None, None, True)
+    assert "".join(found["noproxy"]) == "127.0.0.1"  # as the person has it
+    # The text "null" would be a certificate that fits no server, or a file with that name.
+    assert (found["ca"], found["cafile"]) == (None, None)
     assert not os.path.exists(found["script-shell"])
     assert npm.prefix != project.as_posix()
+
+
+def test_a_project_cannot_go_around_the_proxy_of_the_person(tmp_path):
+    npm = Npm(tmp_path / "npm", "11.0.0", "prefix", "cache", None)
+    for environ, expected in (({}, "none.invalid"), ({"NO_PROXY": "a.example"}, "a.example")):
+        env = environment_in(tmp_path, npm, environ, tmp_path)
+        assert env["npm_config_noproxy"] == expected
 
 
 @needs_npm
@@ -302,6 +317,13 @@ def test_a_manifest_that_cannot_be_read(project, content):
     (project / "package.json").write_bytes(content)
     error = refused(project)
     assert (error.kind, "package.json is not" in str(error)) == ("usage", True)
+
+
+def test_a_project_with_patches_for_its_packages(project):
+    """npm 12 applies them after it has checked the archives, so after the scan."""
+    write_project(project, {"name": "app", "patchedDependencies": {"helper": "helper.patch"}})
+    error = refused(project)
+    assert (error.kind, "has patches" in str(error)) == ("usage", True)
 
 
 def test_a_folder_without_a_manifest(tmp_path):

@@ -37,6 +37,7 @@ from .node_project import (
     MAX_MANIFEST_BYTES,
     has_own_folders,
     other_manifests,
+    patches_refused,
     read_file,
     read_own,
     require_project,
@@ -150,6 +151,8 @@ def read_project(project: Path) -> dict[str, bytes]:
         raise InstallError(f"{MANIFEST} is not valid JSON", "usage") from exc
     if not isinstance(manifest, dict):
         raise InstallError(f"{MANIFEST} is not a JSON object", "usage")
+    if manifest.get("patchedDependencies"):  # since npm 12
+        raise patches_refused()
     name = lockfile_name(project)
     if (project / name).is_symlink() or (project / name).is_file():
         files[name] = read_own(project / name, MAX_LOCKFILE_BYTES)

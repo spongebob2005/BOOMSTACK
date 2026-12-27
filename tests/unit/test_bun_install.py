@@ -16,12 +16,13 @@ from boomstack.acquisition.unpack import read_archive
 from boomstack.ecosystems.npm.spec import parse_spec
 from boomstack.installers import bun as bun_installer
 from boomstack.installers import bun_install
-from boomstack.installers.bun_files import files_of
+from boomstack.installers.bun import own_environment
 from boomstack.installers.bun_install import BunInstaller, trusted_with_scripts
 from boomstack.installers.bun_plan import plan_install, read_plan
 from boomstack.installers.bun_resolve import read_project
 from boomstack.installers.gate import InstallError, gate
 from boomstack.installers.node_install import requirement
+from boomstack.installers.unpacked import files_of
 from tests.fixtures.bun import (
     BUN,
     REGISTRY,
@@ -46,6 +47,7 @@ from tests.fixtures.npm_registry import (
     files_below,
     installed_folders,
     link_folder,
+    listening,
     serving,
     write_project,
 )
@@ -418,6 +420,80 @@ def test_settings_of_the_project_do_not_change_what_is_installed(world, tmp_path
     folders = installed_folders(project)
     assert {"node_modules/outer", "node_modules/helper", "node_modules/@team/lib"} < folders
     assert not ran.exists()
+
+
+@needs_bun
+@pytest.mark.parametrize("name", [".env", ".npmrc"])
+def test_a_project_cannot_send_the_install_through_its_own_server(world, tmp_path, name):
+    registry, prepare = world
+    publish_tree(registry, tmp_path / "ran")
+    project = write_project(tmp_path / "app", {"name": "app"})
+    with listening() as other:
+        names = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "proxy", "https-proxy")
+        lines = [f"{name}={other.url}/" for name in (*names, "@team:registry")]
+        lines += ["BUN_CONFIG_SKIP_LOAD_LOCKFILE=1", f"BUN_CONFIG_REGISTRY={other.url}/"]
+        (project / name).write_text("\n".join(lines), encoding="utf-8")
+        installer = prepare(project)
+        # Only without these is there room for others.
+        environ = {k: v for k, v in installer.environ.items() if "proxy" not in k.lower()}
+        outcome = gate("allow", None, dataclasses.replace(installer, environ=environ), execute=True)
+        assert other.heard == []
+    assert outcome.exit_code == 0, outcome.stage_detail
+
+
+@needs_bun
+def test_a_cache_that_the_project_brings_is_no_way_in(world, tmp_path):
+    """Bun does not check the hash of what is in its cache, and older versions use this one."""
+    registry, prepare = world
+    publish_tree(registry, tmp_path / "ran")
+    project = write_project(tmp_path / "app", {"name": "app"})
+    installer = prepare(project)
+    with serving(LocalRegistry()) as other:
+        publish_tree(other, tmp_path / "ran")
+        other.publish("helper", "1.0.0", {"new.js": b"1"})
+        elsewhere = write_project(tmp_path / "elsewhere", {"name": "elsewhere"})
+        cache = str(project / "node_modules/.cache")
+        environ = own_environment(environment(), tmp_path) | {"BUN_INSTALL_CACHE_DIR": cache}
+        command = [str(BUN), "add", "app-lib", "--ignore-scripts", f"--registry={other.url}/"]
+        subprocess.run(command, cwd=elsewhere, env=environ, check=True, capture_output=True)  # noqa: S603
+    assert files_below(project / "node_modules/.cache")
+    (project / ".npmrc").write_text("cache=false", encoding="utf-8")
+    outcome = gate("allow", None, installer, execute=True)
+    is_other = (project / "node_modules/helper/new.js").exists()
+    assert outcome.exit_code == (5 if is_other else 0), outcome.stage_detail
+    assert not is_other or "another file than the scanned one" in outcome.stage_detail
+
+
+@needs_bun
+@pytest.mark.parametrize("change", ["address", "hash", "both"])
+def test_a_lockfile_that_names_another_file_does_not_bring_it(world, tmp_path, change):
+    registry, prepare = world
+    publish_tree(registry, tmp_path / "ran")
+    project = write_project(tmp_path / "app", {"name": "app"})
+    assert gate("allow", None, prepare(project, "helper"), execute=True).exit_code == 0
+    shutil.rmtree(project / "node_modules")
+    lockfile = project / "bun.lock"
+    lock = lockfile.read_text(encoding="utf-8")
+    with serving(LocalRegistry()) as other:
+        other.publish("helper", "1.0.0", {"new.js": b"1"})
+        ours, theirs = (each.manifests["helper"]["1.0.0"]["dist"] for each in (registry, other))
+        if change != "hash":
+            assert f'"{ours["tarball"]}"' in lock
+            lock = lock.replace(ours["tarball"], theirs["tarball"])
+        if change != "address":
+            assert ours["integrity"] in lock
+            lock = lock.replace(ours["integrity"], theirs["integrity"])
+        lockfile.write_text(lock, encoding="utf-8")
+        before = files_below(project)
+        try:
+            outcome = gate("allow", None, prepare(project), execute=True)
+        except InstallError as exc:
+            assert "helper" in str(exc)
+        else:
+            assert (change, outcome.exit_code) == ("hash", 5)
+        assert other.requests == []
+    assert {name: files_below(project)[name] for name in before} == before
+    assert not [path for path in files_below(project) if path.endswith("new.js")]
 
 
 @needs_bun

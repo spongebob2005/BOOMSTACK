@@ -100,17 +100,52 @@ def serving(registry: LocalRegistry) -> Iterator[LocalRegistry]:
         def log_message(self, *args: object) -> None:
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    registry.url = f"http://127.0.0.1:{server.server_address[1]}"
+    with _running(Handler) as url:
+        registry.url = url
+        yield registry
+
+
+@contextmanager
+def _running(handler: type[BaseHTTPRequestHandler]) -> Iterator[str]:
+    """The address of a server on this machine."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     # The time in seconds after which it notices that it should end.
     thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
     thread.start()
     try:
-        yield registry
+        yield f"http://127.0.0.1:{server.server_address[1]}"
     finally:
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+class Listener:
+    """A server that a project would like to hear from an install. It keeps what it is told."""
+
+    def __init__(self) -> None:
+        self.url = ""
+        self.heard: list[str] = []
+
+
+@contextmanager
+def listening() -> Iterator[Listener]:
+    """For addresses that are used as a proxy as well, so the request line is kept whole."""
+    listener = Listener()
+
+    class Handler(BaseHTTPRequestHandler):
+        def answer(self) -> None:
+            listener.heard.append(f"{self.requestline}\n{self.headers}")
+            self.send_error(404)
+
+        do_GET = do_POST = do_CONNECT = answer
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    with _running(Handler) as url:
+        listener.url = url
+        yield listener
 
 
 def _walk(top: Path) -> Iterator[tuple[Path, list[str]]]:
