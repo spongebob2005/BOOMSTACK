@@ -46,19 +46,23 @@ The index, the file name and the metadata in the file must agree on project and 
 file asks for another Python than the index says, pip would drop it for another version, so the scan is
 incomplete.
 
-## An install with pip
+## An install with everything it adds
 
-A dependency runs like the package that needs it, so `install pip` judges everything that pip would add:
+A dependency runs like the package that needs it, so an install judges everything that it would add:
 
-| Step | Code | Result |
-|---|---|---|
-| Plan | `installers/pip_plan.py` | `InstallPlan`: every file that pip would install, with its sha256 |
-| Scan | `tree.py`, `workers.py` | One report for each file, from a process of its own |
-| Compare | `installers/conflicts.py` | Packages that would change files of each other, or of one that is installed |
-| Decide | `tree_report.py` | One report and one decision, the strictest of all |
-| Gate | `installers/gate.py` | The rules that hold for every package manager |
-| Install | `installers/pip_install.py` | Only those files, each pinned to its sha256 |
-| Confirm | `installers/pip_check.py` | Whether exactly those files are in place, and nothing else changed |
+| Step | Code for npm | Code for pip | Result |
+|---|---|---|---|
+| Plan | `installers/npm_resolve.py`, `npm_plan.py` | `installers/pip_plan.py` | `InstallPlan`: every file that would be installed, with its hash |
+| Scan | `tree.py`, `workers.py` | the same | One report for each file, from a process of its own |
+| Compare | not needed: every package has its own folder | `installers/conflicts.py` | Packages that would change files of each other, or of one that is installed |
+| Decide | `tree_report.py` | the same | One report and one decision, the strictest of all |
+| Gate | `installers/gate.py` | the same | The rules that hold for every package manager |
+| Install | `installers/npm_install.py` | `installers/pip_install.py` | Only those files, each held to its hash |
+| Confirm | `installers/npm_check.py` | `installers/pip_check.py` | Whether exactly those files are in place, and nothing else changed |
+
+What differs between the package managers for the plan, the scans and the report is in `asked.py`.
+
+### pip
 
 pip itself makes the plan, because any other answer to which versions fit together could differ from what
 pip does later. BoomStack keeps no package files, so pip downloads them again; the sha256 of the scan is what
@@ -68,6 +72,28 @@ unable to start another program, so that it cannot build a source distribution.
 pip leaves out a package that is there in the wanted version, wherever that came from, and still ends with
 success. So its own report must name every file of the plan. The environment is then read from outside:
 to start its Python would run whatever the new packages run whenever Python starts.
+
+### npm
+
+npm makes the plan too, with `--package-lock-only` in a copy of the manifests and the lockfile. The result is a
+lockfile for the whole tree. `npm_plan.py` takes from it what `node_modules` does not have yet, and refuses what
+does not come from the registry. The registry also has to confirm every hash, because a project can bring a
+lockfile of its own.
+
+For the install the project gets that lockfile, and npm runs without a package name, so that it has nothing left
+to decide. It checks the hash of what it downloads, but not of folders that are there: without its record in
+`node_modules/.package-lock.json` it keeps them and records the hash that the lockfile has. So a folder without a
+record is refused before, and the check afterwards wants a new folder for every planned package. In every case but
+success the project gets its own two files back.
+
+`installers/npm.py` decides how npm is run. It has to run in the project, and there it reads the `.npmrc`:
+
+- On Windows `npm.cmd` looks for npm in the folder that the setting `prefix` names, so a project could have its own
+  code started. `prefix`, and every other setting that changes what is installed or where, is therefore given in
+  the environment, which comes first.
+- npm 10 and older run the `prepare` script of a package that they link to, in spite of `--ignore-scripts`. They
+  link to workspaces, but also if packages of the registry need each other in a circle. The shell for scripts is
+  therefore set to a file that does not exist: the script cannot start, and the install fails.
 
 ## Package managers and ecosystems
 

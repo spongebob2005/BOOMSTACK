@@ -37,7 +37,8 @@ section populated).
 | `dependencies` | array \| null | 6.10; the other packages that an install would add. Null if they were not looked at, which is not the same as an empty array. Reports written before this field was added do not have it |
 | `already_installed` | string[] \| null | 6.10; packages that would be used as they are, and were **not scanned**. Null like `dependencies` |
 | `replaced` | array \| null | 6.10; `{ name, from, to }` for every package of which another version is installed now. Null like `dependencies` |
-| `conflicts` | array \| null | 6.10; packages that would change files of another one. Null like `dependencies` |
+| `conflicts` | array \| null | 6.10; packages that would change files of another one. Null like `dependencies`, and for npm, which gives every package a folder of its own |
+| `for_other_systems` | string[] \| null | 6.10; `name@version` of packages in the lockfile that would not be installed on this system, and were **not scanned**. Null like `dependencies` |
 
 ### 6.2 `package`
 
@@ -92,10 +93,13 @@ interactive session, null otherwise), `effective_action` (what happened after Wa
 
 `attempted` (bool), `argv` (string[]), `npm_version`, `exit_code`, `scripts` (`"ignored"`, or `"none"` if
 packages of this kind have no install scripts, as wheels), `post_check`
-(`{ status: "passed" | "failed" | "skipped", lock_version, lock_integrity }`), `unscanned_packages` (int),
-`installer` (string \| null: the program and its version, `"pip 26.3"`), `requirements` (string[]: for pip,
-one `name==version --hash=sha256:...` for each file; empty for npm). Reports written before the last two
-were added do not have them.
+(`{ status: "passed" | "failed" | "skipped", lock_version, lock_integrity }`; for npm, version and hash of the
+package that was asked for, as npm recorded them), `unscanned_packages` (int: packages that were added or
+changed, but are not among those that were scanned; any of them fails the check), `installer` (string \| null:
+the program and its version, `"pip 26.3"`), `requirements` (string[]: one line for each file that may be
+installed, `name==version --hash=sha256:...` for pip and `name@version sha512-...` for npm). Reports written
+before the last two were added do not have them, and older ones for npm have no requirements and count the
+packages that came with the scanned one in `unscanned_packages`.
 
 ### 6.8 Exit codes
 
@@ -156,6 +160,8 @@ such a report `dependencies` is an array. The other fields keep their meaning:
   neither shows it. A conflict makes an Allow a Warn with the rule `files-of-another-package`, for which
   `decided_by` is the package of the first entry. As with any Warn, the policy decides in CI. A Warn or a
   Block for another reason stays what it is.
+- `for_other_systems` names optional packages of npm with another `os` or `cpu`. They are in the lockfile, so
+  an install on such a system would add them. Nobody scanned them.
 - If the package that was asked for is installed already, `package` is null, the `resolution` stage is `ok`,
   `risk.band` is `unknown` and the decision is about the dependencies that are new. If there are none either,
   nothing would be installed: the decision is `allow` with the rule `nothing-to-install`. That is **not** a
@@ -198,9 +204,12 @@ text above leaves a choice:
   `--execute`, a package whose integrity was not verified, or if everything was installed before). A dry run
   (an install without `--execute`) has an object with `attempted: false` and the `argv` that `--execute`
   would run, with `npm` or `pip` as the program name; after a Warn the dry run
-  still exits 3, because an install would need the Warn confirmed. Additive fields: `install.detail` (one sentence on what happened) and
-  `install.post_check.detail` (why the check passed, failed or was skipped). After an install with npm, `argv[0]`
-  is the full path of the npm that ran.
+  still exits 3, because an install would need the Warn confirmed. Additive fields: `install.detail` (one
+  sentence on what happened) and `install.post_check.detail` (why the check passed, failed or was skipped).
+- **Installs with npm.** `install npm` scans every package that npm would add or replace (6.10). `argv` names no
+  package: npm gets the lockfile that it planned before, and `requirements` has what is in it. In an install,
+  `argv[0]` is the full path of the npm that ran. If only `package.json` or the lockfile has to change, npm runs
+  with no requirements.
 - **Installs with pip.** `install pip` scans every package that pip would add (6.10). `argv` has the options
   that pip is given, with `pip` as the program name in a dry run. In an install, `argv[0]` is the full path of
   the Python whose pip ran; the code that BoomStack starts pip with is left out. The files it installs are in
