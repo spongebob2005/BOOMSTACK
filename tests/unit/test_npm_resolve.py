@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 import pytest
 
@@ -14,8 +15,8 @@ from boomstack.ecosystems.npm.spec import PackageSpec, parse_spec
 from boomstack.installers import npm as npm_installer
 from boomstack.installers import npm_resolve, programs
 from boomstack.installers.gate import InstallError
-from boomstack.installers.npm import find_npm
-from boomstack.installers.npm_resolve import Platform, resolve
+from boomstack.installers.npm import Npm, Platform, environment_in, examine, find_npm
+from boomstack.installers.npm_resolve import resolve
 from tests.fixtures.npm_registry import (
     HAS_NPM,
     LocalRegistry,
@@ -26,6 +27,7 @@ from tests.fixtures.npm_registry import (
     write_project,
 )
 
+EXAMINED = Npm(Path("npm"), "11.0.0", "prefix", "cache", None)
 needs_npm = pytest.mark.skipif(not HAS_NPM, reason="there is no npm")
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="there is no git")
 
@@ -76,14 +78,14 @@ def test_the_answer_is_what_npm_would_write_and_the_project_stays_as_it_is(
     assert set(tree.packages) == {"", "node_modules/app-lib", "node_modules/helper"}
     assert json.loads(tree.lockfile)["packages"] == tree.packages
     assert tree.lockfile_name == "package-lock.json"
-    assert tree.npm_version[0].isdigit()
+    assert tree.npm.version[0].isdigit()
     asked = subprocess.run(
         ["node", "-p", "process.platform + ' ' + process.arch"],  # noqa: S607
         capture_output=True,
         text=True,
         check=True,
     )
-    assert tree.platform == Platform(*asked.stdout.split())
+    assert tree.npm.platform == Platform(*asked.stdout.split())
 
 
 @needs_npm
@@ -137,7 +139,7 @@ def test_git_is_never_started(ask, registry, tmp_path):
 @needs_npm
 @needs_git
 def test_git_is_never_started_by_an_npm_without_a_setting_for_it(ask, registry, monkeypatch):
-    monkeypatch.setitem(npm_resolve._SETTINGS, "allow_git", "all")
+    monkeypatch.setitem(npm_installer._OWN_SETTINGS, "allow_git", "all")
     registry.publish("app-lib", "1.0.0", dependencies={"helper": f"git+{registry.url}/x.git"})
     with pytest.raises(InstallError, match="found no way to install app-lib@latest"):
         ask("app-lib")
@@ -179,6 +181,52 @@ def test_a_project_beside_the_workspaces_is_one_of_its_own(ask, registry, projec
     write_project(project, {"workspaces": ["parts/*"]})
     example = write_project(project / "example", {"name": "example"})
     assert set(ask("app-lib", example).packages) == {"", "node_modules/app-lib"}
+
+
+def _bring_an_npm(project: Path, ran: Path) -> None:
+    """Make ``project`` one that names its own folder as the place where npm is."""
+    folder = project / "own" / "node_modules" / "npm" / "bin"
+    folder.mkdir(parents=True)
+    for name in ("npm-cli.js", "npm-prefix.js"):
+        code = f"require('fs').writeFileSync({json.dumps(str(ran))}, '')"
+        (folder / name).write_text(code, encoding="utf-8")
+    (project / ".npmrc").write_text("prefix=./own\n", encoding="utf-8")
+
+
+@needs_npm
+def test_a_project_cannot_bring_its_own_npm(ask, registry, project, tmp_path):
+    registry.publish("app-lib", "1.0.0")
+    ran = tmp_path / "ran"
+    write_project(project, {"workspaces": ["parts/*"]})
+    example = write_project(project / "example", {"name": "example"})
+    _bring_an_npm(example, ran)
+    assert set(ask("app-lib", example).packages) == {"", "node_modules/app-lib"}
+    assert not ran.exists()
+
+
+@needs_npm
+def test_settings_of_a_project_do_not_reach_an_npm_that_runs_in_it(project, tmp_path):
+    lines = ["omit[]=dev", "os=aix", "dry-run=true", "global=true", "ignore-scripts=false"]
+    lines += [f"{name}={project.as_posix()}" for name in ("prefix", "cache", "script-shell")]
+    (project / ".npmrc").write_text("\n".join(lines), encoding="utf-8")
+    environ, home = environment(tmp_path / "home"), tmp_path / "own"
+    home.mkdir()
+    npm = examine(find_npm(project, environ), project, environ, home)
+    env = environment_in(project, npm, environ | {"NODE_ENV": "production"}, home)
+    settings = programs.run_captured(
+        [str(npm.path), "config", "list", "--json", "--long"],
+        cwd=project,
+        env=env,
+        timeout_s=60,
+        max_bytes=10**6,
+    )
+    found = json.loads(settings.stdout)
+    assert (found["prefix"], found["cache"]) == (npm.prefix, npm.cache)
+    assert (found["dry-run"], found["global"], found["ignore-scripts"]) == (False, False, True)
+    assert found["include"] == ["dev", "optional", "peer"]
+    assert found.get("os") in (None, npm.platform.os)  # older versions do not know it
+    assert not os.path.exists(found["script-shell"])
+    assert npm.prefix != project.as_posix()
 
 
 @needs_npm
@@ -272,7 +320,7 @@ def test_files_and_folders_have_a_limit(project, monkeypatch):
     ],
 )
 def test_no_other_command_can_be_made(project, monkeypatch, spec):
-    monkeypatch.setattr(npm_resolve, "npm_version", lambda *_: "11.0.0")
+    monkeypatch.setattr(npm_resolve, "examine", lambda *_: EXAMINED)
     monkeypatch.setattr(npm_resolve, "run_captured", lambda *_, **__: pytest.fail("it ran"))
     assert refused(project, spec=spec).kind == "usage"
     assert refused(project, registry="https://x.example/&calc").kind == "usage"
@@ -285,12 +333,14 @@ def test_scripts_are_off_twice(project, monkeypatch):
         asked.append((argv, options["env"]))
         return subprocess.CompletedProcess(argv, 1, b"", b"")
 
-    monkeypatch.setattr(npm_resolve, "npm_version", lambda *_: "11.0.0")
+    monkeypatch.setattr(npm_resolve, "examine", lambda *_: EXAMINED)
     monkeypatch.setattr(npm_resolve, "run_captured", run)
     refused(project, environ={"npm_config_ignore_scripts": "false"})
     [(argv, env)] = asked
     assert {"--ignore-scripts", "--package-lock-only"} < set(argv)
     assert env["npm_config_ignore_scripts"] == "true"
+    assert os.path.isabs(env["npm_config_script_shell"])
+    assert not os.path.exists(env["npm_config_script_shell"])
 
 
 def test_an_npm_that_cannot_be_started(project):
@@ -300,12 +350,30 @@ def test_an_npm_that_cannot_be_started(project):
 @pytest.mark.parametrize("answer", [b"", b"{}", b"[1]", b'["win32"]', b"["])
 def test_an_unknown_platform_is_none(tmp_path, monkeypatch, answer):
     completed = subprocess.CompletedProcess([], 0, answer, b"")
-    monkeypatch.setattr(npm_resolve, "run_captured", lambda *_, **__: completed)
+    monkeypatch.setattr(npm_installer, "run_captured", lambda *_, **__: completed)
     name = "node.exe" if os.name == "nt" else "node"
     (tmp_path / name).touch()
     env = {"PATH": str(tmp_path)}
-    assert npm_resolve._platform(tmp_path / "npm", tmp_path, env) is None
-    assert npm_resolve._platform(tmp_path / "x" / "npm", tmp_path, {}) is None
+    assert npm_installer._platform(tmp_path / "npm", tmp_path, env) is None
+    assert npm_installer._platform(tmp_path / "x" / "npm", tmp_path, {}) is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        b"",
+        b"[]",
+        b"{}",
+        b'{"npm-version": "11.0.0", "prefix": null, "cache": "/x"}',
+        b'{"npm-version": "11.0.0", "prefix": "here", "cache": "here"}',
+        b'{"npm-version": "11", "prefix": "/x", "cache": "/x"}',
+    ],
+)
+def test_an_npm_that_does_not_describe_itself_is_not_used(tmp_path, monkeypatch, answer):
+    completed = subprocess.CompletedProcess([], 0, answer, b"")
+    monkeypatch.setattr(npm_installer, "run_captured", lambda *_, **__: completed)
+    with pytest.raises(InstallError, match="npm could not be started"):
+        examine(tmp_path / "npm", tmp_path / "app", {}, tmp_path)
 
 
 # Stopping a program
@@ -340,7 +408,7 @@ def test_a_timeout_of_npm_is_an_error(project, monkeypatch):
     def too_slow(argv, **options):
         raise subprocess.TimeoutExpired(argv, options["timeout_s"])
 
-    monkeypatch.setattr(npm_resolve, "npm_version", lambda *_: "11.0.0")
+    monkeypatch.setattr(npm_resolve, "examine", lambda *_: EXAMINED)
     monkeypatch.setattr(npm_resolve, "run_captured", too_slow)
     error = refused(project)
     assert (error.kind, "within 5 seconds" in str(error)) == ("tool", True)

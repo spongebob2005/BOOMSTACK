@@ -12,14 +12,14 @@ else of it.
   exist, for versions of npm without that setting. An address on the web cannot be refused in the
   same way, because npm takes packages that bundle others for one. It is only downloaded, and
   whoever reads the lockfile has to refuse it.
-* **Package code.** Nothing is installed and install scripts are off, so none of it runs.
+* **Package code.** Nothing is installed and install scripts are off, so none of it runs. Nor does
+  code of the project, which could name a program for npm to start in its ``.npmrc``.
 
 npm keeps what it downloads in its usual cache and checks it against the hashes in the lockfile.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
@@ -35,11 +35,15 @@ from ..untrusted import parse_json
 from .gate import InstallError
 from .npm import (
     MANIFEST,
+    MAX_ANSWER_BYTES,
     MAX_LOCKFILE_BYTES,
+    QUESTION_TIMEOUT_S,
+    Npm,
+    environment_in,
+    examine,
     install_arguments,
     lockfile_name,
-    npm_environment,
-    npm_version,
+    own_environment,
     parse_lockfile,
     require_project,
     safe_argv,
@@ -51,18 +55,8 @@ _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 _MAX_MANIFESTS = 5_000
 _MAX_FOLDERS = 100_000
 _NOT_SEARCHED = frozenset({"node_modules", ".git"})
-_MAX_OUTPUT_BYTES = 1024 * 1024
-_QUESTION_TIMEOUT_S = 30
 _MAX_REASON = 300
 
-_SETTING_PREFIX = "npm_config_"
-_SETTINGS = {
-    "ignore_scripts": "true",  # on the command line as well
-    "allow_git": "none",
-    "allow_file": "none",
-    "allow_directory": "root",  # the workspaces of the project
-    "allow_remote": "all",  # npm 12 refuses them by default, packages that bundle others included
-}
 _DEPENDENCIES = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 _FOLDER_RE = re.compile(r"file:|[.~]{0,2}[/\\]|[A-Za-z]:[/\\]", re.IGNORECASE)
 _NOT_ALLOWED = {
@@ -75,14 +69,6 @@ _ERROR_LINE_RE = re.compile(r"npm (?:ERR!|error) (?!code |errno |syscall |A comp
 
 
 @dataclass(frozen=True, slots=True)
-class Platform:
-    """As Node.js calls them: ``win32`` and ``x64``."""
-
-    os: str
-    cpu: str
-
-
-@dataclass(frozen=True, slots=True)
 class ResolvedTree:
     """The files npm would write into the project. Nothing in them was checked."""
 
@@ -90,8 +76,7 @@ class ResolvedTree:
     lockfile_name: str
     lockfile: bytes
     packages: Mapping[str, Any]  # by folder, from the lockfile
-    npm_version: str
-    platform: Platform | None  # that npm installs for; None if unknown
+    npm: Npm  # that gave the answer
 
 
 def resolve(
@@ -108,45 +93,43 @@ def resolve(
     Raises ``InstallError`` if npm finds no answer, or cannot be asked.
     """
     require_project(project)
-    _require_own_project(project, npm, environ)
     try:
         with tempfile.TemporaryDirectory(prefix="boomstack-", ignore_cleanup_errors=True) as name:
             home = Path(name)
             folder = home / "project"
             folder.mkdir()
             lockfile = _copy_project(project, folder)
-            env = _environment(environ, project, home)
-            version = npm_version(npm, folder, env)
-            if version is None:
-                raise InstallError("npm could not be started", "tool")
+            found = examine(npm, project, environ, home)
+            _require_own_project(project, found, environ, home)
+            env = own_environment(environ, project, home)
             _run_npm(npm, spec, registry, folder, env, timeout_s)
             manifest = _read(folder / MANIFEST, _MAX_MANIFEST_BYTES)
             raw = _read(folder / lockfile, MAX_LOCKFILE_BYTES)
-            platform = _platform(npm, folder, env)
     except OSError as exc:
         reason = exc.strerror or type(exc).__name__
         raise InstallError(f"the project could not be prepared for npm: {reason}", "tool") from exc
     lock, reason = parse_lockfile(raw, lockfile)
     if lock is None:
-        raise InstallError(f"npm {version} did not say what it would install: {reason}", "tool")
-    return ResolvedTree(manifest, lockfile, raw, lock["packages"], version, platform)
+        raise InstallError(
+            f"npm {found.version} did not say what it would install: {reason}", "tool"
+        )
+    return ResolvedTree(manifest, lockfile, raw, lock["packages"], found)
 
 
-def _require_own_project(project: Path, npm: Path, environ: Mapping[str, str]) -> None:
+def _require_own_project(project: Path, npm: Npm, environ: Mapping[str, str], home: Path) -> None:
     """npm treats a workspace as a part of the project around it, and changes that one."""
     project = project.resolve()
     around = next((folder for folder in project.parents if _has_workspaces(folder)), None)
     if around is None:
         return
     # Which folders are workspaces is a matter of patterns that only npm reads as npm does.
-    argv = safe_argv(str(npm), ["prefix"])
     try:
         answer = run_captured(
-            argv,
+            safe_argv(str(npm.path), ["prefix"]),
             cwd=project,
-            env=npm_environment(environ, project),
-            timeout_s=_QUESTION_TIMEOUT_S,
-            max_bytes=_MAX_OUTPUT_BYTES,
+            env=environment_in(project, npm, environ, home),
+            timeout_s=QUESTION_TIMEOUT_S,
+            max_bytes=MAX_ANSWER_BYTES,
         )
         if os.path.samefile(answer.stdout.decode("utf-8", "replace").strip(), project):
             return
@@ -225,22 +208,6 @@ def _read(path: Path, limit: int) -> bytes:
     return raw
 
 
-def _environment(environ: Mapping[str, str], project: Path, home: Path) -> dict[str, str]:
-    """``home`` is a folder that nothing else uses; the files named here are not in it."""
-    env = {
-        name: value
-        for name, value in npm_environment(environ, project).items()
-        if not name.lower().startswith(_SETTING_PREFIX)
-    }
-    settings = {
-        **_SETTINGS,
-        "userconfig": str(home / "no-user-settings"),
-        "globalconfig": str(home / "no-global-settings"),
-        "git": str(home / "no-git"),
-    }
-    return env | {f"{_SETTING_PREFIX}{name}": value for name, value in settings.items()}
-
-
 def _run_npm(
     npm: Path,
     spec: PackageSpec,
@@ -266,7 +233,7 @@ def _run_npm(
             cwd=folder,
             env=env,
             timeout_s=timeout_s,
-            max_bytes=_MAX_OUTPUT_BYTES,
+            max_bytes=MAX_ANSWER_BYTES,
         )
     except subprocess.TimeoutExpired as exc:
         raise InstallError(
@@ -287,33 +254,3 @@ def _failure(completed: subprocess.CompletedProcess[bytes]) -> str:
         lines = _ERROR_LINE_RE.finditer(completed.stderr.decode("utf-8", "replace"))
         reason = next((line[1] for line in lines), "")
     return " ".join(reason.split())[:_MAX_REASON] or f"exit code {completed.returncode}"
-
-
-def _platform(npm: Path, folder: Path, env: Mapping[str, str]) -> Platform | None:
-    """Ask the Node.js that runs npm. It can be for another processor than this Python."""
-    node = _find_node(npm, env)
-    if node is None:
-        return None
-    question = "console.log(JSON.stringify([process.platform, process.arch]))"
-    try:
-        answer = run_captured(
-            [str(node), "-e", question],
-            cwd=folder,
-            env=env,
-            timeout_s=_QUESTION_TIMEOUT_S,
-            max_bytes=_MAX_OUTPUT_BYTES,
-        )
-        os_name, cpu = json.loads(answer.stdout)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None
-    return Platform(str(os_name), str(cpu))
-
-
-def _find_node(npm: Path, env: Mapping[str, str]) -> Path | None:
-    """As ``npm.cmd`` finds it: beside itself, or else in PATH. Elsewhere only PATH counts."""
-    name = "node.exe" if os.name == "nt" else "node"
-    path = next((value for key, value in env.items() if key.upper() == "PATH"), "")
-    folders = [Path(entry) for entry in path.split(os.pathsep) if entry]
-    if os.name == "nt":
-        folders.insert(0, npm.parent)
-    return next((folder / name for folder in folders if (folder / name).is_file()), None)

@@ -13,9 +13,9 @@ from boomstack.ecosystems.npm.spec import parse_spec
 from boomstack.installers import npm as npm_installer
 from boomstack.installers import npm_plan
 from boomstack.installers.gate import InstallError
-from boomstack.installers.npm import find_npm
+from boomstack.installers.npm import Npm, Platform, find_npm
 from boomstack.installers.npm_plan import plan_install, read_plan
-from boomstack.installers.npm_resolve import Platform, ResolvedTree
+from boomstack.installers.npm_resolve import ResolvedTree
 from tests.fixtures.npm_registry import (
     HAS_NPM,
     LocalRegistry,
@@ -44,7 +44,8 @@ def entry(name: str, version: str = "1.0.0", /, **fields) -> dict:
 
 def read(packages: dict, project: Path = Path("nowhere"), spec: str = "app-lib", platform=HERE):
     packages = {"": {}, "node_modules/app-lib": entry("app-lib"), **packages}
-    tree = ResolvedTree(b"{}", "package-lock.json", b"{}", packages, "11.0.0", platform)
+    npm = Npm(Path("npm"), "11.0.0", "prefix", "cache", platform)
+    tree = ResolvedTree(b"{}", "package-lock.json", b"{}", packages, npm)
     return read_plan(tree, parse_spec(spec), project, registry=REGISTRY)
 
 
@@ -391,7 +392,8 @@ def test_sizes_are_limited(monkeypatch):
 
 
 def test_an_unusable_plan_is_an_install_error(tmp_path, monkeypatch):
-    tree = ResolvedTree(b"{}", "package-lock.json", b"{}", {}, "11.0.0", HERE)
+    npm = Npm(Path("npm"), "11.0.0", "prefix", "cache", HERE)
+    tree = ResolvedTree(b"{}", "package-lock.json", b"{}", {}, npm)
     monkeypatch.setattr(npm_plan, "resolve", lambda *_, **__: tree)
     with pytest.raises(InstallError, match="plan for app-lib@latest cannot be used") as failed:
         options = {"registry": REGISTRY, "environ": {}, "timeout_s": 1}

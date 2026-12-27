@@ -30,6 +30,7 @@ report can say so.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -44,7 +45,7 @@ from ..ecosystems.npm.spec import is_exact_version, is_valid_name
 from ..models import InstallExecution, PostCheck
 from ..untrusted import parse_json
 from .gate import InstallError
-from .programs import is_inside, outside_folders, run_install
+from .programs import is_inside, outside_folders, run_captured, run_install
 
 MANIFEST = "package.json"
 LOCKFILE = "package-lock.json"
@@ -53,7 +54,10 @@ SHRINKWRAP = "npm-shrinkwrap.json"
 
 # Far larger than any real lockfile, and still a bound on what is read into memory.
 MAX_LOCKFILE_BYTES = 64 * 1024 * 1024
-_VERSION_TIMEOUT_S = 30
+# In place of the shell for scripts. npm quotes the name if a script would have run.
+NO_SHELL = "scripts-are-turned-off"
+QUESTION_TIMEOUT_S = 30
+MAX_ANSWER_BYTES = 1024 * 1024
 # Lockfile values are shown in the report; real versions and SRI strings are far shorter.
 _MAX_LOCK_VALUE = 200
 
@@ -77,6 +81,57 @@ _PINNED_SETTINGS = {
     "package_lock": "true",
     "package_lock_only": "false",
 }
+
+_SETTING_PREFIX = "npm_config_"
+# For an npm that uses no settings of the project or the person.
+_OWN_SETTINGS = {
+    "ignore_scripts": "true",  # on the command line as well
+    "allow_git": "none",
+    "allow_file": "none",
+    "allow_directory": "root",  # the workspaces of the project
+    "allow_remote": "all",  # npm 12 refuses them by default, packages that bundle others included
+    # To install a copy of a folder instead of a link, npm 10 and older run its "prepare" script.
+    "install_links": "false",
+    "update_notifier": "false",
+}
+# npm reads the ``.npmrc`` of the project that it runs in, and only a setting in its environment
+# comes before that. These would change what is installed, or where.
+_SETTINGS_IN_A_PROJECT = {
+    "global": "false",
+    "location": "user",
+    "workspaces": "null",
+    "dry_run": "false",
+    "usage": "false",
+    "package_lock": "true",
+    "package_lock_only": "false",
+    "include": "dev\n\noptional\n\npeer",  # comes before "omit", which NODE_ENV can set as well
+    "install_strategy": "hoisted",
+    "legacy_peer_deps": "false",
+    "engine_strict": "false",
+    "force": "false",
+    "bin_links": "true",
+    "offline": "false",
+    "loglevel": "notice",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Platform:
+    """As Node.js calls them: ``win32`` and ``x64``."""
+
+    os: str
+    cpu: str
+
+
+@dataclass(frozen=True, slots=True)
+class Npm:
+    """An npm, and what it says about itself in a folder where nobody has settings."""
+
+    path: Path
+    version: str
+    prefix: str  # where it puts global packages
+    cache: str
+    platform: Platform | None  # that it installs for; None if unknown
 
 
 def require_project(project: Path) -> None:
@@ -178,6 +233,110 @@ def npm_environment(environ: Mapping[str, str], project: Path) -> dict[str, str]
     return env
 
 
+def own_environment(environ: Mapping[str, str], project: Path, home: Path) -> dict[str, str]:
+    """For an npm that uses no settings of ``project``, of the person or in ``environ``.
+
+    ``home`` is a folder that nothing else uses. The files that are named here are not in it. That
+    is the point for the shell: npm 10 and older run the "prepare" script of a package that they
+    link to, whatever ``ignore-scripts`` says, and packages that need each other in a circle are
+    enough to get such a link. Without a shell the script cannot run, and the install fails.
+    """
+    env = {
+        name: value
+        for name, value in npm_environment(environ, project).items()
+        if not name.lower().startswith(_SETTING_PREFIX)
+    }
+    settings = {
+        **_OWN_SETTINGS,
+        "userconfig": str(home / "no-user-settings"),
+        "globalconfig": str(home / "no-global-settings"),
+        "git": str(home / "no-git"),
+        "script_shell": str(home / NO_SHELL),
+    }
+    return env | _as_variables(settings)
+
+
+def environment_in(
+    project: Path, npm: Npm, environ: Mapping[str, str], home: Path
+) -> dict[str, str]:
+    """As ``own_environment``, for an npm that runs in ``project`` and so reads its ``.npmrc``.
+
+    On Windows the prefix decides which npm runs: ``npm.cmd`` starts the one that it finds there. A
+    project that sets it would have its own code started in place of npm.
+    """
+    settings = {
+        **_SETTINGS_IN_A_PROJECT,
+        "prefix": npm.prefix,
+        "cache": npm.cache,
+        "logs_dir": os.path.join(npm.cache, "_logs"),
+    }
+    if npm.platform is not None:
+        settings |= {"os": npm.platform.os, "cpu": npm.platform.cpu}
+    return own_environment(environ, project, home) | _as_variables(settings)
+
+
+def _as_variables(settings: Mapping[str, str]) -> dict[str, str]:
+    return {f"{_SETTING_PREFIX}{name}": value for name, value in settings.items()}
+
+
+def examine(npm: Path, project: Path, environ: Mapping[str, str], home: Path) -> Npm:
+    """Ask ``npm`` about itself, outside ``project``. Raises ``InstallError`` if it cannot answer.
+
+    ``home`` is a folder that nothing else uses.
+    """
+    folder = home / "empty"
+    folder.mkdir()
+    # Without one npm looks for a project in the folders above.
+    (folder / MANIFEST).write_text("{}", encoding="utf-8")
+    env = own_environment(environ, project, home)
+    try:
+        answer = run_captured(
+            # It does not answer inside a workspace, and somebody can have one around the folder.
+            safe_argv(str(npm), ["config", "list", "--long", "--json", "--no-workspaces"]),
+            cwd=folder,
+            env=env,
+            timeout_s=QUESTION_TIMEOUT_S,
+            max_bytes=MAX_ANSWER_BYTES,
+        )
+        found = json.loads(answer.stdout)
+        version, prefix, cache = (found[key] for key in ("npm-version", "prefix", "cache"))
+        if not is_exact_version(version) or not os.path.isabs(prefix) or not os.path.isabs(cache):
+            raise ValueError(version)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+        raise InstallError("npm could not be started", "tool") from exc
+    return Npm(npm, version, prefix, cache, _platform(npm, folder, env))
+
+
+def _platform(npm: Path, folder: Path, env: Mapping[str, str]) -> Platform | None:
+    """Ask the Node.js that runs npm. It can be for another processor than this Python."""
+    node = _find_node(npm, env)
+    if node is None:
+        return None
+    question = "console.log(JSON.stringify([process.platform, process.arch]))"
+    try:
+        answer = run_captured(
+            [str(node), "-e", question],
+            cwd=folder,
+            env=env,
+            timeout_s=QUESTION_TIMEOUT_S,
+            max_bytes=MAX_ANSWER_BYTES,
+        )
+        os_name, cpu = json.loads(answer.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return Platform(str(os_name), str(cpu))
+
+
+def _find_node(npm: Path, env: Mapping[str, str]) -> Path | None:
+    """As ``npm.cmd`` finds it: beside itself, or else in PATH. Elsewhere only PATH counts."""
+    name = "node.exe" if os.name == "nt" else "node"
+    path = next((value for key, value in env.items() if key.upper() == "PATH"), "")
+    folders = [Path(entry) for entry in path.split(os.pathsep) if entry]
+    if os.name == "nt":
+        folders.insert(0, npm.parent)
+    return next((folder / name for folder in folders if (folder / name).is_file()), None)
+
+
 def npm_version(npm: Path, project: Path, environ: Mapping[str, str]) -> str | None:
     try:
         completed = subprocess.run(  # noqa: S603 - fixed arguments, npm found by find_npm
@@ -187,7 +346,7 @@ def npm_version(npm: Path, project: Path, environ: Mapping[str, str]) -> str | N
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=_VERSION_TIMEOUT_S,
+            timeout=QUESTION_TIMEOUT_S,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):

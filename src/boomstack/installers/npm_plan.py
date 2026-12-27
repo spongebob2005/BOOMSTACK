@@ -30,8 +30,8 @@ from ..acquisition.integrity import parse_sri
 from ..ecosystems.npm.spec import PackageSpec, is_exact_version, is_valid_name
 from ..untrusted import parse_json
 from .gate import InstallError
-from .npm import MANIFEST, MAX_LOCKFILE_BYTES, parse_lockfile, same_integrity
-from .npm_resolve import Platform, ResolvedTree, resolve
+from .npm import MANIFEST, MAX_LOCKFILE_BYTES, Platform, parse_lockfile, same_integrity
+from .npm_resolve import ResolvedTree, resolve
 from .plan import InstallPlan, PlannedPackage
 
 MODULES = "node_modules"
@@ -98,7 +98,7 @@ def read_plan(tree: ResolvedTree, spec: PackageSpec, project: Path, *, registry:
             continue
         if _is_in_place(project, place, entry, before.get(place)):
             kept.add(place)
-        elif _is_for_another(tree.platform, entry):
+        elif _is_for_another(tree.npm.platform, entry):
             if place == wanted:
                 raise ValueError(f"{spec.name} is not for this system")
             elsewhere.add(_label(place, entry))
@@ -123,7 +123,7 @@ def read_plan(tree: ResolvedTree, spec: PackageSpec, project: Path, *, registry:
         InstallPlan(
             tuple(packages.values()),
             tuple(sorted(used)),
-            f"npm {tree.npm_version}",
+            f"npm {tree.npm.version}",
             tuple(sorted(elsewhere)),
         ),
         tree,
