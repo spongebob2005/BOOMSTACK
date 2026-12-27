@@ -151,7 +151,36 @@ def test_ordinary_commands_do_not_hide(words):
     assert not hides_command(" ".join(words))
 
 
-@pytest.mark.parametrize("text", ["a.", "nc ", "sh -i ", "powershell -", "0:", "-w ", "//", "1234"])
+@pytest.mark.parametrize(("between", "found"), [(200, True), (201, False)])
+@pytest.mark.parametrize("name", ["nc", "ncat.exe"])
+def test_the_shell_has_to_be_near_the_name_of_the_program(name, between, found):
+    option = " ".join(("-e", "/bin/sh"))
+    assert opens_remote_shell(f"{name} {'x' * (between - 1)} {option}") is found
+
+
+@pytest.mark.parametrize("end", ["\n", "|", ";", "&"])
+def test_the_shell_of_the_next_command_does_not_count(end):
+    option = " ".join(("-e", "/bin/sh"))
+    assert not opens_remote_shell(f"nc -z localhost 80 {end} tool {option}")
+    assert opens_remote_shell(f"tool {end}nc localhost 80 {option}")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a.",
+        "nc ",
+        "sh -i ",
+        "powershell -",
+        "0:",
+        "-w ",
+        "//",
+        "1234",
+        "-e ",
+        "-e sh ",
+        "nc;-e sh ",
+    ],
+)
 def test_the_patterns_take_linear_time(text):
     started = time.perf_counter()
     for find in (capture_addresses, opens_remote_shell, hides_command):
