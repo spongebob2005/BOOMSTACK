@@ -50,5 +50,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: pyproject.toml
+      # The tests run a real Bun, and npm, which is there already, with handmade packages.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
       - run: python -m pip install -e ".[dev]"
       - run: pytest -q
