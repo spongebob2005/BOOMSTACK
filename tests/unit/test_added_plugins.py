@@ -118,7 +118,6 @@ def test_it_can_say_that_it_cannot_check_a_package(tmp_path, context):
         ("import os; os._exit(7)", "ended without an answer (exit code 7)"),
         ("return ['text']", "something other than a finding"),
         ("return None", "TypeError"),
-        ("while True: yield " + FOUND, "more than 1000 findings"),
         ("yield make_finding", "NameError"),
     ],
 )
@@ -129,6 +128,40 @@ def test_a_faulty_plugin_ends_alone(tmp_path, context, body, detail):
     assert run.findings == ()
     assert run.complete
     assert not outcome(plugin(tmp_path, body, mandatory=True), context)[0].complete
+
+
+FLOOD = """
+yield finding(self, "seen", Severity.HIGH, 0.8, [], "decides")
+for n in range(5000):
+    yield finding(self, "seen", Severity.HIGH, 0.1, [], str(n))
+    yield finding(self, "seen", Severity.INFO, 1, [], str(n))
+yield finding(self, "seen", Severity.CRITICAL, 0.9, [], "last")
+"""
+
+
+def test_a_package_cannot_silence_a_plugin_by_giving_it_too_much_to_find(tmp_path, context):
+    run, result = outcome(plugin(tmp_path, FLOOD), context)
+    assert (result.status, result.findings, result.unfinished) == ("ok", 401, True)
+    assert not run.complete  # though the plugin is optional
+    assert {"decides", "last"} <= {f.explanation for f in run.findings}
+
+
+def test_a_package_cannot_silence_a_plugin_with_long_texts(tmp_path, context):
+    body = """
+long = "\\U0001f600" * 100_000
+for n in range(200):
+    proof = [Evidence("file", long, long)] * 50
+    yield finding(self, "seen", Severity.HIGH, 0.8, proof, long)
+"""
+    run, result = outcome(plugin(tmp_path, body), context)
+    assert (result.status, result.findings, result.unfinished) == ("ok", 200, False)
+    assert len(run.findings[0].evidence) == 10
+
+
+def test_an_unknown_severity_is_refused(tmp_path, context):
+    body = f"item = {FOUND}\nobject.__setattr__(item, 'severity', 'fatal')\nyield item"
+    run, result = outcome(plugin(tmp_path, body), context)
+    assert (result.status, run.findings) == ("error", ())
 
 
 def test_it_is_stopped_at_its_time_limit(tmp_path, context):
@@ -158,7 +191,6 @@ yield item
         ("confidence", 7),
         ("confidence", float("nan")),
         ("confidence", True),
-        ("severity", "fatal"),
         ("explanation", 3),
         ("in_script", "yes"),
     ],
@@ -383,6 +415,18 @@ def test_a_failing_plugin_is_named_in_the_report(run, tmp_path, benign):
     report = json.loads(result.stdout)
     assert not report["risk"]["complete"]
     assert "mandatory plugin my-check failed" in report["risk"]["incomplete_reasons"][0]
+
+
+def test_the_report_says_that_not_all_findings_count(run, tmp_path, benign):
+    run("plugin", "add", write(tmp_path, source(FLOOD.replace("0.9", "0"))), "--yes")
+    result = run("scan", benign, "--json")
+    assert result.exit_code == 3
+    report = json.loads(result.stdout)
+    assert report["risk"]["band"] == "unknown"
+    assert report["risk"]["family_scores"]["x_my_check"] == pytest.approx(0.44)
+    assert report["risk"]["incomplete_reasons"] == [
+        "plugin my-check: it found more than a report holds; the strongest count"
+    ]
 
 
 def test_there_is_no_scan_with_a_plugin_that_was_changed(run, tmp_path, benign, plugin_folder):

@@ -7,18 +7,22 @@ plugin itself prints is dropped, because it would end up inside that document.
 from __future__ import annotations
 
 import faulthandler
-import itertools
 import json
 import os
 import pickle
 import sys
+from collections.abc import Iterable
 from types import ModuleType
 from typing import Any
 
-from ..models import PluginFinding
+from ..models import PluginFinding, Severity
 from .base import AnalysisContext, SkipPlugin
 
-MAX_FINDINGS = 1000
+# The package decides how much a plugin finds, so what is over a limit is left out. It is no error:
+# that would silence the plugin. Texts are cut for the same reason.
+MAX_OF_A_SEVERITY = 200
+MAX_EVIDENCE = 10
+MAX_TEXT = 500
 _MODULE = "boomstack_added_plugin"
 # The process that started this one stops it at the time limit. If that one is gone, it ends by
 # itself this much later, even in the middle of a call that never returns to Python.
@@ -44,25 +48,55 @@ def run_source(source: bytes, plugin_id: str, context: AnalysisContext) -> dict[
         sys.modules[_MODULE] = module  # where dataclasses and the like look for it
         exec(compile(source, f"{plugin_id}.py", "exec"), module.__dict__)  # noqa: S102
         produced = module.Plugin().analyse(context)
-        findings = list(itertools.islice(produced, MAX_FINDINGS + 1))
-        if len(findings) > MAX_FINDINGS:
-            raise ValueError(f"more than {MAX_FINDINGS} findings")
-        return {"findings": [_as_json(item) for item in findings]}
+        findings, dropped = _strongest(produced)
+        return {"findings": [_as_json(item) for item in findings], "dropped": dropped}
     except SkipPlugin as exc:
-        return {"skipped": str(exc)}
+        return {"skipped": _short(str(exc))}
     except BaseException as exc:  # noqa: BLE001 - also sys.exit(), which would look like an answer
-        return {"error": f"{type(exc).__name__}: {exc}"}
+        return {"error": _short(f"{type(exc).__name__}: {exc}")}
 
 
-def _as_json(item: Any) -> dict[str, Any]:
-    if not isinstance(item, PluginFinding):
-        raise TypeError(f"returned something other than a finding: {item!r}")
+def _strongest(produced: Iterable[Any]) -> tuple[list[PluginFinding], int]:
+    """The findings to report, and how many were left out.
+
+    Of each severity, the most certain ones are kept. The one that decides the score is therefore
+    always among them, whatever weights are configured.
+    """
+    kept: dict[Severity, list[PluginFinding]] = {severity: [] for severity in Severity}
+    dropped = 0
+    for item in produced:
+        if not isinstance(item, PluginFinding):
+            raise TypeError(f"returned something other than a finding: {item!r}")
+        same = kept[Severity(item.severity)]
+        same.append(item)
+        if len(same) >= 2 * MAX_OF_A_SEVERITY:
+            dropped += _cut(same)
+    dropped += sum(_cut(same) for same in kept.values())
+    return [item for same in kept.values() for item in same], dropped
+
+
+def _cut(findings: list[PluginFinding]) -> int:
+    over = len(findings) - MAX_OF_A_SEVERITY
+    if over <= 0:
+        return 0
+    findings.sort(key=lambda item: -item.confidence)
+    del findings[MAX_OF_A_SEVERITY:]
+    return over
+
+
+def _short(value: Any) -> Any:
+    if isinstance(value, str) and len(value) > MAX_TEXT:
+        return value[: MAX_TEXT - 3] + "..."
+    return value
+
+
+def _as_json(item: PluginFinding) -> dict[str, Any]:
     return {
         "signal_id": item.signal_id,
         "severity": item.severity,
         "confidence": item.confidence,
-        "evidence": [[e.kind, e.location, e.excerpt] for e in item.evidence],
-        "explanation": item.explanation,
+        "evidence": [[e.kind, _short(e.location), e.excerpt] for e in item.evidence[:MAX_EVIDENCE]],
+        "explanation": _short(item.explanation),
         "in_script": item.in_script,
         "at_start": item.at_start,
     }

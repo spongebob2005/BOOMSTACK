@@ -578,7 +578,9 @@ def _incomplete_reasons(run: ScanRun) -> list[str]:
         reasons.append("a file names an encoding that is not read")
     if evaluation.plugin_run is not None:
         reasons.extend(
-            f"mandatory plugin {o.id} {'failed' if o.status == 'error' else 'did not run'}: "
+            f"plugin {o.id}: {o.detail}"
+            if o.status == "ok"
+            else f"mandatory plugin {o.id} {'failed' if o.status == 'error' else 'did not run'}: "
             f"{o.detail}"
             for o in evaluation.plugin_run.outcomes
             if o.unfinished

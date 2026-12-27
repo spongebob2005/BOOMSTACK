@@ -24,8 +24,8 @@ from .. import workers  # noqa: F401
 from ..models import Ecosystem, Evidence, EvidenceKind, PluginFinding, Severity
 from ..untrusted import parse_json
 from .api import signal_family
-from .base import AnalysisContext, SkipPlugin
-from .child import MAX_FINDINGS
+from .base import AnalysisContext, PartialFindings, SkipPlugin
+from .child import MAX_EVIDENCE, MAX_OF_A_SEVERITY, MAX_TEXT
 
 # In isolated mode Python takes no folder and no setting from its surroundings. The import path is
 # that of this process, so that the plugin finds the same BoomStack and the same libraries.
@@ -40,9 +40,9 @@ _ENVIRONMENT = frozenset(
         *("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "USERPROFILE", "TEMP", "TMP"),
     }
 )
-_MAX_ANSWER_BYTES = 16 * 1024 * 1024
-_MAX_EVIDENCE = 50
-_MAX_TEXT = 500
+_MAX_FINDINGS = MAX_OF_A_SEVERITY * len(Severity)
+# More than the longest answer that ``child.py`` gives, with every character written as an escape.
+_MAX_ANSWER_BYTES = 128 * 1024 * 1024
 
 
 class PluginFailed(Exception):  # noqa: N818 (the name is shown in reports)
@@ -69,12 +69,15 @@ class ExternalPlugin:
         if "error" in answer:
             raise PluginFailed(_text(answer["error"], "error"))
         findings = answer.get("findings")
-        if not isinstance(findings, list) or len(findings) > MAX_FINDINGS:
+        if not isinstance(findings, list) or len(findings) > _MAX_FINDINGS:
             raise PluginFailed("its answer has no usable list of findings")
         try:
-            return [self._finding(item) for item in findings]
+            usable = [self._finding(item) for item in findings]
         except (KeyError, TypeError, ValueError) as exc:
             raise PluginFailed(f"a finding cannot be used: {exc}") from exc
+        if answer.get("dropped"):
+            raise PartialFindings("it found more than a report holds; the strongest count", usable)
+        return usable
 
     def _ask(self, context: AnalysisContext) -> dict[str, Any]:
         task = bytes(ForkingPickler.dumps((self.source, self.id, self.timeout_s, context)))
@@ -126,7 +129,7 @@ class ExternalPlugin:
             signal_id=signal_id,
             severity=Severity(item["severity"]),
             confidence=float(confidence),
-            evidence=tuple(_evidence(*entry) for entry in item["evidence"][:_MAX_EVIDENCE]),
+            evidence=tuple(_evidence(*entry) for entry in item["evidence"][:MAX_EVIDENCE]),
             explanation=_text(item["explanation"], "explanation"),
             in_script=None if in_script is None else bool(in_script),
             at_start=bool(at_start),
@@ -141,5 +144,5 @@ def _evidence(kind: Any, location: Any, excerpt: Any) -> Evidence:
 
 def _text(value: Any, name: str) -> str:
     if not isinstance(value, str):
-        raise ValueError(f"{name} has to be a text, got {value!r}"[:_MAX_TEXT])
-    return value if len(value) <= _MAX_TEXT else value[: _MAX_TEXT - 3] + "..."
+        raise ValueError(f"{name} has to be a text, got {value!r}"[:MAX_TEXT])
+    return value if len(value) <= MAX_TEXT else value[: MAX_TEXT - 3] + "..."
