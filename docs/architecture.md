@@ -73,6 +73,25 @@ pip leaves out a package that is there in the wanted version, wherever that came
 success. So its own report must name every file of the plan. The environment is then read from outside:
 to start its Python would run whatever the new packages run whenever Python starts.
 
+### Bun
+
+Bun uses the registry of npm, so the scans are the same. `installers/node_install.py` has what an install with
+Bun shares with one with npm: the project gets the planned lockfile, the package manager runs without a package
+name, and in every case but success the project gets its own files back. The code for Bun is in `bun_resolve.py`,
+`bun_plan.py`, `bun_install.py` and `bun_check.py`. It differs where Bun does:
+
+- Bun keeps no record of what is in `node_modules`, and can put a package in another folder than the lockfile
+  says. So the check goes by content: every folder that is new must have the files of a scanned package
+  (`bun_files.py`). The scans of a tree keep the hash of each file for that.
+- A folder with the right name and version counts for Bun as installed, whatever else is in it. If a package that
+  is in the plan has such a folder with other files, the install is refused before it starts.
+- Bun follows links in `node_modules` and would write to where they lead, so a link on the way to a package is
+  refused.
+- Its settings can load code, name other registries or turn off the check of hashes. It cannot be given other
+  values for all of them, so each file is kept away from it in its own way; `bun_install.py` and `bun.py` say how.
+- Bun runs TypeScript and JSX in packages. These files are not analysed yet, so a scan for Bun that finds any is
+  incomplete, and never an Allow.
+
 ### npm
 
 npm makes the plan too, with `--package-lock-only` in a copy of the manifests and the lockfile. The result is a
@@ -106,7 +125,7 @@ An ecosystem is where a name is registered; a package manager is the program tha
 
 Every `PackageIdentity` stores the package manager, and the ecosystem is derived from it. Names,
 advisories, cached answers and policy entries belong to an ecosystem, because the same name can be an
-unrelated package in another one. `bun` is defined here but cannot be scanned yet.
+unrelated package in another one.
 
 ## Adapters translate, plugins judge
 

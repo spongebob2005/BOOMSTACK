@@ -8,7 +8,7 @@ dependencies (6.10). Both are rebuilt with `python -m tests.fixtures.report_samp
 
 ## 6. JSON report contract: `boomstack.report/v1`
 
-Produced by `boomstack scan --json`, `boomstack install npm|pip ... --json`, or `--json-out FILE`. One JSON
+Produced by `boomstack scan --json`, `boomstack install npm|bun|pip ... --json`, or `--json-out FILE`. One JSON
 object, UTF-8, keys in snake_case. Sample: `../samples/report-v1.sample.json` (a block case with every
 section populated).
 
@@ -21,7 +21,7 @@ section populated).
 | `tool` | object | `{ name: "boomstack", version }` |
 | `command` | `"scan" \| "install"` | |
 | `mode` | `"developer" \| "ci"` | |
-| `package_manager` | `"npm" \| "pip"` | The one that would install the package; present even when `package` is null. `"bun"` is reserved. Reports written before this field was added do not have it |
+| `package_manager` | `"npm" \| "bun" \| "pip"` | The one that would install the package; present even when `package` is null. Reports written before this field was added do not have it |
 | `target` | object | `{ kind: "registry" \| "local", spec: string \| null, path: string \| null }` |
 | `package` | object \| null | null only if resolution failed (6.2) |
 | `stages` | array | Ordered pipeline stages (6.3); always all ids, in order |
@@ -94,10 +94,11 @@ interactive session, null otherwise), `effective_action` (what happened after Wa
 `attempted` (bool), `argv` (string[]), `npm_version`, `exit_code`, `scripts` (`"ignored"`, or `"none"` if
 packages of this kind have no install scripts, as wheels), `post_check`
 (`{ status: "passed" | "failed" | "skipped", lock_version, lock_integrity }`; for npm, version and hash of the
-package that was asked for, as npm recorded them), `unscanned_packages` (int: packages that were added or
+package that was asked for, as npm recorded them, and for Bun those of the scanned files that are in its folder),
+`unscanned_packages` (int: packages that were added or
 changed, but are not among those that were scanned; any of them fails the check), `installer` (string \| null:
 the program and its version, `"pip 26.3"`), `requirements` (string[]: one line for each file that may be
-installed, `name==version --hash=sha256:...` for pip and `name@version sha512-...` for npm). Reports written
+installed, `name==version --hash=sha256:...` for pip and `name@version sha512-...` for npm and Bun). Reports written
 before the last two were added do not have them, and older ones for npm have no requirements and count the
 packages that came with the scanned one in `unscanned_packages`.
 
@@ -203,13 +204,17 @@ text above leaves a choice:
 - **The `install` section.** It is null when nothing was planned (a Block, a Warn not confirmed with
   `--execute`, a package whose integrity was not verified, or if everything was installed before). A dry run
   (an install without `--execute`) has an object with `attempted: false` and the `argv` that `--execute`
-  would run, with `npm` or `pip` as the program name; after a Warn the dry run
+  would run, with `npm`, `bun` or `pip` as the program name; after a Warn the dry run
   still exits 3, because an install would need the Warn confirmed. Additive fields: `install.detail` (one
   sentence on what happened) and `install.post_check.detail` (why the check passed, failed or was skipped).
 - **Installs with npm.** `install npm` scans every package that npm would add or replace (6.10). `argv` names no
   package: npm gets the lockfile that it planned before, and `requirements` has what is in it. In an install,
   `argv[0]` is the full path of the npm that ran. If only `package.json` or the lockfile has to change, npm runs
   with no requirements.
+- **Installs with Bun.** The same as for npm, with `package_manager: "bun"` and the ecosystem `npm`.
+  `npm_version` is null and `installer` names the Bun. In a dry run `argv` has `--config=no-settings.toml`: an
+  install gives the full path of an empty file there. A package with TypeScript or JSX files has
+  `risk.complete: false`, as Bun can run them and they are not analysed.
 - **Installs with pip.** `install pip` scans every package that pip would add (6.10). `argv` has the options
   that pip is given, with `pip` as the program name in a dry run. In an install, `argv[0]` is the full path of
   the Python whose pip ran; the code that BoomStack starts pip with is left out. The files it installs are in
@@ -344,7 +349,7 @@ text above leaves a choice:
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
   `audit` is `ok` when the CLI wrote the audit event (its `detail` names the event id) and `failed`
   when it could not; a report built outside the CLI leaves it `skipped`. `install` is `ok` when the
-  check after the install passed, `failed` when npm or pip failed, or what they installed was not what was
+  check after the install passed, `failed` when the package manager failed, or what it installed was not what was
   scanned or could not be checked (`post_check.status` is `failed` for a mismatch and `skipped` otherwise),
   and `skipped` when nothing was installed. It is also `failed` if the scan did not verify a file, so that
   nothing could be installed.

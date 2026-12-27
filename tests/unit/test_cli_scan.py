@@ -142,9 +142,46 @@ def test_a_pip_scan_that_breaks_off_is_audited_as_pip(runner, monkeypatch, audit
 
 
 def test_a_package_manager_that_cannot_be_scanned_for_is_refused(runner):
-    result = runner.invoke(cli.main, ["scan", "express", "--pm", "bun"])
+    result = runner.invoke(cli.main, ["scan", "express", "--pm", "yarn"])
     assert result.exit_code == 2
-    assert "'npm', 'pip'" in result.stderr
+    assert "'npm', 'bun', 'pip'" in result.stderr
+
+
+def test_pm_bun_scans_the_package_on_npm(runner, monkeypatch, audit_log):
+    fetcher = serve("bs-fixture-benign", {"1.0.0": build("bs-fixture-benign")})
+    monkeypatch.setattr(scan, "RequestsFetcher", lambda *args, **kwargs: fetcher)
+    result = runner.invoke(cli.main, ["scan", "bs-fixture-benign", "--pm", "bun", "--json"])
+    report = json.loads(result.stdout)
+    assert (report["package_manager"], report["package"]["ecosystem"]) == ("bun", "npm")
+    [line] = audit_log.read_text(encoding="ascii").splitlines()
+    assert json.loads(line)["package_manager"] == "bun"
+
+
+def test_what_only_bun_runs_makes_only_its_scans_incomplete(runner, tmp_path):
+    code = {"lib/a.ts": b"1", "lib/B.TSX": b"1", "c.mts": b"1", "d.cts": b"1", "e.jsx": b"1"}
+    types = {"index.d.ts": b"export {}", "a.d.mts": b"", "b.d.cts": b"", "styles.css": b""}
+    members = [Member("package/package.json", manifest("typed"))]
+
+    def scanned(files, manager):
+        path = tmp_path / "typed.tgz"
+        path.write_bytes(
+            make_tgz([*members, *(Member(f"package/{name}", data) for name, data in files.items())])
+        )
+        result = runner.invoke(cli.main, ["scan", str(path), "--pm", manager, "--json"])
+        return result.exit_code, json.loads(result.stdout)
+
+    assert scanned(code | types, "npm")[0] == 0
+    assert scanned(types, "bun")[0] == 0
+    exit_code, report = scanned(code | types, "bun")
+    assert (exit_code, report["risk"]["band"], report["risk"]["complete"]) == (3, "unknown", False)
+    assert report["risk"]["incomplete_reasons"] == [
+        "Bun can run its files in TypeScript or JSX, which are not analysed"
+    ]
+    [features] = [stage for stage in report["stages"] if stage["id"] == "features"]
+    assert features["status"] == "warn"
+    assert features["detail"].endswith("5 files in TypeScript or JSX not read")
+    [note] = [note for note in report["limitations"] if "TypeScript" in note]
+    assert note.startswith("5 files in TypeScript or JSX, such as package/lib/a.ts, were not")
 
 
 def test_unknown_package_is_a_usage_error(runner, monkeypatch):

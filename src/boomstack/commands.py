@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import click
 
@@ -15,7 +16,7 @@ from . import audit
 from .acquisition.acquire import look_up
 from .acquisition.fetch import FetchError
 from .acquisition.pipeline import LocalFileError
-from .asked import Asked, AskedNpm, AskedPip
+from .asked import Asked, AskedBun, AskedNpm, AskedPip
 from .config import Config, ConfigError, load_config
 from .deadline import Deadline
 from .ecosystems.errors import PackageNotFound, RegistryError, SpecError, VersionNotFound
@@ -23,12 +24,14 @@ from .ecosystems.npm.spec import PackageSpec
 from .ecosystems.npm.spec import parse_spec as parse_package_spec
 from .ecosystems.pypi.environment import PythonNotUsable, find_environment
 from .ecosystems.pypi.spec import parse_spec
+from .installers.bun import find_bun
+from .installers.bun_install import BunInstaller
+from .installers.bun_plan import plan_install as plan_bun_install
 from .installers.conflicts import find_conflicts
 from .installers.gate import Installer, InstallError, gate
 from .installers.node_project import require_project
 from .installers.npm import find_npm
 from .installers.npm_install import NpmInstaller
-from .installers.npm_plan import NpmPlan
 from .installers.npm_plan import plan_install as plan_npm_install
 from .installers.pip_check import find_package_folders
 from .installers.pip_install import PipInstaller, read_installed_packages
@@ -225,7 +228,7 @@ def _record_and_emit(
 @click.option(
     "--pm",
     "package_manager",
-    type=click.Choice(["npm", "pip"]),
+    type=click.Choice(["npm", "bun", "pip"]),
     default="npm",
     show_default=True,
     help="The package manager that would install the package.",
@@ -251,8 +254,8 @@ def scan(
 ):
     """Scan a package without installing it.
 
-    TARGET is a package on npm (name[@version|@tag]) or a local .tgz. With --pm pip it is a
-    project on PyPI (name[==version]) or a local wheel or source distribution.
+    TARGET is a package on npm (name[@version|@tag]) or a local .tgz, also with --pm bun. With
+    --pm pip it is a project on PyPI (name[==version]) or a local wheel or source distribution.
 
     Exit codes: 0 allow, 1 internal error, 2 usage error, 3 warn (not confirmed),
     4 block.
@@ -372,16 +375,17 @@ def _install_options(what_execute_does: str):
     return add
 
 
-@install.command("npm")
-@click.argument("package")
-@_install_options(
+_SCANNED_FILES_ONLY = _install_options(
     "Install after an Allow (or a confirmed Warn), only the files that were scanned and with "
     "install scripts disabled."
 )
+
+
+@install.command("npm")
+@click.argument("package")
+@_SCANNED_FILES_ONLY
 @_report_options
-def install_npm(
-    package, execute, yes_warn, as_json, json_out, ci_flag, no_color, policy_path, config_path
-):
+def install_npm(package, **options):
     """Scan an npm package and all it needs, then install them if the policy allows it.
 
     PACKAGE is name, name@version or name@tag. It is installed into the project in this folder.
@@ -391,19 +395,53 @@ def install_npm(
     Exit codes: 0 allowed (and, with --execute, installed), 1 internal error, 2 usage error,
     3 warn not confirmed, 4 block, 5 install failed or integrity alarm.
     """
+    _install_into_project(package, "npm", **options)
+
+
+@install.command("bun")
+@click.argument("package")
+@_SCANNED_FILES_ONLY
+@_report_options
+def install_bun(package, **options):
+    """Scan an npm package and all it needs, then let Bun install them if the policy allows it.
+
+    PACKAGE is name, name@version or name@tag. It is installed into the project in this folder.
+    Bun works out which packages are needed; each of them is scanned, and the strictest decision
+    is the one for all. Settings in a bunfig.toml, .npmrc or .env are not used.
+
+    Exit codes: 0 allowed (and, with --execute, installed), 1 internal error, 2 usage error,
+    3 warn not confirmed, 4 block, 5 install failed or integrity alarm.
+    """
+    _install_into_project(package, "bun", **options)
+
+
+def _install_into_project(
+    package: str,
+    manager: Literal["npm", "bun"],
+    *,
+    execute: bool,
+    yes_warn: bool,
+    as_json: bool,
+    json_out: Path | None,
+    ci_flag: bool,
+    no_color: bool,
+    policy_path: Path | None,
+    config_path: Path | None,
+) -> None:
     log_path = audit.default_log_path()
     project = Path.cwd()
     mode = detect_mode(ci_flag, os.environ)
-    with _failures_recorded(log_path, "install", "npm", package, mode) as progress:
+    with _failures_recorded(log_path, "install", manager, package, mode) as progress:
         started = time.perf_counter()
         config = load_config(config_path)
         policy = load_policy(policy_path)
-        if classify_target(package).kind == "local":
-            raise InstallError(_NO_LOCAL_FILES.format("express@5.2.1", ""), "usage")
+        if classify_target(package, manager).kind == "local":
+            option = "" if manager == "npm" else f" --pm {manager}"
+            raise InstallError(_NO_LOCAL_FILES.format("express@5.2.1", option), "usage")
         spec = parse_package_spec(package)
         timeout_s = config.limits.npm_install_timeout_s
-        plan = _plan_npm_install(spec, project, config, timeout_s)
-        asked = AskedNpm(spec, config.registry)
+        plan = _plan_for_project(manager, spec, project, config, timeout_s)
+        asked = (AskedNpm if manager == "npm" else AskedBun)(spec, config.registry)
         scans = _scan_with_progress(asked, plan.install, config, policy, mode)
         report = build_tree_report(
             asked,
@@ -416,9 +454,8 @@ def install_npm(
             replaced=plan.replaced,
             conflicts=None,  # every package has a folder of its own
         )
-        installer = NpmInstaller(
-            plan, scans, spec, project, config.registry, timeout_s, os.environ, _say
-        )
+        make = NpmInstaller if manager == "npm" else BunInstaller
+        installer = make(plan, scans, spec, project, config.registry, timeout_s, os.environ, _say)
         progress.may_have_installed = execute
         _pass_gate(report, installer, mode, execute, yes_warn)
 
@@ -434,17 +471,29 @@ def install_npm(
     )
 
 
-def _plan_npm_install(spec: PackageSpec, project: Path, config: Config, timeout_s: int) -> NpmPlan:
+def _plan_for_project(
+    manager: Literal["npm", "bun"],
+    spec: PackageSpec,
+    project: Path,
+    config: Config,
+    timeout_s: int,
+):
+    """What ``manager`` would install into ``project``: an ``NpmPlan`` or a ``BunPlan``."""
     require_project(project)
-    npm = find_npm(project, os.environ)
-    if (project / ".npmrc").exists():
-        _say(f"The .npmrc of this project is not used: everything comes from {config.registry}.")
-    _say(f"Asking npm what {spec} needs ...")
+    if manager == "npm":
+        name, find, plan, settings = "npm", find_npm, plan_npm_install, (".npmrc",)
+    else:
+        name, find, plan, settings = "Bun", find_bun, plan_bun_install, ("bunfig.toml", ".npmrc")
+    program = find(project, os.environ)
+    if unused := [file for file in settings if (project / file).exists()]:
+        which = f"The {' and the '.join(unused)} of this project {_are(unused)} not used"
+        _say(f"{which}: everything comes from {config.registry}.")
+    _say(f"Asking {name} what {spec} needs ...")
     try:
-        return plan_npm_install(
+        return plan(
             spec,
             project,
-            npm,
+            program,
             registry=config.registry,
             environ=os.environ,
             timeout_s=timeout_s,
@@ -452,9 +501,9 @@ def _plan_npm_install(spec: PackageSpec, project: Path, config: Config, timeout_
     except InstallError as exc:
         if exc.kind == "usage":
             raise
-        # Every npm has its own words for a package that does not exist. The registry tells a
+        # Every version has its own words for a package that does not exist. The registry tells a
         # mistyped name, which the person can correct, from everything else that can go wrong.
-        fetcher = default_fetcher(config, "npm", Deadline(config.limits.scan_timeout_s))
+        fetcher = default_fetcher(config, manager, Deadline(config.limits.scan_timeout_s))
         try:
             look_up(spec, config, fetcher)
         except (PackageNotFound, VersionNotFound):
@@ -462,6 +511,10 @@ def _plan_npm_install(spec: PackageSpec, project: Path, config: Config, timeout_
         except (FetchError, RegistryError):
             pass
         raise
+
+
+def _are(names: list[str]) -> str:
+    return "is" if len(names) == 1 else "are"
 
 
 @install.command("pip")

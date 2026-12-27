@@ -55,12 +55,13 @@ decision as a strong hint, not a guarantee.
 | Known-malicious lookup in OSV for the exact version, before download | Available; a cached answer is used when OSV cannot be reached |
 | Typosquatting check against 430 popular npm names and 597 popular PyPI names | Available |
 | Install gate for npm (every package scanned, scripts disabled, pinned by hash) | Available |
+| Scan (`--pm bun`) and install gate for Bun, the same as for npm | Available; a package with TypeScript or JSX files gets a Warn, as Bun runs them and they are not analysed yet |
 | Local audit log | Available |
 | [Fixture benchmark](docs/benchmark.md) (decision and scan time per handmade test package) | Available; a small fixture set, not an evaluation |
 | [Evaluation](docs/evaluation.md) on 2,317 real packages, malicious and harmless | Available; the thresholds in use are not calibrated yet |
 | PyPI package scan (`--pm pip`) with Allow / Warn / Block | Available; [known false alarms](docs/real-packages.md) |
 | Install gate for pip (every package scanned, only wheels, pinned by sha256) | Available; [some popular packages get a Warn](docs/real-packages.md#installs-with-everything-they-add) |
-| Dependency (transitive) scanning | Available for installs with npm and pip |
+| Dependency (transitive) scanning | Available for installs with npm, Bun and pip |
 | [Gateway that guards calls to AI services](docs/shadow-ai.md) (`ai serve`, `ai check`) | Available for OpenAI-style and Anthropic-style chat calls |
 | Shadow AI audit of network logs (`ai audit`) | Available |
 | Scorer plugins | Placeholder commands |
@@ -136,6 +137,16 @@ A local tarball is scanned by its path, for example
 `boomstack scan ./some-package-1.0.0.tgz`; its name and version are then only
 what its own `package.json` claims, so it is not looked up in OSV.
 
+#### Packages for Bun
+
+Bun installs the same packages as npm, but it runs more of what is in them: TypeScript and JSX files, which
+Node refuses to run in a package. With `--pm bun` a package that has such files gets a Warn, because they are
+not analysed yet. Type declarations (`.d.ts`) do not count.
+
+```bash
+boomstack scan express --pm bun
+```
+
 #### Python packages
 
 `--pm pip` checks a project on PyPI, or a local wheel or source distribution:
@@ -182,10 +193,11 @@ produces is not checked.
 Without `--execute`, `install` asks the package manager which packages it would add, scans each of them,
 and shows the decision for all. Nothing is installed or changed.
 
-For npm, run it in a project folder (one with a `package.json`):
+For npm or Bun, run it in a project folder (one with a `package.json`):
 
 ```bash
 boomstack install npm express@5.2.1
+boomstack install bun express@5.2.1
 ```
 
 For pip, activate a virtual environment first:
@@ -263,6 +275,24 @@ its own npm or node.
 Some packages need their install scripts, for example to download or build a program. They are installed, but
 may not work until you run those scripts yourself, for example with `npm rebuild <name>`.
 
+#### Projects that use Bun
+
+```bash
+boomstack install bun express@5.2.1 --execute
+```
+
+This works as it does for npm, with Bun 1.2 or later and `bun.lock`. What is different:
+
+- Bun keeps no record of what it installed. So BOOM STACK compares the files in every new folder with those
+  that it scanned, and anything else in `node_modules` that is new fails the run with exit 5.
+- The layout of `node_modules` stays as it is, also the isolated one that Bun uses for workspaces.
+- Settings in a `bunfig.toml`, `.npmrc` or `.env` are not used.
+- Refused as well: a project with the older `bun.lockb` or with patched packages, a package that asks for a
+  folder of the project, and a `node_modules` folder that is a link to another one.
+- Bun trusts some packages, such as `esbuild`, to run their install scripts. This install does not run them,
+  but a usual `bun install` in another copy of the project does. The report names such packages, and
+  `bun install --ignore-scripts` leaves their scripts out.
+
 #### Python packages
 
 Activate the virtual environment to install into, or name it with `--python PATH`. Without either, BOOM
@@ -313,12 +343,14 @@ echo "Mail asha.rao@college.example, password: hunter2xyz" | boomstack ai check 
 | Command | Behavior |
 | --- | --- |
 | `boomstack scan <name[@version]> \| <./file.tgz>` | Download and analyse a package without installing it; prints Allow, Warn or Block (exit 0, 3 or 4) |
+| `boomstack scan ... --pm bun` | The same for a project that uses Bun, which can run more files of a package |
 | `boomstack scan <name[==version]> --pm pip` | The same for a project on PyPI, or a local `.whl` or source distribution |
 | `boomstack scan ... --pm pip --python PATH` | Check the file for that Python or virtual environment, not for the Python that runs BOOM STACK |
 | `boomstack scan ... --json` / `--json-out FILE` | Emit the `boomstack.report/v1` JSON report ([contract](docs/report-v1.md), [sample](samples/report-v1.sample.json)) |
 | `boomstack scan ... --ci` | CI mode (also when `CI=true`): a Warn is decided by the policy, Block by default |
 | `boomstack install npm <name[@version]>` | Scan the package and everything npm would add with it, then show the decision for all (dry run) |
 | `boomstack install npm ... --execute` | The same, then install exactly the scanned files with scripts disabled if the policy allows it (exit 5 if npm fails, or anything else is in place afterwards) |
+| `boomstack install bun ...` | The same as `install npm`, with Bun |
 | `boomstack install pip <name[==version]>` | Scan the package and everything pip would add with it, then show the decision for all (dry run) |
 | `boomstack install pip ... --execute` | The same, then install exactly the scanned files if the policy allows it (exit 5 if pip fails, or anything else is in place afterwards) |
 | `boomstack install pip ... --python PATH` | Install into that Python or virtual environment, not into the active one |
