@@ -112,10 +112,20 @@ def serving(registry: LocalRegistry) -> Iterator[LocalRegistry]:
         thread.join()
 
 
+def _walk(top: Path) -> Iterator[tuple[Path, list[str]]]:
+    """Every folder with its files. Links to folders are left out, and can lead nowhere."""
+    for parent, folders, files in os.walk(top):
+        path = Path(parent)
+        # Not every Python tells the links that npm makes on Windows from folders.
+        folders[:] = [name for name in folders if (path / name).resolve() == path.resolve() / name]
+        yield path, files
+
+
 def files_below(folder: Path) -> dict[str, bytes]:
+    found = [path / name for path, files in _walk(folder) for name in files]
     return {
         path.relative_to(folder).as_posix(): path.read_bytes()
-        for path in sorted(folder.rglob("*"))
+        for path in sorted(found)
         if path.is_file()
     }
 
@@ -129,10 +139,7 @@ def environment(home: Path) -> dict[str, str]:
 def installed_folders(project: Path) -> set[str]:
     """Every folder in ``node_modules`` that holds a package, such as ``node_modules/a``."""
     found = set()
-    for parent, folders, files in os.walk(project):
-        path = Path(parent)
-        # Not every Python tells the links that npm makes on Windows from folders.
-        folders[:] = [name for name in folders if (path / name).resolve() == path.resolve() / name]
+    for path, files in _walk(project):
         if "package.json" in files and (
             path.parent.name == "node_modules" or path.parent.name.startswith("@")
         ):
