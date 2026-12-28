@@ -223,6 +223,11 @@ def _notes(
             "Packages that are used, but were installed before, were not scanned: "
             f"{', '.join(kept)}."
         )
+    if plan.own:
+        notes.append(
+            "Folders of this project that are used in place of packages from the registry were "
+            f"not scanned: {', '.join(plan.own)}."
+        )
     if plan.elsewhere:
         count = len(plan.elsewhere)
         what = (

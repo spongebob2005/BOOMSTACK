@@ -213,6 +213,17 @@ def test_a_workspace_can_be_the_version_that_a_package_needs(project, source):
     assert labels(plan_for(project, packages)) == {"app-lib@1.0.0", "asks@1.0.0"}
 
 
+@pytest.mark.parametrize("source", ["workspace:parts/x", "file:parts/x"])
+def test_a_folder_that_takes_the_place_of_a_dependency_is_named(project, source):
+    folder = [f"helper@{source}"] if source.startswith("workspace") else [f"helper@{source}", {}]
+    packages = {"app-lib": LIB, "helper": folder, "other": ["other@workspace:parts/other"]}
+    found = plan_for(project, packages)
+    assert found.install.own == ("helper",)
+    assert labels(found) == {"app-lib@1.0.0"}
+    packages["helper"] = release("helper")
+    assert plan_for(project, packages).install.own == ()
+
+
 @pytest.mark.parametrize(
     "value",
     [

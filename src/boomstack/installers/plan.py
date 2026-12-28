@@ -29,6 +29,9 @@ class InstallPlan:
     installer: str  # "pip 26.3"
     # Packages of npm for other systems: they are in the lockfile, but not installed on this one.
     elsewhere: tuple[str, ...] = ()  # "name@version"
+    # Folders of the project that take the place of a package: a workspace, or one that a manifest
+    # or the lockfile names.
+    own: tuple[str, ...] = ()
 
     @property
     def requested(self) -> PlannedPackage | None:

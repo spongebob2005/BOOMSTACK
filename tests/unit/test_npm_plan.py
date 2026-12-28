@@ -1,6 +1,7 @@
 """Everything an install would put into node_modules is in the plan, or npm's answer is refused."""
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -89,6 +90,13 @@ def test_the_package_itself_can_be_in_place(tmp_path):
     plan = read({}, tmp_path)
     assert (plan.install.packages, plan.install.kept) == ((), ("app-lib",))
     assert plan.install.requested is None
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="there are no named pipes")
+def test_a_record_that_is_a_pipe_is_never_opened(tmp_path):
+    (tmp_path / "node_modules").mkdir()
+    os.mkfifo(tmp_path / "node_modules" / ".package-lock.json")
+    assert npm_plan.read_record(tmp_path) == {}
 
 
 def test_replaced_versions_are_known(tmp_path):
@@ -271,6 +279,22 @@ def test_folders_of_the_project_are_only_linked(tmp_path):
         read({"node_modules/one": {"resolved": "../two", "link": True}}, tmp_path)
 
 
+def test_a_folder_that_takes_the_place_of_a_dependency_is_named():
+    packages = {
+        "node_modules/app-lib": entry("app-lib", dependencies={"one": "1", "@team/two": "1"}),
+        "node_modules/one": {"resolved": "parts/one", "link": True},
+        "parts/one": {"version": "1.0.0", "dependencies": {"three": "1"}},
+        "node_modules/@team/two": entry("@team/two", dependencies={"four": "1"}),
+        "node_modules/@team/two/node_modules/four": {"resolved": "parts/four", "link": True},
+        # Nothing that is new needs this one.
+        "node_modules/unrelated": {"resolved": "parts/unrelated", "link": True},
+    }
+    plan = read(packages)
+    assert plan.install.own == ("four", "one")
+    assert plan.install.kept == ()
+    assert labels(plan) == ["app-lib@1.0.0", "@team/two@1.0.0"]
+
+
 def test_a_link_to_a_package_with_an_entry_of_its_own():
     again = "node_modules/one/node_modules/two/node_modules/one"
     packages = {
@@ -281,6 +305,7 @@ def test_a_link_to_a_package_with_an_entry_of_its_own():
     plan = read(packages)
     assert labels(plan) == ["app-lib@1.0.0", "one@1.0.0", "two@1.0.0"]
     assert again not in plan.places
+    assert plan.install.own == ()
     packages["node_modules/three"] = {"resolved": again, "link": True}
     with pytest.raises(ValueError, match="three would come from"):
         read(packages)

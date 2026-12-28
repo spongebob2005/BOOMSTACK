@@ -139,6 +139,7 @@ def read_plan(tree: ResolvedTree, spec: PackageSpec, project: Path, *, registry:
             tuple(sorted({lock.packages[key].name for key in used if key in kept})),
             f"bun {tree.bun.version}",
             tuple(sorted(elsewhere)),
+            tuple(sorted({key[-1] for key in used if own_folder(lock.packages[key]) is not None})),
         ),
         tree,
         isolated,

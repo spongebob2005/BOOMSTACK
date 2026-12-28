@@ -36,6 +36,7 @@ from .node_project import (
     installed_version,
     is_inside_project,
     is_path,
+    open_file,
     registry_file,
     shown,
     table,
@@ -131,7 +132,8 @@ def read_plan(tree: ResolvedTree, spec: PackageSpec, project: Path, *, registry:
         )
         packages[name, version, url, integrity] = package
         places.update(dict.fromkeys(folders, package))
-    used = {_name(place, entries[place]) for place in _needed_by(places, entries) if place in kept}
+    needed = _needed_by(places, entries)
+    used = {_name(place, entries[place]) for place in needed if place in kept}
     if wanted in kept:
         used.add(spec.name)
     return NpmPlan(
@@ -140,6 +142,7 @@ def read_plan(tree: ResolvedTree, spec: PackageSpec, project: Path, *, registry:
             tuple(sorted(used)),
             f"npm {tree.npm.version}",
             tuple(sorted(elsewhere)),
+            tuple(sorted(_own_folders(needed & links, entries))),
         ),
         tree,
         places,
@@ -224,6 +227,15 @@ def _is_known_link(entry: Entry, entries: Mapping[str, Entry]) -> bool:
     return is_inside_project(target.split("/"))
 
 
+def _own_folders(links: set[str], entries: Mapping[str, Entry]) -> set[str]:
+    """The names of those that lead to a folder of the project."""
+    return {
+        link.rpartition(f"{MODULES}/")[2]
+        for link in links
+        if entries[link].get("resolved") not in entries
+    }
+
+
 def _was_linked(entry: Entry, old: Any) -> bool:
     """Whether npm recorded this link before. The folder it leads to need not exist."""
     return isinstance(old, dict) and all(
@@ -254,7 +266,7 @@ def _require_no_folder_for_packages(entries: Mapping[str, Entry], links: set[str
 def read_record(project: Path) -> Mapping[str, Any]:
     """What npm says it installed, by folder. Empty if it says nothing."""
     try:
-        with (project / _RECORD).open("rb") as stream:
+        with open_file(project / _RECORD) as stream:
             raw = stream.read(MAX_LOCKFILE_BYTES + 1)
     except OSError:
         return {}

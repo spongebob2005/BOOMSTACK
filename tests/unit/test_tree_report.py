@@ -82,7 +82,8 @@ def tree(
     **options,
 ) -> dict:
     packages = tuple(scan.package for scan in scans)
-    plan = InstallPlan(packages, kept, "pip 26.3", options.pop("elsewhere", ()))
+    others = options.pop("elsewhere", ()), options.pop("own", ())
+    plan = InstallPlan(packages, kept, "pip 26.3", *others)
     return build_tree_report(
         ASKED, plan, scans, CONFIG, policy, mode, duration_ms=1234, now=NOW, **options
     )
@@ -291,6 +292,12 @@ def test_packages_for_other_systems_are_listed_as_not_scanned():
     [note] = [n for n in tree(elsewhere=many)["limitations"] if "lockfile" in n]
     assert note.startswith("9 packages for other systems are in the lockfile, but were not")
     assert note.endswith("native-2@1.0.0 and 6 more.")
+
+
+def test_folders_of_the_project_are_named_as_not_scanned():
+    [note] = [n for n in tree(scanned("app"), own=("one", "two"))["limitations"] if "Folders" in n]
+    assert note.endswith("were not scanned: one, two.")
+    assert not any("Folders" in note for note in tree(scanned("app"))["limitations"])
 
 
 def test_without_a_look_at_the_files_the_report_does_not_claim_one():
