@@ -43,6 +43,20 @@ def test_programs_can_start_without_child_process(source, use_tree):
 
 
 @pytest.mark.parametrize(
+    ("source", "found"),
+    [
+        ("f = x.constructor; new (f(1))(y)", {KIND_DYNAMIC_FUNCTION}),
+        ("const { constructor: f } = () => {}; new (f(x))", {KIND_DYNAMIC_FUNCTION}),
+        ("f = x.constructor; new (f('eval(x)'))()", {KIND_EVAL}),
+        ("f = x.constructor; new (f())", set()),
+    ],
+)
+def test_what_a_renamed_constructor_makes_can_be_constructed(source, found):
+    """Minified bundles have the first one, for a module that they look up by its number."""
+    assert runs(source) == found
+
+
+@pytest.mark.parametrize(
     "source",
     [
         "const p = process; p.binding('spawn_sync').spawn(x)",

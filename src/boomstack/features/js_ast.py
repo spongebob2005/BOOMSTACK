@@ -1245,7 +1245,7 @@ class _OtherNames:
         self._functions: set[str] = set()
         self._others: set[str] = set()  # can be something else than a function
         self._constructor_of: defaultdict[str, set[str]] = defaultdict(set)
-        self._calls: list[tuple[str, Node, bool]] = []  # True for f(...)(node)
+        self._calls: list[tuple[str, Node, Node | None]] = []  # the last one is f(...) in f(...)()
         self._constructed: list[tuple[str, Node]] = []  # f.constructor(node)
         self._parts: list[tuple[str, str, Node]] = []  # m.part
         self._found: list[Node] = []  # parts of modules that run code
@@ -1308,8 +1308,8 @@ class _OtherNames:
 
     def _look_at_call(self, node: Node) -> None:
         called = _unwrap(_callee(node) or node.child_by_field_name("constructor"))
-        made = called is not None and called.type == "call_expression"
-        called = _unwrap(_callee(called)) if made else called
+        made = called if called is not None and called.type == "call_expression" else None
+        called = _unwrap(_callee(made)) if made is not None else called
         if called is None:
             return
         if called.type == "identifier":
@@ -1385,11 +1385,11 @@ class _OtherNames:
                 if meaning in _MODULE_MODULE:
                     if node.type == "new_expression":
                         yield node, "Module"
-                elif meaning in _RENAMED and made == (meaning == "createRequire"):
-                    yield node, "require" if made else meaning
+                elif meaning in _RENAMED and (made is not None) == (meaning == "createRequire"):
+                    yield node, "require" if made is not None else meaning
             if constructed := self._constructor_of.get(name):
-                if made:
-                    yield _unwrap(_callee(node)), "Function"
+                if made is not None:
+                    yield made, "Function"
                 elif not constructed.isdisjoint(functions):
                     yield node, "Function"
         for name, node in self._constructed:
