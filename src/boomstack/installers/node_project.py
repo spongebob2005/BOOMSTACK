@@ -6,12 +6,13 @@ bounded, and nothing here is trusted because of the place that it was found in.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from ..acquisition.integrity import parse_sri
 from ..ecosystems.npm.spec import is_exact_version, is_valid_name
@@ -74,8 +75,15 @@ def read_own(path: Path, limit: int) -> bytes:
     return read_file(path, limit)
 
 
+def open_file(path: Path) -> BinaryIO:
+    """Raises ``OSError`` for anything else, such as a pipe: to open one can take forever."""
+    if not path.is_file():
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
+    return path.open("rb")
+
+
 def read_file(path: Path, limit: int) -> bytes:
-    with path.open("rb") as stream:
+    with open_file(path) as stream:
         raw = stream.read(limit + 1)
     if len(raw) > limit:
         raise InstallError(f"{path.name} is larger than {limit // (1024 * 1024)} MB", "tool")
@@ -106,7 +114,8 @@ def other_manifests(project: Path) -> Iterator[Path]:
             raise InstallError("the project has too many folders to look for workspaces", "tool")
         folders[:] = [name for name in folders if name not in _NOT_SEARCHED]
         path = Path(parent, MANIFEST)
-        if MANIFEST in files and path.parent != project:
+        # npm and Bun pass over a folder whose manifest is, for example, a link that leads nowhere.
+        if MANIFEST in files and path.parent != project and path.is_file():
             count += 1
             yield path
 
@@ -171,7 +180,7 @@ def registry_file(
 def installed_package(project: Path, place: str) -> tuple[str, str] | None:
     """Name and version in the manifest of a folder. None if it has no valid one."""
     try:
-        with (project / place / MANIFEST).open("rb") as stream:
+        with open_file(project / place / MANIFEST) as stream:
             manifest = table(parse_json(stream.read(MAX_MANIFEST_BYTES)))
     except (OSError, ValueError):
         return None
