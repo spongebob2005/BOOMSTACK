@@ -210,7 +210,7 @@ def extract(
         ),
         regex_only=tuple(a.path for a in analyses if a.method == "regex"),
         files_analysed=sum(a.path not in unfinished for a in analyses),
-        files_without_text=tuple(graph.unread),
+        files_without_text=graph.files_without_text(),
         unread_manifests=tuple(sorted(unread_manifests | files.unread_manifests)),
         unfinished=tuple(sorted(unfinished)),
     )
@@ -253,6 +253,7 @@ class _CodeGraph:
         self.max_tree_bytes = max_tree_bytes
         self.deadline = deadline
         self.unread: list[str] = []
+        self.run_as_code: set[str] = set()  # by the word of what loads them, also "x.json"
         self.unfinished: set[str] = set()  # archive paths
         self.modules = ModuleLoading(files, deadline)
         self._by_path: dict[str, list[FileAnalysis]] = {}
@@ -312,7 +313,10 @@ class _CodeGraph:
     def _resolve_loaded(self, path: str, analysis: FileAnalysis, targets: set[str]) -> None:
         folder = posixpath.dirname(path)
         for specifier in [*analysis.relative_requires, *analysis.package_requires]:
-            targets |= self.modules.loaded_by(folder, specifier)
+            loaded = self.modules.loaded_by(folder, specifier)
+            targets |= loaded
+            if specifier in analysis.run_as_code:
+                self.run_as_code |= loaded
             for module in sorted(self.modules.builtins_for(folder, specifier)):
                 analysis.add(KIND_MODULE, 0, f"{specifier} is {module} in package.json", module)
             # A package.json from outside, usually that of the project, is only data.
@@ -322,6 +326,16 @@ class _CodeGraph:
             # Relative to where the process runs: for an install script, the package folder.
             targets |= self.modules.loaded_by(folder, file)
             targets |= self.modules.loaded_by(self.modules.scope(folder) or self.files.root, file)
+
+    def files_without_text(self) -> tuple[str, ...]:
+        """The archive paths of what could be code, and could not be read."""
+        unread_json = (
+            copy.path
+            for path in sorted(self.run_as_code)
+            for copy in self.files.copies(path)
+            if not copy.runnable and _is_json_name(copy.path)
+        )
+        return tuple(dict.fromkeys([*self.unread, *unread_json]))
 
     def reachable(self, entry_points: Iterable[str]) -> tuple[set[str], list[Observation]]:
         """Installed paths install-time code reaches, and what it loads but could not be read."""
@@ -344,7 +358,8 @@ class _CodeGraph:
                 loads(KIND_SCRIPT_RUNS_EXTERNAL, file) for file in self._outside.get(path, ())
             ]
             for target in sorted(self._edges.get(path, ())):
-                if _is_json_name(target) and not self._by_path.get(target):
+                is_data = _is_json_name(target) and target not in self.run_as_code
+                if is_data and not self._by_path.get(target):
                     continue
                 if not self.files.readable(target):
                     unscanned.append(loads(KIND_SCRIPT_RUNS_UNREADABLE, target))

@@ -59,6 +59,122 @@ def test_functions_of_bun(source, expected):
     assert seen(source, "a.mjs") == expected
 
 
+@pytest.mark.parametrize(
+    ("source", "name"),
+    [
+        ("export { spawn } from 'bun'", "a.mjs"),
+        ("export * from 'bun'", "a.mjs"),
+        ("export * as b from 'bun'", "a.mjs"),
+        ("import b = require('bun')", "a.ts"),
+        ("import b = globalThis.Bun", "a.ts"),
+        ("import('bun').then((b) => b.spawn(['a']))", "a.js"),
+        ("const b = Bun", "a.js"),
+        ("let b; b = Bun", "a.js"),
+        ("(b => b.spawn(['a']))(Bun)", "a.js"),
+        ("const { Bun: b } = globalThis", "a.js"),
+        ("const { Bun: { spawn } } = globalThis", "a.js"),
+        ("const o = { b: Bun }", "a.js"),
+        ("const o = { Bun }", "a.js"),
+        ("const b = globalThis.Bun || {}", "a.js"),
+        ("const b = ok && Bun", "a.js"),
+        ("const b = ok ? Bun : 0", "a.js"),
+        ("(Bun || x).spawn(['a'])", "a.js"),
+        ("const f = () => Bun", "a.js"),
+        ("const [b] = [Bun]", "a.js"),
+        ("const b = { ...Bun }", "a.js"),
+        ("export default Bun", "a.mjs"),
+        ("export { Bun as b }", "a.mjs"),
+        ("Reflect.get(Bun, name)", "a.js"),
+        ("let spawn; ({ spawn } = Bun)", "a.js"),
+        ("for (const { spawn } of [Bun]) spawn(['a'])", "a.js"),
+        ("const b = (0, Bun)", "a.js"),
+        ("const b = Bun as any", "a.ts"),
+        ("const b = " + "(" * 20 + "Bun" + ")" * 20, "a.js"),
+    ],
+)
+def test_all_of_bun_can_be_handed_on(source, name):
+    assert PROCESS in seen(source, name)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "if (Bun) a(); Bun ? a() : b(); while (!Bun) a();",
+        "Bun && a(); const runtime = typeof Bun; `${typeof Bun}`",
+        "const isBun = Bun !== undefined; const v = Bun.version;",
+        "const name = Bun ? 'bun' : 'node';",
+        "const { version } = Bun; const x = globalThis.Bun?.version;",
+        "f(1, (Bun, 2)); const o = { Bun: 1 }; o.other;",
+        "function f(Bun) {} class A { Bun() {} }",
+    ],
+)
+def test_asking_for_bun_is_not_handing_it_on(source):
+    assert seen(source) == set()
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("export { spawn } from 'bun'", True),
+        ("export * from 'bun'", True),
+        ("import b, { version } from 'bun'", False),
+        ("const { Glob } = require('bun')", False),
+        ("const { $ } = require('bun')", True),
+        ("module.exports = require('bun')", True),
+        ("Bun?.spawn(['a'])", True),
+        ("Bun!.spawn(['a'])", True),
+        ("Bun<> .spawn(['a'])", True),
+        ("(globalThis.Bun).spawn(['a'])", True),
+        ("Bunny.spawn(['a']); Bun.version", False),
+    ],
+)
+def test_a_text_without_a_tree_shows_what_is_taken_from_bun(source, expected):
+    assert (PROCESS in seen(source, use_tree=False)) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "module"),
+    [
+        ("Bun.redis.get(a)", "net"),
+        ("import { sql } from 'bun'", "net"),
+        ("new Bun.SQL(a)", "net"),
+        ("Bun.dns.lookup(a)", "dns"),
+        ("new Bun.WebView()", "http"),
+    ],
+)
+def test_other_connections_of_bun(source, module):
+    assert (KIND_MODULE, module) in seen(source)
+
+
+@pytest.mark.parametrize("use_tree", [True, False])
+@pytest.mark.parametrize(
+    ("source", "as_code"),
+    [
+        ("import './x.json' with { type: 'ts' }", True),
+        ("import a from './x.json' with { 'type': \"jsx\" }", True),
+        ("import './x.json' assert { type: 'js' }", True),
+        ("export * from './x.json' with { type: 'tsx' }", True),
+        ("import('./x.json', { with: { type: 'ts' } })", True),
+        ("import('./x.json', options)", True),
+        # Only the type itself counts.
+        ("import './x.json' with { /* type: 'json' */ type: 'ts' }", True),
+        ("import './x.json' with { type: 'j\\x73on' }", True),
+        ("import('./x.json', { with: { type: 'json' }, ...options })", True),
+        ("import './x.json' with { type: 'json' }", False),
+        ("import a from './x.json' with { type: 'text', }", False),
+        ("import('./x.json', { with: { type: \"file\" } })", False),
+        ("import './x.json'", False),
+        ("require('./x.json')", False),
+    ],
+)
+def test_an_import_can_say_that_a_file_is_code(source, as_code, use_tree):
+    analysis = analyse_js("package/a.mjs", source, for_bun=True, use_tree=use_tree)
+    assert analysis.run_as_code == ({"./x.json"} if as_code else set())
+    assert "./x.json" in analysis.relative_requires
+    analysis = analyse_js("package/a.mjs", source, use_tree=use_tree)
+    assert analysis.run_as_code == set()
+
+
 @pytest.mark.parametrize("source", ["Bun.spawn(['a'])", "Bun.secrets", "Bun.plugin({})"])
 def test_they_only_count_in_a_scan_for_bun(source):
     assert seen(source) != set()

@@ -152,6 +152,8 @@ such a report `dependencies` is an array. The other fields keep their meaning:
 | `duration_ms` | integer | |
 
 - `already_installed` names packages that are installed before and would be kept. Nobody scanned them.
+  Folders of the project that are used in place of a package, such as a workspace, were not scanned either.
+  `limitations` names them.
 - `replaced[]` names the packages that take the place of another version, which can be the one that was asked
   for: `from` is the version that is installed now and `to` the one that would be.
 - `conflicts[]` says which packages would put different content in the same place, so that one of them
@@ -217,7 +219,8 @@ text above leaves a choice:
 - **Scans for Bun.** With `package_manager: "bun"` the TypeScript and JSX files of a package are analysed as well
   (not `.d.ts`, unless something loads one). What only Bun has counts like its counterpart in Node: `Bun.spawn` is
   `exec.child_process`, `Bun.env` is `env.read`, `Bun.plugin` is `code.dynamic_eval`, and `Bun.secrets`, which reads
-  the passwords that the system keeps, is `fs.sensitive_path`.
+  the passwords that the system keeps, is `fs.sensitive_path`. If code hands on all of `Bun`, for example to a
+  function, that counts as `exec.child_process`, because it does not show which parts are used.
 - **Installs with pip.** `install pip` scans every package that pip would add (6.10). `argv` has the options
   that pip is given, with `pip` as the program name in a dry run. In an install, `argv[0]` is the full path of
   the Python whose pip ran; the code that BoomStack starts pip with is left out. The files it installs are in
@@ -334,7 +337,13 @@ text above leaves a choice:
   In JavaScript it is a call such as `exec` with a command that downloads something and runs it.
 - **Names that only show at run time.** `code.dynamic_name` (info, low if the code runs by itself) is code that
   loads or looks up something by a name it puts together, so the scan cannot tell what. In JavaScript these are
-  `require`, `import`, `Worker` and `fork` with such a name.
+  `require`, `import`, `Worker` and `fork` with such a name, `globalThis[name]`, a change of how Node finds files,
+  and `require` itself if it is handed on, for example to a function.
+- **Code that is built at run time (JavaScript).** Besides `eval` and `Function`, `code.dynamic_eval` covers the
+  `vm`, `repl` and `inspector` modules, the test runner of Node, the parts of `module` that compile text or change
+  what is loaded, the constructor of a function, and `Function` if it is handed on. A list of types such as
+  `{ type: Function }` is only a `code.dynamic_name`. Other names are followed in one file, but not through
+  properties.
 - **Compiled binaries.** All of a package are one `archive.binary_file` finding (info), whose `explanation`
   has their number and whose `evidence` names the first five.
 - **Which files are analysed.** For npm, every `.js`, `.cjs` and `.mjs` file, and under any name the files that

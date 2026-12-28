@@ -132,6 +132,21 @@ def test_a_large_file_gets_a_pattern_search_as_in_javascript(config):
     assert extraction.is_complete
 
 
+@pytest.mark.parametrize("hook", ["node i.mjs", "echo"])
+def test_a_large_file_of_data_that_runs_as_code_is_not_passed_over(config, hook):
+    large = "//" + " " * (config.limits.max_file_mb << 20) + "\neval(x)"
+    files = {"i.mjs": "import './x.json' with { type: 'ts' };", "x.json": large}
+    extraction = run_by_us(config, files, hook=hook)
+    assert extraction.files_without_text == ("package/x.json",)
+    assert not extraction.is_complete
+    unreadable = {o.detail for o in extraction.observations if o.kind == "script.runs_unreadable"}
+    assert unreadable == ({"package/x.json"} if hook != "echo" else set())
+    # Node cannot run it, and as data it does nothing.
+    assert run_by_us(config, files, extract, hook=hook).is_complete
+    files["i.mjs"] = "import './x.json' with { type: 'json' };"
+    assert run_by_us(config, files, hook=hook).is_complete
+
+
 def test_settings_that_cannot_be_read_can_mean_any_file(config):
     settings = '{"compilerOptions": {"paths": {"a": ["./x.dat"]}, "paths": {}}}'
     for text in (settings, '{"paths": '):
