@@ -15,6 +15,8 @@
 * Settings of the project and of the person are not used. In the project npm reads its ``.npmrc``
   in any case, so there every setting that could change what is installed, or where, or which
   servers npm talks to, is given in the environment.
+* The person can have variables that make every Node.js load a file first. A path in them can lead
+  into the project that npm runs in, so npm does not get them.
 * npm can be a shim of Corepack, which starts the npm that a project names, and takes it from where
   the project says. Corepack is told to leave the project out of it.
 """
@@ -66,6 +68,8 @@ _MAX_REASON = 300
 _STRONGEST_FIRST = ("sha512", "sha384", "sha256", "sha1")
 
 _SETTING_PREFIX = "npm_config_"
+# What Node.js loads, or runs in place of the file that it was given.
+_FOR_NODE = frozenset({"NODE_OPTIONS", "NODE_PATH", "NODE_COMPILE_CACHE"})
 # Neither "packageManager" in the manifest nor a ".corepack.env" beside it counts then.
 _FOR_COREPACK = {"COREPACK_ENABLE_PROJECT_SPEC": "0", "COREPACK_ENV_FILE": "0"}
 # For an npm that uses no settings of the project or the person.
@@ -186,7 +190,7 @@ def own_environment(environ: Mapping[str, str], project: Path, home: Path) -> di
     project = project.resolve()
     env = {}
     for name, value in environ.items():
-        if name.lower().startswith(_SETTING_PREFIX):
+        if name.lower().startswith(_SETTING_PREFIX) or name.upper() in _FOR_NODE:
             continue
         # npm finds node by name through PATH (``npm.cmd`` when no node.exe sits beside it, the
         # ``#!/usr/bin/env node`` line elsewhere). An entry such as "." or "node_modules/.bin"

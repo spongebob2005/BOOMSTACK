@@ -88,6 +88,14 @@ def test_settings_in_the_environment_are_dropped_whatever_the_spelling(project, 
     assert "npm_config_global" not in {name.lower() for name in env}
 
 
+def test_npm_loads_no_code_that_the_environment_names(project, tmp_path):
+    """A path in these can lead into the project, which npm runs in."""
+    given = {"NODE_OPTIONS": "--require=./x.js", "Node_Path": ".", "NODE_COMPILE_CACHE": "cache"}
+    kept = {"NODE_EXTRA_CA_CERTS": "/etc/company.pem"}
+    env = own_environment(given | kept, project, tmp_path)
+    assert {name: value for name, value in env.items() if name.upper().startswith("NODE_")} == kept
+
+
 def test_a_project_cannot_name_the_npm_that_corepack_starts(project, tmp_path):
     """The npm that is found can be a shim of Corepack. The project says which npm that starts, in
     "packageManager", and with COREPACK_HOME in a .corepack.env where it is taken from."""

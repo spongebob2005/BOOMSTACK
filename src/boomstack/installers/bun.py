@@ -41,7 +41,8 @@ _OLDEST = (1, 2)
 _FIRST_WITH_LAYOUTS = (1, 2, 19)
 # npm installs Bun as a package of its own, and only a bun.cmd beside itself.
 _NAMES = ("bun.exe", "node_modules/bun/bin/bun.exe") if os.name == "nt" else ("bun",)
-_NOT_PASSED_ON = ("bun_", "npm_config_")
+# Bun does not read those of Node.js so far, but it takes over more of it with every version.
+_NOT_PASSED_ON = ("bun_", "npm_config_", "node_options", "node_path")
 _PROXIES = ("http_proxy", "https_proxy", "no_proxy")
 _TRUSTED_RE = re.compile(r"^ - (\S+)$", re.MULTILINE)
 _ERROR_LINE_RE = re.compile(r"^error: (.*\S)", re.MULTILINE)

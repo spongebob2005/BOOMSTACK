@@ -63,6 +63,8 @@ def test_bun_gets_a_home_of_its_own_and_finds_no_programs(tmp_path):
             "XDG_CONFIG_HOME": "/home/me/.config",
             "BUN_INSTALL_CACHE_DIR": "/home/me/cache",
             "BUN_OPTIONS": "--preload=./x.js",
+            "NODE_OPTIONS": "--require=./x.js",
+            "NODE_PATH": ".",
             "Bun_Config_Registry": "https://other.example",
             "NPM_CONFIG_USERCONFIG": "/home/me/.npmrc",
             "npm_config_@team:registry": "https://other.example",
