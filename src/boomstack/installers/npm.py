@@ -15,6 +15,8 @@
 * Settings of the project and of the person are not used. In the project npm reads its ``.npmrc``
   in any case, so there every setting that could change what is installed, or where, or which
   servers npm talks to, is given in the environment.
+* npm can be a shim of Corepack, which starts the npm that a project names, and takes it from where
+  the project says. Corepack is told to leave the project out of it.
 """
 
 from __future__ import annotations
@@ -64,6 +66,8 @@ _MAX_REASON = 300
 _STRONGEST_FIRST = ("sha512", "sha384", "sha256", "sha1")
 
 _SETTING_PREFIX = "npm_config_"
+# Neither "packageManager" in the manifest nor a ".corepack.env" beside it counts then.
+_FOR_COREPACK = {"COREPACK_ENABLE_PROJECT_SPEC": "0", "COREPACK_ENV_FILE": "0"}
 # For an npm that uses no settings of the project or the person.
 _OWN_SETTINGS = {
     "ignore_scripts": "true",  # on the command line as well
@@ -198,7 +202,7 @@ def own_environment(environ: Mapping[str, str], project: Path, home: Path) -> di
         "git": str(home / "no-git"),
         "script_shell": str(home / NO_SHELL),
     }
-    return env | _as_variables(settings)
+    return env | _FOR_COREPACK | _as_variables(settings)
 
 
 def environment_in(

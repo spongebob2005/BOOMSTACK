@@ -88,6 +88,16 @@ def test_settings_in_the_environment_are_dropped_whatever_the_spelling(project, 
     assert "npm_config_global" not in {name.lower() for name in env}
 
 
+def test_a_project_cannot_name_the_npm_that_corepack_starts(project, tmp_path):
+    """The npm that is found can be a shim of Corepack. The project says which npm that starts, in
+    "packageManager", and with COREPACK_HOME in a .corepack.env where it is taken from."""
+    given = {"COREPACK_ENABLE_PROJECT_SPEC": "1", "COREPACK_ENV_FILE": ".corepack.env"}
+    for environ in ({}, given):
+        env = own_environment(environ, project, tmp_path)
+        assert env["COREPACK_ENABLE_PROJECT_SPEC"] == "0"
+        assert env["COREPACK_ENV_FILE"] == "0"
+
+
 @pytest.mark.skipif(os.name != "nt", reason="cmd.exe only")
 def test_cmd_exe_does_not_search_the_project_for_node(project, tmp_path):
     assert own_environment({}, project, tmp_path)["NoDefaultCurrentDirectoryInExePath"] == "1"

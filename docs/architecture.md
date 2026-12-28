@@ -119,6 +119,9 @@ with the scanned ones (`unpacked.py`, as for Bun). It allows for what npm always
 - On Windows `npm.cmd` looks for npm in the folder that the setting `prefix` names, so a project could have its own
   code started. `prefix`, and every other setting that changes what is installed or where, is therefore given in
   the environment, which comes first.
+- The `npm` on the PATH can be a shim of Corepack. That starts the version that `packageManager` in the project's
+  manifest names, and a `.corepack.env` beside it can say from which folder. Both are turned off for Corepack, so
+  it starts the npm that the person chose.
 - An address in there can have a variable of the person in it: `proxy=http://${TOKEN}@host` would send all requests,
   and a secret, to somebody else. So the settings for the network are given as well. `ca` and `cafile` cannot be
   taken back that way; they can make the install fail, but every file still has to have the planned hash.
