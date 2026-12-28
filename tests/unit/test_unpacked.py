@@ -136,6 +136,19 @@ def test_packages_that_came_inside_an_archive(tmp_path):
     assert not is_from(source.inside("@team/in"), folder)
 
 
+def test_packages_deep_inside_an_archive(tmp_path):
+    """Their paths are longer than what is kept of a path."""
+    folder = "/".join(f"node_modules/{letter * 60}" for letter in "abcd")
+    source = scanned(CONTENT | {f"{folder}/a.js": b"a"})
+    for letter in "abcd":
+        source = source.inside(letter * 60)
+        assert source is not None
+    assert is_from(source, put(tmp_path / "same", {"a.js": b"a"}))
+    assert not is_from(source, put(tmp_path / "other", {"a.js": b"b"}))
+    # What is not there is found out by comparing the files, where nothing is cut off.
+    assert scanned(CONTENT).inside("a" * 60) is None
+
+
 def test_a_folder_of_the_project_is_compared_with_its_copy(tmp_path):
     own = put(tmp_path / "own", CONTENT | {"node_modules/in/a.js": b"in"})
     copy = put(tmp_path / "copy", CONTENT)

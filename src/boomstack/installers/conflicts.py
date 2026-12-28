@@ -44,7 +44,7 @@ _COMMANDS_RE = re.compile(r"(?:bin|scripts)/(?=[^/]+\Z)")
 _MODULE_RE = re.compile(r"(?P<name>[^.]+?)(?:/__init__)?(?:\.pyc?|(?:\.[^/.]+)*\.(?:so|pyd))")
 # A package can have thousands of files with names of any length, and all of them are sent from one
 # process to another.
-_MAX_PLACE_CHARS = 200
+MAX_PLACE_CHARS = 200
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,9 +93,9 @@ def digest(file: ArchiveFile) -> str:
 
 def shortened(place: str) -> str:
     """The same place, but not longer than it has to be to tell it from all others."""
-    if len(place) <= _MAX_PLACE_CHARS:
+    if len(place) <= MAX_PLACE_CHARS:
         return place
-    return place[:_MAX_PLACE_CHARS] + hashlib.sha256(place.encode("utf-8", "replace")).hexdigest()
+    return place[:MAX_PLACE_CHARS] + hashlib.sha256(place.encode("utf-8", "replace")).hexdigest()
 
 
 def _place_in_wheel(path: str) -> str:

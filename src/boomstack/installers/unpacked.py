@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Protocol
 
 from ..models import ArchiveContents
-from .conflicts import Files, digest, shortened
+from .conflicts import MAX_PLACE_CHARS, Files, digest, shortened
 from .folders import MODULES, as_is, is_folder
 
 # For an archive that was not read to its end: there can be files that nobody knows of.
@@ -82,7 +82,8 @@ class ScannedFiles:
 
     def inside(self, name: str) -> Source | None:
         folder = f"{self.folder}{MODULES}/{name}/"
-        prefix = folder.casefold()
+        # As much of it as every path has. ``has`` looks at the whole path of each file.
+        prefix = folder[:MAX_PLACE_CHARS].casefold()
         known = _NOT_ALL_READ in self.files or any(path.startswith(prefix) for path in self.files)
         return ScannedFiles(self.files, folder) if known else None
 
