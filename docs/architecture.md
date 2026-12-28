@@ -46,19 +46,23 @@ The index, the file name and the metadata in the file must agree on project and 
 file asks for another Python than the index says, pip would drop it for another version, so the scan is
 incomplete.
 
-## An install with pip
+## An install with everything it adds
 
-A dependency runs like the package that needs it, so `install pip` judges everything that pip would add:
+A dependency runs like the package that needs it, so an install judges everything that it would add:
 
-| Step | Code | Result |
-|---|---|---|
-| Plan | `installers/pip_plan.py` | `InstallPlan`: every file that pip would install, with its sha256 |
-| Scan | `tree.py`, `workers.py` | One report for each file, from a process of its own |
-| Compare | `installers/conflicts.py` | Packages that would change files of each other, or of one that is installed |
-| Decide | `tree_report.py` | One report and one decision, the strictest of all |
-| Gate | `installers/gate.py` | The rules that hold for every package manager |
-| Install | `installers/pip_install.py` | Only those files, each pinned to its sha256 |
-| Confirm | `installers/pip_check.py` | Whether exactly those files are in place, and nothing else changed |
+| Step | Code for npm | Code for pip | Result |
+|---|---|---|---|
+| Plan | `installers/npm_resolve.py`, `npm_plan.py` | `installers/pip_plan.py` | `InstallPlan`: every file that would be installed, with its hash |
+| Scan | `tree.py`, `workers.py` | the same | One report for each file, from a process of its own |
+| Compare | not needed: every package has its own folder | `installers/conflicts.py` | Packages that would change files of each other, or of one that is installed |
+| Decide | `tree_report.py` | the same | One report and one decision, the strictest of all |
+| Gate | `installers/gate.py` | the same | The rules that hold for every package manager |
+| Install | `installers/npm_install.py` | `installers/pip_install.py` | Only those files, each held to its hash |
+| Confirm | `installers/npm_check.py` | `installers/pip_check.py` | Whether exactly those files are in place, and nothing else changed |
+
+What differs between the package managers for the plan, the scans and the report is in `asked.py`.
+
+### pip
 
 pip itself makes the plan, because any other answer to which versions fit together could differ from what
 pip does later. BoomStack keeps no package files, so pip downloads them again; the sha256 of the scan is what
@@ -68,6 +72,66 @@ unable to start another program, so that it cannot build a source distribution.
 pip leaves out a package that is there in the wanted version, wherever that came from, and still ends with
 success. So its own report must name every file of the plan. The environment is then read from outside:
 to start its Python would run whatever the new packages run whenever Python starts.
+
+### Bun
+
+Bun uses the registry of npm, so the scans are the same. `installers/node_install.py` has what an install with
+Bun shares with one with npm: the project gets the planned lockfile, the package manager runs without a package
+name, and in every case but success the project gets its own files back. The code for Bun is in `bun_resolve.py`,
+`bun_plan.py`, `bun_install.py` and `bun_check.py`. It differs where Bun does:
+
+- Bun keeps no record of what is in `node_modules`, and can put a package in another folder than the lockfile
+  says. So the check goes by content: every folder that is new must have the files of a scanned package
+  (`unpacked.py`). The scans of a tree keep the hash of each file for that.
+- A folder with the right name and version counts for Bun as installed, whatever else is in it. If a package that
+  is in the plan has such a folder with other files, the install is refused before it starts.
+- Bun follows links in `node_modules` and would write to where they lead, so a link on the way to a package is
+  refused.
+- Its settings can load code, name other registries or turn off the check of hashes. It cannot be given other
+  values for all of them, so each file is kept away from it in its own way; `bun_install.py` and `bun.py` say how.
+- Older versions can take packages from a cache in the project, and Bun does not check the hash of what is in a
+  cache. The comparison of the files finds that.
+- Bun runs TypeScript and JSX in packages, and finds more files than Node does: `x.ts` for `./x.js`, whatever the
+  `paths` of a `tsconfig.json` in the package say, and the module that a comment such as
+  `@jsxImportSource ./lib` names. A scan for Bun follows all of them, whichever version of Bun would take them.
+  So does a scan for npm if an install script starts Bun or another program that runs TypeScript.
+
+### npm
+
+npm makes the plan too, with `--package-lock-only` in a copy of the manifests and the lockfile. The result is a
+lockfile for the whole tree. `npm_plan.py` takes from it what `node_modules` does not have yet, and refuses what
+does not come from the registry. The registry also has to confirm every hash, because a project can bring a
+lockfile of its own.
+
+For the install the project gets that lockfile, and npm runs without a package name, so that it has nothing left
+to decide. It checks the hash of what it downloads, but not of folders that are there: without its record in
+`node_modules/.package-lock.json` it keeps them and records the hash that the lockfile has. So a folder without a
+record is refused before, and the check afterwards wants a new folder for every planned package. In every case but
+success the project gets its own two files back.
+
+The record is about archives and not about files: npm 12 can patch a package after it has checked the hash, and
+records the same hash. A project with patches is refused, and the check also compares the files of each new package
+with the scanned ones (`unpacked.py`, as for Bun). It allows for what npm always changes, such as the name of a
+`.gitignore`. A planned package may only be missing if it is optional, or if nothing needs it.
+
+`installers/npm.py` decides how npm is run. It has to run in the project, and there it reads the `.npmrc`:
+
+- On Windows `npm.cmd` looks for npm in the folder that the setting `prefix` names, so a project could have its own
+  code started. `prefix`, and every other setting that changes what is installed or where, is therefore given in
+  the environment, which comes first.
+- The `npm` on the PATH can be a shim of Corepack. That starts the version that `packageManager` in the project's
+  manifest names, and a `.corepack.env` beside it can say from which folder. Both are turned off for Corepack, so
+  it starts the npm that the person chose.
+- npm does not get the variables of the person that make Node.js load code, such as `NODE_OPTIONS`: a path in them
+  can be relative, and then it leads into the project.
+- A version manager starts the real npm as another process. If npm takes too long, `installers/programs.py` stops
+  all of them, as one that lives on could still write to files that were put back.
+- An address in there can have a variable of the person in it: `proxy=http://${TOKEN}@host` would send all requests,
+  and a secret, to somebody else. So the settings for the network are given as well. `ca` and `cafile` cannot be
+  taken back that way; they can make the install fail, but every file still has to have the planned hash.
+- npm 10 and older run the `prepare` script of a package that they link to, in spite of `--ignore-scripts`. They
+  link to workspaces, but also if packages of the registry need each other in a circle. The shell for scripts is
+  therefore set to a file that does not exist: the script cannot start, and the install fails.
 
 ## Package managers and ecosystems
 
@@ -80,7 +144,7 @@ An ecosystem is where a name is registered; a package manager is the program tha
 
 Every `PackageIdentity` stores the package manager, and the ecosystem is derived from it. Names,
 advisories, cached answers and policy entries belong to an ecosystem, because the same name can be an
-unrelated package in another one. `bun` is defined here but cannot be scanned yet.
+unrelated package in another one.
 
 ## Adapters translate, plugins judge
 

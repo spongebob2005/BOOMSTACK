@@ -14,10 +14,10 @@ from boomstack.ecosystems.pypi.spec import parse_spec
 from boomstack.installers import pip, pip_install, pip_plan
 from boomstack.installers.gate import InstallError, gate
 from boomstack.installers.pip_check import PackageFolders, find_package_folders
-from boomstack.installers.pip_install import PipInstaller, requirement, unverified
+from boomstack.installers.pip_install import PipInstaller, requirement
 from boomstack.installers.pip_plan import plan_install
 from boomstack.installers.plan import InstallPlan, PlannedPackage
-from boomstack.tree import PackageScan
+from boomstack.tree import PackageScan, unverified
 from tests.fixtures.pip_environment import (
     HAS_PIP,
     LocalIndex,
@@ -306,7 +306,7 @@ def test_a_file_that_the_scan_did_not_check_is_never_installed(changes, monkeypa
 
 
 def test_a_scan_without_a_package_checked_nothing():
-    assert unverified([PackageScan(PACKAGE, {"package": None})]) == ["demo==1.0"]
+    assert unverified([PackageScan(PACKAGE, {"package": None})]) == [PACKAGE]
     assert unverified([scanned(PACKAGE)]) == []
 
 

@@ -182,8 +182,8 @@ KIND_SCRIPT_RUNS_JS = "script.runs_js"  # path = the JS file run
 KIND_SCRIPT_RUNS_PYTHON = "script.runs_python"  # path = the file run; detail = what runs it
 KIND_SCRIPT_RUNS_FILE = "script.runs_file"  # path = a shell or other script file run
 KIND_SCRIPT_RUNS_NATIVE = "script.runs_native"  # detail = an extension module of the package
-KIND_SCRIPT_RUNS_UNREADABLE = "script.runs_unreadable"  # detail = package file not read
-KIND_SCRIPT_RUNS_EXTERNAL = "script.runs_external"  # detail = path outside the package
+KIND_SCRIPT_RUNS_UNREADABLE = "script.runs_unreadable"  # detail = what was not read or followed
+KIND_SCRIPT_RUNS_EXTERNAL = "script.runs_external"  # detail = what runs, as the script says it
 KIND_IMPLICIT_GYP = "script.implicit_node_gyp"
 
 # Node modules, by what loading one lets the code do.

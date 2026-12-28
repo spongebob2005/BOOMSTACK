@@ -142,9 +142,38 @@ def test_a_pip_scan_that_breaks_off_is_audited_as_pip(runner, monkeypatch, audit
 
 
 def test_a_package_manager_that_cannot_be_scanned_for_is_refused(runner):
-    result = runner.invoke(cli.main, ["scan", "express", "--pm", "bun"])
+    result = runner.invoke(cli.main, ["scan", "express", "--pm", "yarn"])
     assert result.exit_code == 2
-    assert "'npm', 'pip'" in result.stderr
+    assert "'npm', 'bun', 'pip'" in result.stderr
+
+
+def test_pm_bun_scans_the_package_on_npm(runner, monkeypatch, audit_log):
+    fetcher = serve("bs-fixture-benign", {"1.0.0": build("bs-fixture-benign")})
+    monkeypatch.setattr(scan, "RequestsFetcher", lambda *args, **kwargs: fetcher)
+    result = runner.invoke(cli.main, ["scan", "bs-fixture-benign", "--pm", "bun", "--json"])
+    report = json.loads(result.stdout)
+    assert (report["package_manager"], report["package"]["ecosystem"]) == ("bun", "npm")
+    [line] = audit_log.read_text(encoding="ascii").splitlines()
+    assert json.loads(line)["package_manager"] == "bun"
+
+
+def test_what_only_bun_runs_is_analysed_in_its_scans(runner, tmp_path):
+    files = {"lib/a.ts": b"eval(x as string)", "index.d.ts": b"export {}"}
+    members = [Member("package/package.json", manifest("typed"))]
+    members += [Member(f"package/{name}", data) for name, data in files.items()]
+    path = tmp_path / "typed.tgz"
+    path.write_bytes(make_tgz(members))
+
+    def scanned(manager):
+        result = runner.invoke(cli.main, ["scan", str(path), "--pm", manager, "--json"])
+        report = json.loads(result.stdout)
+        [features] = [stage for stage in report["stages"] if stage["id"] == "features"]
+        signals = {finding["signal_id"] for finding in report["findings"]}
+        return report["risk"]["complete"], features["detail"].partition(",")[0], signals
+
+    assert scanned("npm") == (True, "0 JavaScript files analysed", set())
+    detail = "1 JavaScript or TypeScript file analysed"
+    assert scanned("bun") == (True, detail, {"code.dynamic_eval"})
 
 
 def test_unknown_package_is_a_usage_error(runner, monkeypatch):

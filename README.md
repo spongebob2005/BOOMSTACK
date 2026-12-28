@@ -40,27 +40,28 @@ BOOM STACK is a pre-install security gate for packages from npm and PyPI:
 5. Append an audit event, and only for `install ... --execute` after an Allow (or a
    confirmed Warn), install exactly what was scanned, with install scripts disabled.
 
-For pip, all packages that the install would add are scanned, and one that is not allowed stops the
-whole install. For npm, only the requested package is scanned, not its dependencies.
+A package brings others with it. An install scans all packages that it would add, and one that is not
+allowed stops the whole install.
 
 **Important:** in an [evaluation](docs/evaluation.md) on real packages, BoomStack warned about or
 blocked 63% of the malicious test packages (95% margin: 57% to 68%), and 1.1% of the harmless ones
 (0% to 2%). These results do not establish reliable detection: the risk weights and thresholds are
-still set by hand. Only the requested npm package is scanned, not its dependencies; pip installs scan
-every package they would add. Treat a decision as a strong hint, not a guarantee.
+still set by hand. `scan` looks at one package, `install` at every package that it would add. Treat a
+decision as a strong hint, not a guarantee.
 
 | Capability | Status |
 | --- | --- |
 | npm package scan with Allow / Warn / Block | Available |
 | Known-malicious lookup in OSV for the exact version, before download | Available; a cached answer is used when OSV cannot be reached |
 | Typosquatting check against 430 popular npm names and 597 popular PyPI names | Available |
-| Install gate for npm (scripts disabled, lockfile check) | Available |
+| Install gate for npm (every package scanned, scripts disabled, pinned by hash) | Available |
+| Scan (`--pm bun`) and install gate for Bun, the same as for npm | Available; also reads the TypeScript and JSX files in a package, which Bun runs |
 | Local audit log | Available |
 | [Fixture benchmark](docs/benchmark.md) (decision and scan time per handmade test package) | Available; a small fixture set, not an evaluation |
 | [Evaluation](docs/evaluation.md) on 2,317 real packages, malicious and harmless | Available; the thresholds in use are not calibrated yet |
 | PyPI package scan (`--pm pip`) with Allow / Warn / Block | Available; [known false alarms](docs/real-packages.md) |
 | Install gate for pip (every package scanned, only wheels, pinned by sha256) | Available; [some popular packages get a Warn](docs/real-packages.md#installs-with-everything-they-add) |
-| Dependency (transitive) scanning | Available for pip installs; planned for npm |
+| Dependency (transitive) scanning | Available for installs with npm, Bun and pip |
 | [Gateway that guards calls to AI services](docs/shadow-ai.md) (`ai serve`, `ai check`) | Available for OpenAI-style and Anthropic-style chat calls |
 | Shadow AI audit of network logs (`ai audit`) | Available |
 | Scorer plugins | Placeholder commands |
@@ -136,6 +137,17 @@ A local tarball is scanned by its path, for example
 `boomstack scan ./some-package-1.0.0.tgz`; its name and version are then only
 what its own `package.json` claims, so it is not looked up in OSV.
 
+#### Packages for Bun
+
+Bun installs the same packages as npm, but it runs more of what is in them: TypeScript and JSX files, which
+Node refuses to run in a package. With `--pm bun` these files are analysed too, and files are looked up the way
+Bun does it. Type declarations (`.d.ts`) only count if something loads them. So the same package can get
+another answer than with `--pm npm`.
+
+```bash
+boomstack scan express --pm bun
+```
+
 #### Python packages
 
 `--pm pip` checks a project on PyPI, or a local wheel or source distribution:
@@ -179,15 +191,17 @@ produces is not checked.
 
 #### Dry run of an install
 
-`install npm` without `--execute` scans the package and shows the exact npm
-command it would run, without running it:
+Without `--execute`, `install` asks the package manager which packages it would add, scans each of them,
+and shows the decision for all. Nothing is installed or changed.
+
+For npm or Bun, run it in a project folder (one with a `package.json`):
 
 ```bash
 boomstack install npm express@5.2.1
+boomstack install bun express@5.2.1
 ```
 
-`install pip` asks pip which packages the install would add to the active virtual environment, scans each
-of them, and shows the decision for all. Nothing is installed:
+For pip, activate a virtual environment first:
 
 ```bash
 boomstack install pip requests==2.34.2
@@ -229,21 +243,63 @@ Run this inside a project folder (one with a `package.json`, for example after
 boomstack install npm express@5.2.1 --execute
 ```
 
-BOOM STACK scans the package first. It installs only after an Allow, or after a
-Warn that you confirm at the `Install anyway? [y/N]` prompt (`--yes-warn`
-confirms without asking; in CI the policy decides). It then runs exactly
-`npm install express@5.2.1 --ignore-scripts --save-exact --no-audit --no-fund
---registry=<scanned registry>`, with `npm_config_ignore_scripts=true` set as
-well, and checks that `package-lock.json` (or `npm-shrinkwrap.json`, when the
-project has one) records the version and integrity that were scanned, under the
-strongest hash algorithm the scan used. A lockfile that is missing or does not
-match fails the run with exit 5. For this command BOOM STACK overrides the
-`.npmrc` settings that would install globally, do a dry run or skip writing the
-lockfile. npm is taken only from PATH folders outside the project, and runs with
-only those folders on its PATH, so the project cannot supply its own npm, node
-or git. The package's dependencies are
-installed without being scanned (their install scripts do not run either); the
-report counts them.
+1. npm (7 or later) works out which packages are needed, in a copy of the project's `package.json` and
+   lockfile. Nothing in the project changes yet.
+2. Every package that npm would add or replace is scanned, a few at a time. The strictest decision is the
+   one for all of them, and the report names the package that it comes from. Packages that are in
+   `node_modules` already are listed if a new one uses them, but not scanned, and stay as they are.
+   Packages that only other systems need are in the lockfile, but neither scanned nor installed here.
+3. After an Allow, or a Warn that you confirm at the `Install anyway? [y/N]` prompt (`--yes-warn` confirms
+   without asking; in CI the policy decides), npm installs exactly those files: it gets the lockfile that
+   it planned, so it refuses a file that was exchanged since. Install scripts are disabled.
+4. BOOM STACK compares `node_modules` with the plan, and the files of every new package with those that it
+   scanned. If a package is missing, was not replaced or came besides, or a file is another one, the run
+   fails with exit 5. If npm fails, the check fails or you press Ctrl+C, `package.json` and the lockfile are
+   put back as they were.
+
+What is refused:
+
+- Packages from a source repository, a web address or a folder on this computer. Only the registry can say
+  which file belongs to a version. Those that the project has already stay as they are.
+- A lockfile with another hash than the registry has.
+- A `node_modules` folder without npm's record of what it installed. npm would keep what is in there without
+  checking it.
+- A project with patches for its packages (`patchedDependencies`, which Bun and npm 12 apply). They change
+  files after the scan.
+- An install into a single workspace. In the main folder of a project with workspaces it works.
+- With npm 10 or older, an install in which npm links to a package with a `prepare` script, such as a
+  workspace of the project. These versions run that script although scripts are disabled, so BOOM STACK stops
+  them.
+
+Settings in an `.npmrc` are not used, neither those of the project nor your own, because they could send npm
+to another registry or through somebody else's proxy. So packages of a private registry cannot be installed
+this way. A proxy in your environment (`HTTPS_PROXY`) is used. npm is taken only from PATH folders outside
+the project, and runs with only those folders on its PATH, so the project cannot supply its own npm or node.
+
+If the `package.json` or the lockfile of the project names a web address for a package, npm or Bun can ask that
+address while it works out the plan. What comes from there is refused and never run, but its owner sees the
+request.
+
+Some packages need their install scripts, for example to download or build a program. They are installed, but
+may not work until you run those scripts yourself, for example with `npm rebuild <name>`.
+
+#### Projects that use Bun
+
+```bash
+boomstack install bun express@5.2.1 --execute
+```
+
+This works as it does for npm, with Bun 1.2 or later and `bun.lock`. What is different:
+
+- Bun keeps no record of what it installed, so BOOM STACK can tell which package is in a new folder only by
+  comparing the files. Anything else in `node_modules` that is new fails the run with exit 5.
+- The layout of `node_modules` stays as it is, also the isolated one that Bun uses for workspaces.
+- Settings in a `bunfig.toml`, `.npmrc` or `.env` are not used.
+- Refused as well: a project with the older `bun.lockb`, a package that asks for a folder of the project, and
+  a `node_modules` folder that is a link to another one.
+- Bun trusts some packages, such as `esbuild`, to run their install scripts. This install does not run them,
+  but a usual `bun install` in another copy of the project does. The report names such packages, and
+  `bun install --ignore-scripts` leaves their scripts out.
 
 #### Python packages
 
@@ -295,12 +351,14 @@ echo "Mail asha.rao@college.example, password: hunter2xyz" | boomstack ai check 
 | Command | Behavior |
 | --- | --- |
 | `boomstack scan <name[@version]> \| <./file.tgz>` | Download and analyse a package without installing it; prints Allow, Warn or Block (exit 0, 3 or 4) |
+| `boomstack scan ... --pm bun` | The same for a project that uses Bun, which can run more files of a package |
 | `boomstack scan <name[==version]> --pm pip` | The same for a project on PyPI, or a local `.whl` or source distribution |
 | `boomstack scan ... --pm pip --python PATH` | Check the file for that Python or virtual environment, not for the Python that runs BOOM STACK |
 | `boomstack scan ... --json` / `--json-out FILE` | Emit the `boomstack.report/v1` JSON report ([contract](docs/report-v1.md), [sample](samples/report-v1.sample.json)) |
 | `boomstack scan ... --ci` | CI mode (also when `CI=true`): a Warn is decided by the policy, Block by default |
-| `boomstack install npm <name[@version]>` | Scan, then show the npm command an install would run (dry run) |
-| `boomstack install npm ... --execute` | Scan, then install that exact version with scripts disabled if the policy allows it (exit 5 if npm fails, or the lockfile is missing or does not match the scan) |
+| `boomstack install npm <name[@version]>` | Scan the package and everything npm would add with it, then show the decision for all (dry run) |
+| `boomstack install npm ... --execute` | The same, then install exactly the scanned files with scripts disabled if the policy allows it (exit 5 if npm fails, or anything else is in place afterwards) |
+| `boomstack install bun ...` | The same as `install npm`, with Bun |
 | `boomstack install pip <name[==version]>` | Scan the package and everything pip would add with it, then show the decision for all (dry run) |
 | `boomstack install pip ... --execute` | The same, then install exactly the scanned files if the policy allows it (exit 5 if pip fails, or anything else is in place afterwards) |
 | `boomstack install pip ... --python PATH` | Install into that Python or virtual environment, not into the active one |
@@ -352,9 +410,10 @@ pytest -q
 ruff check .
 ```
 
-The tests never leave this machine and never run npm. Some run a real pip in a
-throwaway environment, against a package index that the test serves itself. Every
-test package is handmade and harmless (`tests/fixtures/`).
+The tests never leave this machine. Some run a real pip or npm in a throwaway
+folder, against a package index that the test serves itself; those for npm are
+skipped if there is none. Every test package is handmade and harmless
+(`tests/fixtures/`).
 
 `python -m tools.benchmark` scans every fixture and `express@5.2.1` five times
 each and rewrites [docs/benchmark.md](docs/benchmark.md) with the decisions and
@@ -416,7 +475,7 @@ package ecosystem has to provide.
 - [x] Fetch, verify and read PyPI packages without installing them.
 - [x] Analyse the code of Python packages.
 - [x] Gate pip installs, with every package that they add.
-- [ ] Scan the dependencies of npm packages before installing them.
+- [x] Scan the dependencies of npm packages before installing them.
 - [x] Build Shadow AI log analysis and a gateway that guards AI calls.
 - [ ] Add a plugin interface for risk scorers.
 - [x] Evaluate detection quality, false positives, and latency.

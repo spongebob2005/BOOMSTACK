@@ -8,7 +8,7 @@ dependencies (6.10). Both are rebuilt with `python -m tests.fixtures.report_samp
 
 ## 6. JSON report contract: `boomstack.report/v1`
 
-Produced by `boomstack scan --json`, `boomstack install npm|pip ... --json`, or `--json-out FILE`. One JSON
+Produced by `boomstack scan --json`, `boomstack install npm|bun|pip ... --json`, or `--json-out FILE`. One JSON
 object, UTF-8, keys in snake_case. Sample: `../samples/report-v1.sample.json` (a block case with every
 section populated).
 
@@ -21,7 +21,7 @@ section populated).
 | `tool` | object | `{ name: "boomstack", version }` |
 | `command` | `"scan" \| "install"` | |
 | `mode` | `"developer" \| "ci"` | |
-| `package_manager` | `"npm" \| "pip"` | The one that would install the package; present even when `package` is null. `"bun"` is reserved. Reports written before this field was added do not have it |
+| `package_manager` | `"npm" \| "bun" \| "pip"` | The one that would install the package; present even when `package` is null. Reports written before this field was added do not have it |
 | `target` | object | `{ kind: "registry" \| "local", spec: string \| null, path: string \| null }` |
 | `package` | object \| null | null only if resolution failed (6.2) |
 | `stages` | array | Ordered pipeline stages (6.3); always all ids, in order |
@@ -37,7 +37,8 @@ section populated).
 | `dependencies` | array \| null | 6.10; the other packages that an install would add. Null if they were not looked at, which is not the same as an empty array. Reports written before this field was added do not have it |
 | `already_installed` | string[] \| null | 6.10; packages that would be used as they are, and were **not scanned**. Null like `dependencies` |
 | `replaced` | array \| null | 6.10; `{ name, from, to }` for every package of which another version is installed now. Null like `dependencies` |
-| `conflicts` | array \| null | 6.10; packages that would change files of another one. Null like `dependencies` |
+| `conflicts` | array \| null | 6.10; packages that would change files of another one. Null like `dependencies`, and for npm, which gives every package a folder of its own |
+| `for_other_systems` | string[] \| null | 6.10; `name@version` of packages in the lockfile that would not be installed on this system, and were **not scanned**. Null like `dependencies` |
 
 ### 6.2 `package`
 
@@ -92,10 +93,14 @@ interactive session, null otherwise), `effective_action` (what happened after Wa
 
 `attempted` (bool), `argv` (string[]), `npm_version`, `exit_code`, `scripts` (`"ignored"`, or `"none"` if
 packages of this kind have no install scripts, as wheels), `post_check`
-(`{ status: "passed" | "failed" | "skipped", lock_version, lock_integrity }`), `unscanned_packages` (int),
-`installer` (string \| null: the program and its version, `"pip 26.3"`), `requirements` (string[]: for pip,
-one `name==version --hash=sha256:...` for each file; empty for npm). Reports written before the last two
-were added do not have them.
+(`{ status: "passed" | "failed" | "skipped", lock_version, lock_integrity }`; for npm, version and hash of the
+package that was asked for, as npm recorded them, and for Bun those of the scanned files that are in its folder),
+`unscanned_packages` (int: packages that were added or
+changed, but are not among those that were scanned; any of them fails the check), `installer` (string \| null:
+the program and its version, `"pip 26.3"`), `requirements` (string[]: one line for each file that may be
+installed, `name==version --hash=sha256:...` for pip and `name@version sha512-...` for npm and Bun). Reports written
+before the last two were added do not have them, and older ones for npm have no requirements and count the
+packages that came with the scanned one in `unscanned_packages`.
 
 ### 6.8 Exit codes
 
@@ -147,6 +152,8 @@ such a report `dependencies` is an array. The other fields keep their meaning:
 | `duration_ms` | integer | |
 
 - `already_installed` names packages that are installed before and would be kept. Nobody scanned them.
+  Folders of the project that are used in place of a package, such as a workspace, were not scanned either.
+  `limitations` names them.
 - `replaced[]` names the packages that take the place of another version, which can be the one that was asked
   for: `from` is the version that is installed now and `to` the one that would be.
 - `conflicts[]` says which packages would put different content in the same place, so that one of them
@@ -156,6 +163,8 @@ such a report `dependencies` is an array. The other fields keep their meaning:
   neither shows it. A conflict makes an Allow a Warn with the rule `files-of-another-package`, for which
   `decided_by` is the package of the first entry. As with any Warn, the policy decides in CI. A Warn or a
   Block for another reason stays what it is.
+- `for_other_systems` names optional packages of npm with another `os` or `cpu`. They are in the lockfile, so
+  an install on such a system would add them. Nobody scanned them.
 - If the package that was asked for is installed already, `package` is null, the `resolution` stage is `ok`,
   `risk.band` is `unknown` and the decision is about the dependencies that are new. If there are none either,
   nothing would be installed: the decision is `allow` with the rule `nothing-to-install`. That is **not** a
@@ -197,10 +206,21 @@ text above leaves a choice:
 - **The `install` section.** It is null when nothing was planned (a Block, a Warn not confirmed with
   `--execute`, a package whose integrity was not verified, or if everything was installed before). A dry run
   (an install without `--execute`) has an object with `attempted: false` and the `argv` that `--execute`
-  would run, with `npm` or `pip` as the program name; after a Warn the dry run
-  still exits 3, because an install would need the Warn confirmed. Additive fields: `install.detail` (one sentence on what happened) and
-  `install.post_check.detail` (why the check passed, failed or was skipped). After an install with npm, `argv[0]`
-  is the full path of the npm that ran.
+  would run, with `npm`, `bun` or `pip` as the program name; after a Warn the dry run
+  still exits 3, because an install would need the Warn confirmed. Additive fields: `install.detail` (one
+  sentence on what happened) and `install.post_check.detail` (why the check passed, failed or was skipped).
+- **Installs with npm.** `install npm` scans every package that npm would add or replace (6.10). `argv` names no
+  package: npm gets the lockfile that it planned before, and `requirements` has what is in it. In an install,
+  `argv[0]` is the full path of the npm that ran. If only `package.json` or the lockfile has to change, npm runs
+  with no requirements.
+- **Installs with Bun.** The same as for npm, with `package_manager: "bun"` and the ecosystem `npm`.
+  `npm_version` is null and `installer` names the Bun. In a dry run `argv` has `--config=no-settings.toml`: an
+  install gives the full path of an empty file there.
+- **Scans for Bun.** With `package_manager: "bun"` the TypeScript and JSX files of a package are analysed as well
+  (not `.d.ts`, unless something loads one). What only Bun has counts like its counterpart in Node: `Bun.spawn` is
+  `exec.child_process`, `Bun.env` is `env.read`, `Bun.plugin` is `code.dynamic_eval`, and `Bun.secrets`, which reads
+  the passwords that the system keeps, is `fs.sensitive_path`. If code hands on all of `Bun`, for example to a
+  function, that counts as `exec.child_process`, because it does not show which parts are used.
 - **Installs with pip.** `install pip` scans every package that pip would add (6.10). `argv` has the options
   that pip is given, with `pip` as the program name in a dry run. In an install, `argv[0]` is the full path of
   the Python whose pip ran; the code that BoomStack starts pip with is left out. The files it installs are in
@@ -317,7 +337,13 @@ text above leaves a choice:
   In JavaScript it is a call such as `exec` with a command that downloads something and runs it.
 - **Names that only show at run time.** `code.dynamic_name` (info, low if the code runs by itself) is code that
   loads or looks up something by a name it puts together, so the scan cannot tell what. In JavaScript these are
-  `require`, `import`, `Worker` and `fork` with such a name.
+  `require`, `import`, `Worker` and `fork` with such a name, `globalThis[name]`, a change of how Node finds files,
+  and `require` itself if it is handed on, for example to a function.
+- **Code that is built at run time (JavaScript).** Besides `eval` and `Function`, `code.dynamic_eval` covers the
+  `vm`, `repl` and `inspector` modules, the test runner of Node, the parts of `module` that compile text or change
+  what is loaded, the constructor of a function, and `Function` if it is handed on. A list of types such as
+  `{ type: Function }` is only a `code.dynamic_name`. Other names are followed in one file, but not through
+  properties.
 - **Compiled binaries.** All of a package are one `archive.binary_file` finding (info), whose `explanation`
   has their number and whose `evidence` names the first five.
 - **Which files are analysed.** For npm, every `.js`, `.cjs` and `.mjs` file, and under any name the files that
@@ -326,16 +352,27 @@ text above leaves a choice:
   too large to read, or one of those `package.json` files or that of a bundled package cannot be read, the
   scan is incomplete. A name that code puts together while it runs is reported, not followed, and commands written
   in another language are read as JavaScript only.
-- **JavaScript that the parser cannot follow.** A file with syntax errors, or with syntax that Node can read
-  in another way than the parser does, gets a pattern search as well (`code.parse_errors`, info). If it
-  runs at install time, that is a `hooks.runs_unreadable` finding (high) too. So are files that hold more
-  options for `node`, such as one with `NODE_OPTIONS` for `--env-file`. Code that an install script loads
-  from outside the package is a `hooks.runs_external` finding (medium).
+- **JavaScript or TypeScript that the parser cannot follow.** A file with syntax errors, or with
+  syntax that Node or Bun can read in another way than the parser does, gets a pattern search as well
+  (`code.parse_errors`, info). If it runs at install time, that is a `hooks.runs_unreadable` finding (high)
+  too. So are files that hold more options for `node` or Bun, such as one with `NODE_OPTIONS` for
+  `--env-file`, or a `bunfig.toml`. Code that an install script loads from outside the package is a
+  `hooks.runs_external` finding (medium).
+- **What an install script runs.** Files, `npm run` scripts, the commands of the package itself (`bin`) and code
+  on the command line are followed from command to command, also behind shell keywords, in `$(...)`, and behind
+  programs such as `timeout` that start another one. The commands are only read, so nobody knows which of them
+  run. A file is therefore looked for in every folder that the script can be in by then (`cd`, `--cwd`,
+  `npm --prefix`), a variable stands for every value that the script gives it, and a copy stands for the file that
+  it is made from. If what runs cannot be known, as in `node $X` where nothing sets `X`, or for a file that the
+  script itself generates, this is a `hooks.runs_unreadable` finding (high) and a `hooks.runs_external` one.
+  Windows looks for programs in the current folder first, so a `node.cmd` or `setup.bat` of the package counts as
+  what `node` or `setup` starts, whatever system the scan runs on. Programs that JavaScript or a `binding.gyp`
+  starts, and the modules that a Python, Perl, Ruby or PHP file loads, are not followed.
 - **Stages.** Reading the archive is part of `acquisition`. `rules` is timed together with `risk`, so
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
   `audit` is `ok` when the CLI wrote the audit event (its `detail` names the event id) and `failed`
   when it could not; a report built outside the CLI leaves it `skipped`. `install` is `ok` when the
-  check after the install passed, `failed` when npm or pip failed, or what they installed was not what was
+  check after the install passed, `failed` when the package manager failed, or what it installed was not what was
   scanned or could not be checked (`post_check.status` is `failed` for a mismatch and `skipped` otherwise),
   and `skipped` when nothing was installed. It is also `failed` if the scan did not verify a file, so that
   nothing could be installed.

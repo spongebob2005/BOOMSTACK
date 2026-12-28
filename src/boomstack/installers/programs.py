@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-import io
+import contextlib
 import os
+import signal
 import subprocess
-import sys
-from collections.abc import Mapping
+import tempfile
+import time
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+
+_STOP_TIMEOUT_S = 10
 
 
 def is_inside(path: Path, folder: Path) -> bool:
@@ -35,44 +39,83 @@ def outside_folders(path_value: str, project: Path) -> list[str]:
     return kept
 
 
-def _output() -> int:
-    """Where a program's own output goes. Never BoomStack's stdout, which holds only the report.
+def find_program(names: Sequence[str], project: Path, environ: Mapping[str, str]) -> Path | None:
+    """The first of these programs in PATH, skipping relative folders and all of the project."""
+    project = project.resolve()
+    for entry in outside_folders(environ.get("PATH", ""), project):
+        for name in names:
+            candidate = Path(entry, name)
+            if not candidate.is_file():
+                continue
+            if os.name != "nt" and not os.access(candidate, os.X_OK):
+                continue
+            try:
+                # The folder is outside the project, but the program in it can still be a link to
+                # a file inside the project.
+                target = candidate.resolve()
+            except OSError:
+                continue
+            if not is_inside(target, project):
+                return candidate
+    return None
 
-    The program writes straight to BoomStack's stderr when that is a real file descriptor;
-    otherwise its output is captured and copied to stderr afterwards.
+
+def run_captured(
+    argv: list[str], *, cwd: Path, env: Mapping[str, str], timeout_s: float, max_bytes: int
+) -> subprocess.CompletedProcess[bytes]:
+    """Run a program and return the beginning of what it wrote.
+
+    Raises ``subprocess.TimeoutExpired`` after stopping it and what it started. That is more than
+    one program for a ``.cmd`` file of Windows, and wherever a version manager starts the real one.
+    Its output goes to files: a pipe is read until every program that has it ends, so one that
+    lives on could not be left behind. The caller has checked every argument.
     """
-    try:
-        return sys.stderr.fileno()
-    except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
-        return subprocess.PIPE
-
-
-def run_install(
-    name: str, argv: list[str], *, cwd: Path, env: Mapping[str, str], timeout_s: int
-) -> tuple[int | None, str]:
-    """The exit code (None if it could not run or was stopped) and a description.
-
-    The caller has checked every argument; ``name`` is what the description calls the program.
-    """
-    sys.stdout.flush()
-    sys.stderr.flush()
-    output = _output()
-    try:
-        completed = subprocess.run(  # noqa: S603 - arguments checked by the caller
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        with subprocess.Popen(  # noqa: S603 - arguments checked by the caller
             argv,
             cwd=cwd,
             env=env,
             stdin=subprocess.DEVNULL,
-            stdout=output,
-            timeout=timeout_s,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return None, f"{name} did not finish within {timeout_s} seconds and was stopped"
-    except OSError as exc:
-        return None, f"{name} could not be started: {exc.strerror or type(exc).__name__}"
-    if output == subprocess.PIPE and completed.stdout:
-        sys.stderr.write(completed.stdout.decode("utf-8", "replace"))
-    if completed.returncode != 0:
-        return completed.returncode, f"{name} install failed with exit code {completed.returncode}"
-    return 0, f"{name} install finished"
+            stdout=out,
+            stderr=err,
+            start_new_session=True,  # with a group of processes, to stop them together
+        ) as process:
+            try:
+                process.wait(timeout_s)
+            except BaseException:
+                _stop_all(process)
+                raise
+        written = []
+        for stream in (out, err):
+            stream.seek(0)
+            written.append(stream.read(max_bytes))
+    return subprocess.CompletedProcess(argv, process.returncode, *written)
+
+
+def _stop_all(process: subprocess.Popen[bytes]) -> None:
+    if os.name != "nt":
+        _stop_group(process)
+    else:
+        taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(  # noqa: S603 - fixed arguments
+                [str(taskkill), "/T", "/F", "/PID", str(process.pid)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=_STOP_TIMEOUT_S,
+                check=False,
+            )
+    process.kill()
+
+
+def _stop_group(process: subprocess.Popen[bytes]) -> None:
+    """Stop the program and all others in its group, and wait until they are gone: the caller puts
+    files back that they could still write to."""
+    until = time.monotonic() + _STOP_TIMEOUT_S
+    with contextlib.suppress(ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait(_STOP_TIMEOUT_S)
+        while time.monotonic() < until:
+            os.killpg(process.pid, 0)  # fails as soon as nobody is left
+            time.sleep(0.01)

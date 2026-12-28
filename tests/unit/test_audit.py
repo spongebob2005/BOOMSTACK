@@ -182,33 +182,31 @@ def test_an_internal_error_is_logged(runner, audit_log, monkeypatch):
     assert "secret detail" not in audit_log.read_text(encoding="ascii")
 
 
-@pytest.mark.parametrize("command", [["scan"], ["install", "npm"]])
 @pytest.mark.parametrize(
     ("error", "exit_code"),
     [(KeyboardInterrupt(), 1), (SpecError("bad", "invalid"), 2), (KeyError("bug"), 1)],
 )
 def test_a_run_without_a_report_still_names_the_package_manager(
-    runner, audit_log, monkeypatch, command, error, exit_code
+    runner, audit_log, monkeypatch, error, exit_code
 ):
     def stopped(*args, **kwargs):
         raise error
 
     monkeypatch.setattr(commands, "run_scan", stopped)
-    result = runner.invoke(cli.main, [*command, "express"])
+    result = runner.invoke(cli.main, ["scan", "express"])
     assert result.exit_code == exit_code
     [event] = events(audit_log)
-    assert (event["command"], event["package_manager"]) == (command[0], "npm")
+    assert (event["command"], event["package_manager"]) == ("scan", "npm")
 
 
-@pytest.mark.parametrize("command", [["scan"], ["install", "npm"]])
 def test_an_unwritable_report_file_still_names_the_package_manager(
-    runner, tmp_path, audit_log, monkeypatch, command
+    runner, tmp_path, audit_log, monkeypatch
 ):
     fetcher = serve("bs-fixture-benign", {"1.0.0": build("bs-fixture-benign")})
     monkeypatch.setattr(scan, "RequestsFetcher", lambda *args, **kwargs: fetcher)
     missing = tmp_path / "missing" / "report.json"
     result = runner.invoke(
-        cli.main, [*command, "bs-fixture-benign@1.0.0", "--json-out", str(missing)]
+        cli.main, ["scan", "bs-fixture-benign@1.0.0", "--json-out", str(missing)]
     )
     assert result.exit_code == 2
     [event] = events(audit_log)

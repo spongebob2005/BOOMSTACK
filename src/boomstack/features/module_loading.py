@@ -2,7 +2,8 @@
 
 A specifier need not be a path. Node looks it up in the "exports" and "imports" of a package.json,
 where a package can also name its own files, and ``import`` reads what it is given as a URL. A
-scan that knows only paths does not see which code a loader leads to.
+scan that knows only paths does not see which code a loader leads to. Bun also looks into the
+"tsconfig.json" that a package brings along, where any specifier can stand for any file.
 
 More than one file can be the answer, and all of them are returned: an option of node can select
 any condition in "exports", and a path that ``require`` and ``import`` read differently counts both
@@ -19,6 +20,7 @@ from typing import Any
 from ..deadline import NO_DEADLINE, Deadline
 from .js_ast import is_relative_specifier
 from .package_files import NODE_BUILTINS, PackageFiles
+from .tsconfig import PathMap, read_path_map
 from .urls import url_path
 
 # The condition under which a package lists its type declarations, which are not run.
@@ -37,17 +39,24 @@ class ModuleLoading:
         self.deadline = deadline
         self._scopes: dict[str, str | None] = {}
         self._everything: dict[str, frozenset[str]] = {}
+        self._path_maps: dict[str, tuple[PathMap, ...]] = {}
 
     def loaded_by(self, folder: str, specifier: str) -> set[str]:
         """Installed paths of the files that code in ``folder`` can load as ``specifier``."""
         self.deadline.check()
+        mapped: set[str] = set()
+        if self.files.for_bun:
+            mapped = self._mapped(folder, specifier)
+            name, query, _ = specifier.partition("?")
+            if query and name:
+                mapped |= self.loaded_by(folder, name)
         if is_relative_specifier(specifier):
-            return self._files(folder, specifier)
+            return mapped | self._files(folder, specifier)
         if specifier.startswith("#"):
-            return self._imported(folder, specifier)
+            return mapped | self._imported(folder, specifier)
         if specifier in NODE_BUILTINS or specifier.startswith("node:"):
-            return set()
-        return self._package(folder, specifier)
+            return mapped
+        return mapped | self._package(folder, specifier)
 
     def builtins_for(self, folder: str, specifier: str) -> set[str]:
         """The modules of Node that "imports" gives for a specifier such as "#x"."""
@@ -88,8 +97,43 @@ class ModuleLoading:
             # Node looks for a folder only, not for "lib.js", if the path ends like one.
             folder_only = spelling.rpartition("/")[2] in ("", ".", "..")
             target = self.files.inside(folder, spelling)
-            found.add(self.files.resolve(target, folder_only=folder_only))
-        return {file for file in found if file}
+            found |= self.files.loadable(target, folder_only=folder_only)
+        return found
+
+    def _mapped(self, folder: str, specifier: str) -> set[str]:
+        """What a specifier leads to by the nearest settings for TypeScript, if there are any."""
+        passed = []
+        while folder not in self._path_maps:
+            self.deadline.check()
+            passed.append(folder)
+            maps = self._read_path_maps(folder)
+            if maps or not folder.startswith(f"{self.files.root}/"):
+                self._path_maps[folder] = maps
+            else:
+                folder = posixpath.dirname(folder)
+        maps = self._path_maps[folder]
+        self._path_maps.update(dict.fromkeys(passed, maps))
+        found: set[str] = set()
+        for path_map in maps:
+            if path_map.table is None:
+                found |= self._target_files(path_map.home, None)
+                continue
+            for target in self._targets(path_map.table, specifier):
+                if target is None:
+                    found |= self._target_files(path_map.home, None)
+                else:
+                    found |= self.files.loadable(self.files.inside(path_map.base, target))
+            if path_map.has_base and not is_relative_specifier(specifier):
+                found |= self.files.loadable(self.files.inside(path_map.base, specifier))
+        return found
+
+    def _read_path_maps(self, folder: str) -> tuple[PathMap, ...]:
+        """One for each copy of the settings in ``folder``."""
+        maps = []
+        for name in ("tsconfig.json", "jsconfig.json"):
+            for copy in self.files.copies(f"{folder}/{name}"):
+                maps.append(read_path_map(folder, copy.source() if copy.runnable else None))
+        return tuple(maps)
 
     def _package(self, folder: str, specifier: str) -> set[str]:
         parts = specifier.replace("\\", "/").split("/")
@@ -121,11 +165,8 @@ class ModuleLoading:
 
     def _in_folder(self, home: str, request: str) -> set[str]:
         """What ``request``, such as "." or "./lib/a.js", leads to in the package at ``home``."""
-        if request == ".":
-            file = self.files.resolve(home)  # node_modules/name.js comes before the folder
-            found = {file} if file else set()
-        else:
-            found = self._files(home, request)
+        # For the package itself, node_modules/name.js comes before the folder.
+        found = self.files.loadable(home) if request == "." else self._files(home, request)
         for manifest in self.files.manifests(home):
             found |= self._exported(home, manifest, request)
         return found
@@ -158,8 +199,7 @@ class ModuleLoading:
                 self._everything[home] = frozenset(self.files.matching(f"{home}/", ""))
             return self._everything[home]
         path = self.files.inside(home, url_path(target)) if target.startswith("./") else None
-        file = self.files.lookup(path) if path else None
-        return {file} if file else set()
+        return self.files.named(path) if path else set()
 
     def _targets(self, table: Mapping[str, Any], request: str) -> Iterator[str | None]:
         """What a table such as "exports" gives for ``request``.

@@ -113,7 +113,7 @@ def test_a_clean_tree_is_installed_once(run, pypi, audit_log):
     dry = run("app")
     assert dry.exit_code == 0, dry.output
     assert pypi.installed() == []
-    assert "--execute would run pip install for 2 packages, each held to the sha256" in dry.stdout
+    assert "--execute would run pip install for 2 packages, each held to the hash" in dry.stdout
 
     done = run("app", "--execute", "--json")
     assert done.exit_code == 0, done.output
@@ -170,7 +170,7 @@ def test_what_changes_while_the_scan_runs_is_not_installed_unseen(run, pypi, mon
     done = run("app", "--execute")
     assert done.exit_code == 5
     assert "PyPI now has another file than the one that was scanned" in done.stdout
-    assert "Install:   ran pip install for 1 package, each held to the sha256" in done.stdout
+    assert "Install:   ran pip install for 1 package, each held to the hash" in done.stdout
     assert pypi.installed() == []
 
 
@@ -340,7 +340,7 @@ def test_an_allow_is_installed_only_with_execute(run, world):
     done = run("app")
     assert (done.exit_code, world.installs) == (0, 0)
     assert "Re-run with --execute to install only the files that were scanned." in done.stdout
-    assert "--execute would run pip install for 1 package, each held to the sha256" in done.stdout
+    assert "--execute would run pip install for 1 package, each held to the hash" in done.stdout
     assert (run("app", "--execute").exit_code, world.installs) == (5, 1)
 
 

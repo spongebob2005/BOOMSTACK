@@ -99,6 +99,11 @@ def test_a_long_path_stays_different_and_short():
     assert max(map(len, found)) < 300
 
 
+def test_the_hash_is_that_of_the_bytes_also_if_a_text_is_not_valid():
+    content = "# caf\u00e9\n".encode("latin-1")
+    assert without_folders(files({"demo/a.py": content})) == {"module demo.a": sha256(content)}
+
+
 @pytest.mark.parametrize(
     ("row", "place"),
     [

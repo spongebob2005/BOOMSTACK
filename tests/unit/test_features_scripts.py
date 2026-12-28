@@ -24,7 +24,8 @@ from boomstack.features.schema import (
     KIND_SCRIPT_SENSITIVE_PATH,
     KIND_SCRIPT_URL,
 )
-from boomstack.features.scripts import _lex, analyse_scripts, hook_line, resolve_script_file
+from boomstack.features.scripts import analyse_scripts, hook_line, resolve_script_file
+from boomstack.features.shell_words import lex
 from tests.conftest import ExpiresAfter
 
 # Archive path -> text, as extraction passes it; None means the file was not read.
@@ -133,6 +134,12 @@ def test_hook_files_outside_the_package_are_not_followed(argument):
     assert resolve_script_file("package", argument, {**JS, "outside.js": ""}) is None
 
 
+def test_the_implicit_build_can_run_a_program_of_the_package():
+    texts = {"package/binding.gyp": "{}", "package/node-gyp.cmd": "echo"}
+    observations = analyse_scripts({}, "{}", "package/package.json", "package", texts, True)
+    assert "package/node-gyp.cmd" in {o.path for o in observations}
+
+
 def test_binding_gyp_without_install_hooks_is_an_implicit_hook():
     assert KIND_IMPLICIT_GYP in kinds({}, gyp=True)
     assert KIND_IMPLICIT_GYP in kinds({"postinstall": "echo hi"}, gyp=True)
@@ -225,27 +232,42 @@ def test_deeply_nested_shell_commands_do_not_recurse_without_bound():
     observe({"postinstall": command}, JS)  # must return, not raise RecursionError
 
 
-@given(st.text(alphabet="ab=\\/$-\"' \t\r\n\x0b\xa0;&|<>()", max_size=40))
+_PIECES = [*"ab=/$-\"' \t\r\n\x0b\xa0;&|<>()", '\\"', "\\'", "\\ "]
+
+
+@given(st.lists(st.sampled_from(_PIECES), max_size=40).map("".join))
 def test_commands_are_split_as_shlex_splits_them(command):
     lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&")
     lexer.whitespace_split = True
-    lexer.commenters = lexer.escape = ""
+    lexer.commenters = ""
     try:
         expected = list(lexer)
     except ValueError:  # a quote that is never closed
-        assert _lex(command) == re.findall(r"[;&|()<>]+|[^\s;&|()<>]+", command)
+        words = re.findall(r"[;&|()<>]+|[^\s;&|()<>]+", command)
+        assert lex(command) == [re.sub("[\"']", "", word) for word in words]
     else:
-        assert _lex(command) == expected
+        assert lex(command) == expected
+
+
+def test_other_backslashes_can_be_a_part_of_a_path_and_stay():
+    assert lex('C:\\a\\b "C:\\a b" c\\\\d "e\\\\f" \\') == [
+        "C:\\a\\b",
+        "C:\\a b",
+        "c\\\\d",
+        "e\\f",
+        "\\",
+    ]
 
 
 @pytest.mark.parametrize(
     "line",
-    ["a " * 500_000, "'" + "a" * 1_000_000 + "'", "''" * 500_000 + "'"],
-    ids=["many words", "one quoted word", "a quote never closed"],
+    ["a " * 500_000, "'" + "a" * 1_000_000 + "'", "''" * 500_000 + "'", '"' + "\\" * 1_000_000]
+    + ["\\ " * 500_000, "\\" * 1_000_000],
+    ids=["many words", "one quoted word", "a quote never closed", "one more", "spaces", "signs"],
 )
 def test_splitting_a_very_long_line_takes_no_time(line):
     started = time.perf_counter()
-    _lex(line)
+    lex(line)
     assert time.perf_counter() - started < 5
 
 
