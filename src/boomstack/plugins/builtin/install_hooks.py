@@ -98,8 +98,8 @@ _SIGNALS: dict[str, tuple[str, Severity, float, str]] = {
         "hooks.runs_external",
         Severity.MEDIUM,
         _PATTERN,
-        "An install script runs a file that is not in the package (another package's file or a "
-        "system path), so its code was not analysed here.",
+        "An install script runs code that is not in the package (another package's file or a "
+        "system path), or does not say plainly what it runs. That code was not analysed here.",
     ),
     # Every package with parts in C or Rust has one, as with node-gyp for npm.
     KIND_PY_OTHER_BUILD: (

@@ -58,6 +58,23 @@ def entry_points(
     return {path for path in found if path}
 
 
+def commands(manifest: Mapping[str, Any], folder: str, files: PackageFiles) -> dict[str, set[str]]:
+    """The files behind the commands that npm makes for the package in ``folder``, by name."""
+    given = manifest.get("bin")
+    if isinstance(given, str):
+        given = {str(manifest.get("name")): given}
+    found: dict[str, set[str]] = {}
+    for name, path in _table(given).items():
+        target = files.lookup(f"{folder}/{_confined(path)}") if isinstance(path, str) else None
+        if target:
+            found.setdefault(_confined(name).rpartition("/")[2].lower(), set()).add(target)
+    command_folder = _table(manifest.get("directories")).get("bin")
+    if isinstance(command_folder, str) and (inside := _confined(command_folder)):
+        for path in files.matching(f"{folder}/{inside}/", ""):
+            found.setdefault(posixpath.basename(path).lower(), set()).add(path)
+    return found
+
+
 def _table(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, dict) else {}
 

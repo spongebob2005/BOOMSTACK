@@ -27,7 +27,7 @@ def names(extraction):
         "bun ./x",
         "bun run x.ts",
         "bun --smol run ./x.ts --flag",
-        "bun --cwd=. --config c.toml x.ts",
+        "bun --cwd=. --env-file e.txt x.ts",
         "bun -r ./x.ts y.js",
         "bun --preload=./x.ts y.js",
         "bun -e \"import './x'\"",
@@ -45,11 +45,52 @@ def names(extraction):
 )
 def test_install_scripts_that_run_typescript_are_followed(config, extractor, hook):
     files = {"x.ts": "import { b } from './b.js'; b as any;", "b.ts": "eval(x)", "y.js": ""}
-    files |= {"setup.sh": "bun x.ts", "c.toml": "", "t.json": "{}"}
+    files |= {"setup.sh": "bun x.ts", "e.txt": "", "t.json": "{}"}
     scripts = {"postinstall": hook, "setup": "bun x.ts"}
     extraction = extracted(config, files, scripts, extractor)
     assert {"x.ts", "b.ts"} <= names(extraction)
     assert KIND_SCRIPT_RUNS_UNREADABLE not in {o.kind for o in extraction.observations}
+
+
+@pytest.mark.parametrize(
+    "hook",
+    [
+        "bun --config x.ts",
+        "bun --cwd=in ../x.ts",
+        "bun --cwd in run ../x.ts",
+        "bun --cwd=in run setup",
+        "cd in && bun ../x",
+        "bun --import ./x.ts y.js",
+        "bun --env-file x.ts",
+        "BUN_OPTIONS=--preload=./x.ts bun y.js",
+        "export BUN_OPTIONS='--preload ./x.ts'; bun y.js",
+        "BUN_INSPECT_PRELOAD=./x.ts bun y.js",
+    ],
+)
+def test_what_options_of_bun_run_is_followed(config, hook):
+    files = {"x.ts": "", "y.js": "", "in/package.json": '{"scripts": {"setup": "bun ../x.ts"}}'}
+    extraction = extracted(config, files, {"postinstall": hook})
+    assert "x.ts" in names(extraction)
+    assert KIND_SCRIPT_RUNS_UNREADABLE not in {o.kind for o in extraction.observations}
+
+
+@pytest.mark.parametrize(
+    ("hook", "shown"),
+    [
+        ("bun --config=c.toml y.js", "options in c.toml"),
+        ("bun -c=c.toml run y.js", "options in c.toml"),
+        ("BUN_OPTIONS=--config=c.toml bun y.js", "options in c.toml"),
+        ("bun --cwd=in ../y.js", "options in package/in/bunfig.toml"),
+        ("cd in && bun ../y.js", "options in package/in/bunfig.toml"),
+        ("bun --loader .dat:ts y.js", "code changed by --loader"),
+        ("bun --tsconfig-override=t.json y.js", "code changed by --tsconfig-override"),
+        ("bun --jsx-import-source=./x y.js", "code changed by --jsx-import-source"),
+    ],
+)
+def test_options_of_bun_that_change_what_runs_are_reported(config, hook, shown):
+    files = {"y.js": "", "c.toml": 'preload = ["./x"]', "in/bunfig.toml": 'preload = ["./x"]'}
+    found = extracted(config, files, {"postinstall": hook}).observations
+    assert shown in {o.detail for o in found if o.kind == KIND_SCRIPT_RUNS_UNREADABLE}
 
 
 def test_a_package_with_such_a_script_is_read_as_for_bun(config):

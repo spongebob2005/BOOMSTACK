@@ -651,7 +651,7 @@
         "at_start": false,
         "counted": false,
         "suppressed_by": null,
-        "explanation": "An install script runs a file that is not in the package (another package's file or a system path), so its code was not analysed here.",
+        "explanation": "An install script runs code that is not in the package (another package's file or a system path), or does not say plainly what it runs. That code was not analysed here.",
         "evidence": [
           {
             "kind": "manifest_field",

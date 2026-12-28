@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+from bisect import bisect_left
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -119,6 +120,8 @@ class PackageFiles:
         self.unread_manifests: set[str] = set()
         self._manifests: dict[str, tuple[Mapping[str, Any], ...]] = {}
         self._spelling: dict[str, str] = {}
+        self._in_order: list[str] | None = None  # the same paths, once they are needed
+        self._by_name: dict[str, list[str]] | None = None  # by name, once they are needed
         merged: dict[str, list[Copy]] = {}
         for path, found in copies.items():
             spelling = self._spelling.setdefault(path.casefold(), path)
@@ -173,6 +176,16 @@ class PackageFiles:
         found = self.copies(path)
         return bool(found) and all(c.runnable for c in found)
 
+    def called(self, name: str) -> list[str]:
+        """Installed paths of the files that are called ``name`` or, with its folder, ``a/name``."""
+        if self._by_name is None:
+            self._by_name = {}
+            for folded, path in self._spelling.items():
+                parts = folded.split("/")
+                for known in {parts[-1], "/".join(parts[-2:])}:
+                    self._by_name.setdefault(known, []).append(path)
+        return self._by_name.get(name.casefold(), [])
+
     def matching(self, prefix: str, suffix: str) -> list[str]:
         """Installed paths that start and end like this, ignoring case."""
         prefix, suffix = prefix.casefold(), suffix.casefold()
@@ -181,6 +194,14 @@ class PackageFiles:
             for folded, path in self._spelling.items()
             if folded.startswith(prefix) and folded.endswith(suffix)
         ]
+
+    def has_folder(self, path: str) -> bool:
+        """Whether there is a file somewhere below ``path``."""
+        if self._in_order is None:
+            self._in_order = sorted(self._spelling)
+        prefix = f"{path.casefold()}/"
+        index = bisect_left(self._in_order, prefix)
+        return index < len(self._in_order) and self._in_order[index].startswith(prefix)
 
     def inside(self, base: str, argument: str) -> str | None:
         """``argument`` joined to the folder ``base``, or None if it leaves the package.

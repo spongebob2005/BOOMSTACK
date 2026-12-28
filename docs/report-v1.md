@@ -358,6 +358,16 @@ text above leaves a choice:
   too. So are files that hold more options for `node` or Bun, such as one with `NODE_OPTIONS` for
   `--env-file`, or a `bunfig.toml`. Code that an install script loads from outside the package is a
   `hooks.runs_external` finding (medium).
+- **What an install script runs.** Files, `npm run` scripts, the commands of the package itself (`bin`) and code
+  on the command line are followed from command to command, also behind shell keywords, in `$(...)`, and behind
+  programs such as `timeout` that start another one. The commands are only read, so nobody knows which of them
+  run. A file is therefore looked for in every folder that the script can be in by then (`cd`, `--cwd`,
+  `npm --prefix`), a variable stands for every value that the script gives it, and a copy stands for the file that
+  it is made from. If what runs cannot be known, as in `node $X` where nothing sets `X`, or for a file that the
+  script itself generates, this is a `hooks.runs_unreadable` finding (high) and a `hooks.runs_external` one.
+  Windows looks for programs in the current folder first, so a `node.cmd` or `setup.bat` of the package counts as
+  what `node` or `setup` starts, whatever system the scan runs on. Programs that JavaScript or a `binding.gyp`
+  starts, and the modules that a Python, Perl, Ruby or PHP file loads, are not followed.
 - **Stages.** Reading the archive is part of `acquisition`. `rules` is timed together with `risk`, so
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
   `audit` is `ok` when the CLI wrote the audit event (its `detail` names the event id) and `failed`
