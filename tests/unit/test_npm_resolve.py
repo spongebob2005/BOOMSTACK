@@ -440,6 +440,27 @@ def test_what_a_command_file_started_is_stopped_with_it(tmp_path):
     assert beat.stat().st_size == size
 
 
+@pytest.mark.skipif(os.name == "nt", reason="there are no groups of processes")
+def test_what_a_program_started_is_stopped_with_it(tmp_path):
+    """A version manager, for example, is a program that starts the real one."""
+    beat = tmp_path / "beat"
+    loop = "while :; do printf x >> beat; sleep 0.05; done"
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        programs.run_captured(
+            ["/bin/sh", "-c", f"({loop}) & ({loop})"],
+            cwd=tmp_path,
+            env=os.environ,
+            timeout_s=1,
+            max_bytes=100,
+        )
+    assert time.monotonic() - started < 8
+    size = beat.stat().st_size
+    assert size > 0
+    time.sleep(0.3)
+    assert beat.stat().st_size == size
+
+
 def test_a_timeout_of_npm_is_an_error(project, monkeypatch):
     def too_slow(argv, **options):
         raise subprocess.TimeoutExpired(argv, options["timeout_s"])

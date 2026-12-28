@@ -122,6 +122,10 @@ with the scanned ones (`unpacked.py`, as for Bun). It allows for what npm always
 - The `npm` on the PATH can be a shim of Corepack. That starts the version that `packageManager` in the project's
   manifest names, and a `.corepack.env` beside it can say from which folder. Both are turned off for Corepack, so
   it starts the npm that the person chose.
+- npm does not get the variables of the person that make Node.js load code, such as `NODE_OPTIONS`: a path in them
+  can be relative, and then it leads into the project.
+- A version manager starts the real npm as another process. If npm takes too long, `installers/programs.py` stops
+  all of them, as one that lives on could still write to files that were put back.
 - An address in there can have a variable of the person in it: `proxy=http://${TOKEN}@host` would send all requests,
   and a secret, to somebody else. So the settings for the network are given as well. `ca` and `cafile` cannot be
   taken back that way; they can make the install fail, but every file still has to have the planned hash.

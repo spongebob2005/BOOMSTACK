@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import os
+import signal
 import subprocess
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -63,14 +65,20 @@ def run_captured(
 ) -> subprocess.CompletedProcess[bytes]:
     """Run a program and return the beginning of what it wrote.
 
-    Raises ``subprocess.TimeoutExpired`` after stopping it and what it started. On Windows that is
-    more than one program whenever ``argv`` names a ``.cmd`` file. Its output goes to files: a pipe
-    is read until every program that has it ends, so one that lives on could not be left behind.
-    The caller has checked every argument.
+    Raises ``subprocess.TimeoutExpired`` after stopping it and what it started. That is more than
+    one program for a ``.cmd`` file of Windows, and wherever a version manager starts the real one.
+    Its output goes to files: a pipe is read until every program that has it ends, so one that
+    lives on could not be left behind. The caller has checked every argument.
     """
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         with subprocess.Popen(  # noqa: S603 - arguments checked by the caller
-            argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err
+            argv,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=err,
+            start_new_session=True,  # with a group of processes, to stop them together
         ) as process:
             try:
                 process.wait(timeout_s)
@@ -85,7 +93,9 @@ def run_captured(
 
 
 def _stop_all(process: subprocess.Popen[bytes]) -> None:
-    if os.name == "nt":
+    if os.name != "nt":
+        _stop_group(process)
+    else:
         taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
             subprocess.run(  # noqa: S603 - fixed arguments
@@ -97,3 +107,15 @@ def _stop_all(process: subprocess.Popen[bytes]) -> None:
                 check=False,
             )
     process.kill()
+
+
+def _stop_group(process: subprocess.Popen[bytes]) -> None:
+    """Stop the program and all others in its group, and wait until they are gone: the caller puts
+    files back that they could still write to."""
+    until = time.monotonic() + _STOP_TIMEOUT_S
+    with contextlib.suppress(ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait(_STOP_TIMEOUT_S)
+        while time.monotonic() < until:
+            os.killpg(process.pid, 0)  # fails as soon as nobody is left
+            time.sleep(0.01)
