@@ -4,6 +4,7 @@ import os
 
 import pytest
 
+from boomstack.installers.gate import InstallError
 from boomstack.installers.node_project import (
     MAX_MANIFEST_BYTES,
     installed_package,
@@ -40,6 +41,24 @@ def test_a_manifest_that_leads_nowhere_is_passed_over(project):
     except OSError:
         pytest.skip("symbolic links need a permission here")
     assert manifests(project) == {"one"}
+
+
+def test_a_manifest_that_leads_out_of_the_project_is_refused(project, tmp_path_factory):
+    """The plan would have dependencies that the project does not name itself."""
+    outside = tmp_path_factory.mktemp("outside") / "package.json"
+    outside.write_text('{"name": "outside"}')
+    (project / "parts" / "two").mkdir()
+    link = project / "parts" / "two" / "package.json"
+    try:
+        link.symlink_to(project / "parts" / "one" / "package.json")
+    except OSError:
+        pytest.skip("symbolic links need a permission here")
+    assert manifests(project) == {"one", "two"}
+    link.unlink()
+    link.symlink_to(outside)
+    with pytest.raises(InstallError, match="parts/two/package.json is a link") as caught:
+        manifests(project)
+    assert caught.value.kind == "usage"
 
 
 @needs_pipes

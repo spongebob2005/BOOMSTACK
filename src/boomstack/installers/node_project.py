@@ -19,6 +19,7 @@ from ..ecosystems.npm.spec import is_exact_version, is_valid_name
 from ..untrusted import parse_json
 from .folders import MODULES
 from .gate import InstallError
+from .programs import is_inside
 
 MANIFEST = "package.json"
 
@@ -106,9 +107,11 @@ def other_manifests(project: Path) -> Iterator[Path]:
     """Every ``package.json`` below the project that is not a part of an installed package.
 
     Which of them count depends on patterns in the first one, so the package manager gets all
-    of them.
+    of them. Raises ``InstallError`` if one is a link to a file of somebody else. Without it the
+    plan would not be the one for this project, as the install would follow the link.
     """
     count = 0
+    top = project.resolve()
     for visited, (parent, folders, files) in enumerate(os.walk(project)):
         if visited >= _MAX_FOLDERS or count > _MAX_MANIFESTS:
             raise InstallError("the project has too many folders to look for workspaces", "tool")
@@ -116,6 +119,13 @@ def other_manifests(project: Path) -> Iterator[Path]:
         path = Path(parent, MANIFEST)
         # npm and Bun pass over a folder whose manifest is, for example, a link that leads nowhere.
         if MANIFEST in files and path.parent != project and path.is_file():
+            if not is_inside(path.resolve(), top):
+                place = path.relative_to(project).as_posix()
+                raise InstallError(
+                    f"{shown(place)} is a link to a file outside the project, which is not "
+                    "supported",
+                    "usage",
+                )
             count += 1
             yield path
 
