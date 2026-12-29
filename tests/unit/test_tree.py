@@ -11,6 +11,7 @@ import pytest
 from boomstack import tree
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.advisories import Advisory, AdvisoryResult
+from boomstack.asked import AskedPip
 from boomstack.deadline import NO_DEADLINE, Deadline, OutOfTime
 from boomstack.ecosystems.pypi.spec import parse_spec
 from boomstack.installers.plan import InstallPlan, PlannedPackage
@@ -25,6 +26,7 @@ from tests.fixtures.work import FatalFetcher
 from tests.fixtures.zip_builder import ZipMember, make_zip
 
 NOW = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+ASKED = AskedPip(parse_spec("app"), TARGET)
 POLICY = load_policy()
 DOWNLOADS_AND_RUNS = (
     b"import os\nfrom urllib.request import urlopen\n"
@@ -63,9 +65,8 @@ WHEELS = {name: make_wheel(name, "1.0") for name in ("first", "app", "last")}
 
 def scan(config, plan, fetcher, mode="developer", advisories=None, **options):
     return scan_plan(
-        parse_spec("app"),
+        ASKED,
         plan,
-        TARGET,
         config,
         POLICY,
         mode,
@@ -95,11 +96,10 @@ def test_every_package_gets_the_report_a_scan_of_its_own_would_give(config):
         run = scan_planned(
             item.package,
             plan.installer,
-            parse_spec("app") if item.package.requested else None,
+            ASKED,
             config,
             POLICY,
             "developer",
-            python=TARGET,
             fetcher=fetcher,
             advisories=StaticAdvisories(),
             deadline=NO_DEADLINE,
@@ -123,11 +123,10 @@ def test_the_time_a_scan_has_covers_the_analysis(config, monkeypatch):
     scan_planned(
         package,
         "pip 26.3",
-        None,
+        ASKED,
         config,
         POLICY,
         "developer",
-        python=TARGET,
         fetcher=index_with(WHEELS),
         advisories=None,
         deadline=deadline,
@@ -222,9 +221,8 @@ def test_the_report_names_the_time_limit_that_ended_the_scan(
     [package] = plan_of({"app": WHEELS["app"]}).packages
     fetcher, advisories = index_with(WHEELS), StaticAdvisories()
     settings = tree._Settings(
-        parse_spec("app"),
+        ASKED,
         "pip 26.3",
-        TARGET,
         config,
         POLICY,
         "developer",

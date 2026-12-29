@@ -18,11 +18,11 @@ from ..acquisition.integrity import parse_sri
 from ..ecosystems.pypi.environment import PythonEnvironment
 from ..ecosystems.pypi.spec import is_exact_version, is_valid_name
 from ..models import InstallExecution, PostCheck
-from ..tree import PackageScan
+from ..tree import PackageScan, unverified
 from .gate import InstallError
 from .pip import INSTALL_OPTIONS, failure, install_with_report
-from .pip_check import Installed, PackageFolders, changed, confirm, named
-from .plan import InstallPlan, PlannedPackage
+from .pip_check import Installed, PackageFolders, changed, confirm
+from .plan import InstallPlan, PlannedPackage, named
 
 _REQUIREMENTS = "requirements.txt"
 _ARGUMENTS = ("--no-deps", "--require-hashes", f"--requirement={_REQUIREMENTS}")
@@ -40,20 +40,6 @@ def requirement(package: PlannedPackage) -> str:
     ):
         raise InstallError(f"refusing to install an unexpected package: {package!r}", "usage")
     return f"{package.name}=={package.version} --hash=sha256:{digests[0].hex()}"
-
-
-def unverified(scans: Sequence[PackageScan]) -> list[str]:
-    """The packages of which the scan did not read the very file that would be installed."""
-    names = []
-    for scan in scans:
-        planned, read = scan.package, scan.report["package"] or {}
-        if (
-            read.get("integrity_verified") is not True
-            or read.get("integrity") != planned.integrity
-            or (read.get("name"), read.get("version")) != (planned.name, planned.version)
-        ):
-            names.append(f"{planned.name}=={planned.version}")
-    return names
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +63,7 @@ class PipInstaller:
 
     @property
     def obstacle(self) -> str | None:
-        if names := unverified(self.scans):
+        if names := [f"{found.name}=={found.version}" for found in unverified(self.scans)]:
             return f"the file that pip would install was not checked for {named(names)}"
         return None
 

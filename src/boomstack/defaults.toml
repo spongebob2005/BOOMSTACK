@@ -38,7 +38,7 @@ max_code_files = 20000      # JavaScript or Python; one plotly wheel has 15,300 
 # All code together; torch needs 1 GB of memory. What is over the limit is not analysed. For Python this
 # also bounds the time: with the limits above, a scan ends after 600 s at the latest.
 max_code_total_mb = 60
-# Install: npm is stopped if `install npm --execute` runs longer than this
+# npm or Bun is stopped if working out or installing the packages takes longer than this, each
 npm_install_timeout_s = 600
 # pip is stopped if working out or installing the packages takes longer than this, each
 pip_timeout_s = 600

@@ -209,9 +209,9 @@ def render(
         *_text(
             "The first scan missed many packages. New signs were then added for what the missed "
             "calibration packages do, and the thresholds stayed as they were. The test packages "
-            "were scanned again with the new signs, once. Of the first scan, only totals of the "
-            "test packages were known, and nobody had read their code. With the current "
-            "thresholds:"
+            "were then scanned again. Of the first scan, only totals of the test packages were "
+            "known, and nobody had read their code. A third scan, after a correction of how npm "
+            "dependencies are read, gave the same results. With the current thresholds:"
         ),
         *_changes(halves, first, current),
         *NEW_SIGNS,

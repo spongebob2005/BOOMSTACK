@@ -183,25 +183,25 @@ boomstack install npm express@5.2.1 --execute
 cd ../..
 ```
 
-The scan is printed first, then:
+It takes about half a minute, because all 66 packages that npm would add are scanned. The scan of express
+is printed first, then:
 
 ```text
-Install:   ran npm install express@5.2.1 --ignore-scripts --save-exact --no-audit --no-fund --registry=https://registry.npmjs.org/
-           installed with scripts disabled; package-lock.json has express@5.2.1 with the scanned integrity
-...
-  - 67 other packages were installed or changed without being scanned; their install scripts did not run either.
+Dependencies: 65 other packages in this install, 65 of them allowed
+
+Install:   ran npm install for 66 packages, each held to the hash of the scan
+           installed only the files that were scanned, with scripts disabled; all 66 packages are in place, and no other package has changed
 ...
 Exit code 0: allowed
 ```
 
 Point at:
 
-- npm ran only after the Allow, with install scripts turned off (`--ignore-scripts`, and
-  `npm_config_ignore_scripts=true` in its environment).
-- Afterwards BoomStack checked that `package-lock.json` records the exact version and hash it
-  scanned. If it did not, the run would fail with exit code 5.
-- The dependencies of an npm package are not scanned yet. They are installed with scripts off, and
-  the report counts them. `install pip` scans everything that it installs.
+- One package that is not allowed would have stopped the whole install, and the report would name it.
+- npm ran only after the Allow, with install scripts turned off. It got a lockfile with the hash of every
+  scanned file, so it could not install anything else.
+- Afterwards BoomStack compared `node_modules` with what it had scanned. If anything was missing or came
+  besides, the run would fail with exit code 5, and `package.json` would be as before.
 
 ### 6. The evidence (1 minute)
 
@@ -254,7 +254,8 @@ echo "Mail asha.rao@college.example, password: hunter2xyz" | boomstack ai check 
   malicious test packages and about 1% of the harmless ones.
 - The weights and the thresholds (0.40 to warn, 0.75 to block) are placeholders that have not been
   calibrated on labelled data. Every report says so.
-- For npm, only the named package is scanned, not its dependencies. For pip, all of them are.
+- `scan` looks at the named package only. `install` scans everything that it would add, but each package on
+  its own: an attack that is spread over several of them can be missed.
 - The OSV check only catches versions that have already been reported. A new attack has to be
   caught by the code checks.
 - The AI gateway protects only apps that are pointed at it. Its patterns miss data without a fixed

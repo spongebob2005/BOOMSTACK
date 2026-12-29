@@ -140,6 +140,7 @@ def build_report(
         "already_installed": None,
         "replaced": None,
         "conflicts": None,
+        "for_other_systems": None,
     }
 
 
@@ -872,7 +873,7 @@ def _command_line(manager: str, install: dict[str, Any]) -> str:
         return " ".join([manager, *install["argv"][1:]])
     # One line for each package, which are listed above, would say little.
     count = _plural(len(install["requirements"]), "package", "packages")
-    return f"{manager} install for {count}, each held to the sha256 of the scan"
+    return f"{manager} install for {count}, each held to the hash of the scan"
 
 
 def render_text(report: dict[str, Any], *, color: bool = False) -> str:

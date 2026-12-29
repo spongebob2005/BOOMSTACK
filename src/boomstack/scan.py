@@ -30,14 +30,14 @@ from .acquisition.pipeline import (
     already_installed,
     unfinished,
 )
-from .acquisition.pypi import acquire_local_pypi, acquire_planned, acquire_pypi
+from .acquisition.pypi import acquire_local_pypi, acquire_pypi
 from .advisories import AdvisoryCache, AdvisoryLookup, OsvClient, default_cache_path
+from .asked import Asked
 from .config import Config
 from .deadline import Deadline
 from .ecosystems.npm.spec import parse_spec as parse_npm_spec
 from .ecosystems.pypi.filenames import archive_type
 from .ecosystems.pypi.index import PYPI, PYPI_FILES
-from .ecosystems.pypi.spec import ProjectSpec
 from .ecosystems.pypi.spec import parse_spec as parse_pypi_spec
 from .ecosystems.pypi.target import PythonTarget
 from .evaluate import Evaluation, evaluate
@@ -163,7 +163,10 @@ def run_scan(
             raise LocalFileError(f"cannot read {path}: no such home directory") from exc
         if not pip and path.suffix.lower() == ".whl":
             raise LocalFileError(f"{path} is a Python package; scan it with --pm pip")
-        acquisition = (acquire_local_pypi if pip else acquire_local)(path, config, deadline)
+        if pip:
+            acquisition = acquire_local_pypi(path, config, deadline)
+        else:
+            acquisition = acquire_local(path, config, deadline, package_manager)
     else:
         fetcher = fetcher or default_fetcher(config, package_manager, deadline)
         lookup = advisories if advisories is not None else default_advisories(config, deadline)
@@ -171,7 +174,7 @@ def run_scan(
             python = python or PythonTarget.running()
             acquisition = acquire_pypi(spec, config, fetcher, python, lookup, deadline)
         else:
-            acquisition = acquire_registry(spec, config, fetcher, lookup, deadline)
+            acquisition = acquire_registry(spec, config, fetcher, lookup, deadline, package_manager)
 
     evaluation = evaluate(
         acquisition,
@@ -199,24 +202,21 @@ def run_scan(
 def scan_planned(
     package: PlannedPackage,
     installer: str,
-    asked: ProjectSpec | None,
+    asked: Asked,
     config: Config,
     policy: Policy,
     mode: Mode,
     *,
-    python: PythonTarget,
     fetcher: Fetcher,
     advisories: AdvisoryLookup | None,
     deadline: Deadline,
     now: datetime | None = None,
     added_plugins: Sequence[Plugin] = (),
 ) -> ScanRun:
-    """Scan one file of pip's plan; see ``acquire_planned``."""
+    """Scan one file of the plan that ``installer`` made for ``asked``."""
     started_at = now or datetime.now(UTC)
     started = time.perf_counter()
-    acquisition = acquire_planned(
-        package, installer, asked, config, fetcher, python, advisories, deadline
-    )
+    acquisition = asked.acquire(package, installer, config, fetcher, advisories, deadline)
     evaluation = evaluate(
         acquisition,
         config,
@@ -241,7 +241,7 @@ def scan_planned(
 def scan_without_result(
     package: PlannedPackage,
     reason: str,
-    asked: ProjectSpec | None,
+    asked: Asked,
     config: Config,
     policy: Policy,
     mode: Mode,
@@ -250,14 +250,15 @@ def scan_without_result(
 ) -> ScanRun:
     """What a scan that ended early amounts to: nothing is known, and the policy decides on that."""
     now = now or datetime.now(UTC)
-    acquisition = unfinished(PackageIdentity("pip", package.name, package.version, PYPI), reason)
+    identity = PackageIdentity(asked.package_manager, package.name, package.version, asked.registry)
+    acquisition = unfinished(identity, reason)
     evaluation = evaluate(acquisition, config, policy, mode, now=now)
     target = _planned_target(package, asked)
     return ScanRun(target, mode, now, now, 0, 0, acquisition, evaluation)
 
 
 def scan_of_installed(
-    asked: ProjectSpec,
+    asked: Asked,
     config: Config,
     policy: Policy,
     mode: Mode,
@@ -266,11 +267,12 @@ def scan_of_installed(
 ) -> ScanRun:
     """For a package that is there already, so that nothing is downloaded: nobody looked at it."""
     now = now or datetime.now(UTC)
-    acquisition = already_installed(PackageIdentity("pip", asked.name, UNKNOWN, PYPI))
+    identity = PackageIdentity(asked.package_manager, asked.name, UNKNOWN, asked.registry)
+    acquisition = already_installed(identity)
     evaluation = evaluate(acquisition, config, policy, mode, now=now)
     target = Target("registry", str(asked), None)
     return ScanRun(target, mode, now, now, 0, 0, acquisition, evaluation)
 
 
-def _planned_target(package: PlannedPackage, asked: ProjectSpec | None) -> Target:
-    return Target("registry", str(asked or f"{package.name}=={package.version}"), None)
+def _planned_target(package: PlannedPackage, asked: Asked) -> Target:
+    return Target("registry", str(asked) if package.requested else asked.spec_of(package), None)

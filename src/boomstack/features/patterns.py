@@ -126,11 +126,18 @@ _SHELL = r"(?<![\w-])(?:ba|z|da|k|a)?sh"
 # scripts wait for a server.
 _REMOTE_SHELL_RE = re.compile(
     rf"{_SHELL}[ \t]++-i\b[^\n]{{0,200}}/dev/(?:tcp|udp)/"
-    rf"|{_SHELL}[ \t]++-i\b[^\n|]{{0,60}}\|[ \t]*+(?:nc|ncat|openssl)\b"
-    r"|(?<![\w-])nc(?:at)?(?:\.exe)?[ \t][^\n|;&]{0,200}?(?<!\S)-[a-z]{0,5}[ec][ \t]++"
-    r"[^\s|;&]{0,60}?(?:sh|cmd|powershell)(?:\.exe)?(?!\w)",
+    rf"|{_SHELL}[ \t]++-i\b[^\n|]{{0,60}}\|[ \t]*+(?:nc|ncat|openssl)\b",
     re.IGNORECASE,
 )
+# Netcat with the option that starts a shell, in parts: a single pattern would read on from every
+# "nc", which takes seconds for a text that is full of them.
+_NETCAT_RE = re.compile(
+    r"(?P<name>(?<![\w-])nc(?:at)?(?:\.exe)?[ \t])"
+    r"|(?P<end>[\n|;&])"
+    r"|(?<!\S)-[a-z]{0,5}[ec][ \t]++[^\s|;&]{0,60}?(?:sh|cmd|powershell)(?:\.exe)?(?!\w)",
+    re.IGNORECASE,
+)
+_MAX_BEFORE_OPTION = 200
 _POWERSHELL_RE = re.compile(r"(?<![\w-])(?:powershell|pwsh)(?!\w)", re.IGNORECASE)
 # PowerShell takes any unique beginning of the name of an option.
 _HIDDEN_RE = re.compile(
@@ -189,7 +196,19 @@ def capture_addresses(text: str) -> list[str]:
 
 def opens_remote_shell(text: str) -> bool:
     """Whether the text holds a command that lets another computer use a shell of this one."""
-    return bool(_REMOTE_SHELL_RE.search(text))
+    return bool(_REMOTE_SHELL_RE.search(text)) or _netcat_starts_shell(text)
+
+
+def _netcat_starts_shell(text: str) -> bool:
+    after_name = None  # where the arguments of the last netcat of this command begin
+    for part in _NETCAT_RE.finditer(text):
+        if part["name"]:
+            after_name = part.end()
+        elif part["end"]:
+            after_name = None
+        elif after_name is not None and part.start() - after_name <= _MAX_BEFORE_OPTION:
+            return True
+    return False
 
 
 def hides_command(text: str) -> bool:

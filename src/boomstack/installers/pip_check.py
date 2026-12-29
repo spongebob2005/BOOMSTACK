@@ -25,10 +25,9 @@ from .conflicts import Owner, read_record
 from .gate import InstallError
 from .pip import pip_variables
 from .pip_plan import read_installed
-from .plan import InstallPlan, PlannedPackage
+from .plan import InstallPlan, PlannedPackage, named
 
 _TIMEOUT_S = 60
-_MAX_NAMED = 3
 _MAX_RECORD_BYTES = 32 * 1024 * 1024  # of a package with 15,000 files it has 2 MB
 
 # Where pip installs to, worked out as pip does, and whether pip would refuse to.
@@ -196,9 +195,3 @@ def _is_same_file(installed: PlannedPackage, planned: PlannedPackage | None) -> 
 
 def _is_in_place(version: str, found: Sequence[str]) -> bool:
     return [canonical_version(text) for text in found] == [canonical_version(version)]
-
-
-def named(names: Sequence[str]) -> str:
-    """The first few of them, for a sentence."""
-    rest = len(names) - _MAX_NAMED
-    return ", ".join(names[:_MAX_NAMED]) + (f" and {rest} more" if rest > 0 else "")

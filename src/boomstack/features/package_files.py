@@ -7,12 +7,17 @@ an installer keeps is not something a scanner should bet on, so callers look at 
 
 Paths that differ only in case count as one path, because Windows and macOS file systems ignore
 case: ``node Install.js`` runs ``install.js`` there, and ``PACKAGE.JSON`` replaces ``package.json``.
+
+Bun tries more names than Node. Which one it takes of several depends on its version and on how the
+file is loaded, so for Bun every one of them is an answer, and so is what Node would load: commands
+of a package that ask for node run with it.
 """
 
 from __future__ import annotations
 
 import posixpath
 import re
+from bisect import bisect_left
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -24,6 +29,11 @@ from ..untrusted import parse_json
 # package.json "main", then the folder's index file.
 _FILE_SUFFIXES = ("", ".js", ".json", ".node", ".cjs", ".mjs")
 _INDEX_FILES = ("index.js", "index.json", "index.node", "index.cjs", "index.mjs")
+_BUN_SUFFIXES = (*_FILE_SUFFIXES[1:], ".ts", ".tsx", ".mts", ".cts", ".jsx")
+TYPESCRIPT_SUFFIXES = (".ts", ".tsx", ".mts", ".cts")
+# TypeScript code asks for "./x.js" when it means "./x.ts".
+_COMPILED_RE = re.compile(r"\.[cm]?jsx?$", re.IGNORECASE)
+MAIN_FIELDS = ("main", "module", "jsnext:main")  # Node only reads the first
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 # require('fs') always loads the built-in module, even if node_modules/fs exists.
@@ -96,14 +106,22 @@ class PackageFiles:
     """Regular files of one package, keyed by installed path."""
 
     def __init__(
-        self, root: str, copies: Mapping[str, Sequence[Copy]], name: str | None = None
+        self,
+        root: str,
+        copies: Mapping[str, Sequence[Copy]],
+        name: str | None = None,
+        *,
+        for_bun: bool = False,
     ) -> None:
         self.root = root
+        self.for_bun = for_bun  # set as soon as an install script turns out to use it, too
         self.name = name  # the package's own, which is also the name of its folder
         # Copies of a package.json that were looked at and could not be read.
         self.unread_manifests: set[str] = set()
         self._manifests: dict[str, tuple[Mapping[str, Any], ...]] = {}
         self._spelling: dict[str, str] = {}
+        self._in_order: list[str] | None = None  # the same paths, once they are needed
+        self._by_name: dict[str, list[str]] | None = None  # by name, once they are needed
         merged: dict[str, list[Copy]] = {}
         for path, found in copies.items():
             spelling = self._spelling.setdefault(path.casefold(), path)
@@ -117,7 +135,12 @@ class PackageFiles:
 
     @classmethod
     def from_entries(
-        cls, root: str, entries: Iterable[ArchiveFile], name: str | None = None
+        cls,
+        root: str,
+        entries: Iterable[ArchiveFile],
+        name: str | None = None,
+        *,
+        for_bun: bool = False,
     ) -> PackageFiles:
         copies: dict[str, list[Copy]] = {}
         for entry in entries:
@@ -126,7 +149,7 @@ class PackageFiles:
             installed = installed_path(root, entry.path)
             copy = Copy(entry.path, entry.text, entry.data, entry.may_be_code)
             copies.setdefault(installed, []).append(copy)
-        return cls(root, copies, name)
+        return cls(root, copies, name, for_bun=for_bun)
 
     def __contains__(self, path: object) -> bool:
         return isinstance(path, str) and self.lookup(path) is not None
@@ -143,14 +166,25 @@ class PackageFiles:
         return self._copies.get(self.spelled(path), ())
 
     def readable(self, path: str) -> bool:
-        """True if every copy at ``path`` was read as text."""
+        """True if every copy at ``path`` was read as text, or for Bun at least kept."""
         found = self.copies(path)
-        return bool(found) and all(c.text is not None for c in found)
+        source = self.for_bun and path.lower().endswith((*TYPESCRIPT_SUFFIXES, ".jsx"))
+        return bool(found) and all(c.runnable if source else c.text is not None for c in found)
 
     def runnable(self, path: str) -> bool:
         """True if every copy at ``path`` can be analysed as the code Node would run."""
         found = self.copies(path)
         return bool(found) and all(c.runnable for c in found)
+
+    def called(self, name: str) -> list[str]:
+        """Installed paths of the files that are called ``name`` or, with its folder, ``a/name``."""
+        if self._by_name is None:
+            self._by_name = {}
+            for folded, path in self._spelling.items():
+                parts = folded.split("/")
+                for known in {parts[-1], "/".join(parts[-2:])}:
+                    self._by_name.setdefault(known, []).append(path)
+        return self._by_name.get(name.casefold(), [])
 
     def matching(self, prefix: str, suffix: str) -> list[str]:
         """Installed paths that start and end like this, ignoring case."""
@@ -160,6 +194,14 @@ class PackageFiles:
             for folded, path in self._spelling.items()
             if folded.startswith(prefix) and folded.endswith(suffix)
         ]
+
+    def has_folder(self, path: str) -> bool:
+        """Whether there is a file somewhere below ``path``."""
+        if self._in_order is None:
+            self._in_order = sorted(self._spelling)
+        prefix = f"{path.casefold()}/"
+        index = bisect_left(self._in_order, prefix)
+        return index < len(self._in_order) and self._in_order[index].startswith(prefix)
 
     def inside(self, base: str, argument: str) -> str | None:
         """``argument`` joined to the folder ``base``, or None if it leaves the package.
@@ -199,6 +241,36 @@ class PackageFiles:
                         return found
                 break
         return self._index(path)
+
+    def loadable(self, path: str | None, *, folder_only: bool = False) -> set[str]:
+        """Every installed file that loading ``path`` can run, with Node or with Bun."""
+        found = self.resolve(path, folder_only=folder_only)
+        files = {found} if found else set()
+        if path is None or not self.for_bun:
+            return files
+        named = self.named(path)  # also for "./lib/", if there is a file "lib"
+        files |= named
+        if named and not folder_only:
+            return files
+        for manifest in self.manifests(path):
+            for field in MAIN_FIELDS:
+                main = manifest.get(field)
+                target = self.inside(path, main) if isinstance(main, str) and main else None
+                if target and target != path:
+                    files |= self.named(target) or self._present(f"{target}/index", _BUN_SUFFIXES)
+        return files | self._present(f"{path}/index", _BUN_SUFFIXES)
+
+    def named(self, path: str) -> set[str]:
+        """The file at ``path``, or for Bun what it takes for it if there is none."""
+        exact = self.lookup(path)
+        if exact or not self.for_bun:
+            return {exact} if exact else set()
+        found = self._present(path, _BUN_SUFFIXES)
+        source, renamed = _COMPILED_RE.subn("", path)
+        return found | self._present(source, TYPESCRIPT_SUFFIXES) if renamed else found
+
+    def _present(self, path: str, suffixes: Iterable[str]) -> set[str]:
+        return {found for suffix in suffixes if (found := self.lookup(f"{path}{suffix}"))}
 
     def manifests(self, folder: str) -> tuple[Mapping[str, Any], ...]:
         """What the package.json in ``folder`` says, one for each copy of it, the last one first."""

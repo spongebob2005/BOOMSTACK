@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Iterator, Mapping
 from typing import Any
 
@@ -16,22 +17,25 @@ from .schema import KIND_DEPENDENCY_ADDRESS, KIND_DEPENDENCY_REPOSITORY, Observa
 # npm installs neither the development dependencies of a package that somebody uses, nor takes
 # peer dependencies from an address without a conflict.
 _SECTIONS = ("dependencies", "optionalDependencies")
-_WEB_RE = re.compile(r"https?://", re.IGNORECASE)
+# Like a browser, npm takes any number of "/" and "\\" after the scheme, and none as well. A user
+# name ends at the last "@" of the part that names the host.
+_WEB_RE = re.compile(r"https?:", re.IGNORECASE)
+_USER = r"[^/\\?#\s]*@"
 _REPOSITORY_RE = re.compile(
-    r"https?://(?:[^/@\s]*@)?(?:www\.|codeload\.)?(?:github\.com|gitlab\.com|bitbucket\.org)/"
+    rf"https?:[/\\]*(?:{_USER})?(?:www\.|codeload\.)?(?:github\.com|gitlab\.com|bitbucket\.org)/"
     r"|git(?:\+\w+)?:|(?:github|gitlab|bitbucket|gist):|ssh://|git@"
     r"|(?![.~/@])[\w.-]+/[\w.-]+(?:#|\Z)",
     re.IGNORECASE,
 )
-_PASSWORD_RE = re.compile(r"//[^/@\s]*@")
-_MAX_LISTED = 50
+_PASSWORD_RE = re.compile(rf"\A([\w+]*+:[/\\]*){_USER}")
+_MAX_LISTED = 50  # of each kind, so that many of one cannot hide the other
 _MAX_EXCERPT = 200
 
 
 def dependency_addresses(
     manifest: Mapping[str, Any], text: str, path: str
 ) -> Iterator[Observation]:
-    listed = 0
+    listed: Counter[str] = Counter()
     for section in _SECTIONS:
         wanted = manifest.get(section)
         if not isinstance(wanted, dict):
@@ -40,10 +44,10 @@ def dependency_addresses(
             kind = _kind(version)
             if kind is None:
                 continue
-            listed += 1
-            if listed > _MAX_LISTED:
-                return
-            shown = _PASSWORD_RE.sub("//***@", version.strip())
+            listed[kind] += 1
+            if listed[kind] > _MAX_LISTED:
+                continue
+            shown = _PASSWORD_RE.sub(r"\1***@", version.strip())
             excerpt = f"{name}: {shown}"[:_MAX_EXCERPT]
             line = _line_of(text, section, name)
             yield Observation(kind, path, line, excerpt, detail=name, capability=None)

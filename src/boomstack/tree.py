@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import functools
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -23,11 +23,10 @@ from urllib3.util.retry import Retry
 
 from .acquisition.fetch import Fetcher
 from .advisories import AdvisoryLookup
+from .asked import Asked
 from .config import Config
 from .deadline import Deadline
-from .ecosystems.pypi.spec import ProjectSpec
-from .ecosystems.pypi.target import PythonTarget
-from .installers.conflicts import Files, files_of
+from .installers.conflicts import Files
 from .installers.plan import InstallPlan, PlannedPackage
 from .models import Mode
 from .plugins.base import Plugin
@@ -46,16 +45,30 @@ _GRACE_S = 90.0
 class PackageScan:
     package: PlannedPackage
     report: dict[str, Any]  # as from ``build_report``
-    files: Files = field(default_factory=dict)  # where they go; none if the scan has no result
+    # As from ``Asked.files_of``; empty if the scan has no result.
+    files: Files = field(default_factory=dict)
+
+
+def unverified(scans: Iterable[PackageScan]) -> list[PlannedPackage]:
+    """The packages of which the scan did not read the very file that would be installed."""
+    found = []
+    for scan in scans:
+        planned, read = scan.package, scan.report["package"] or {}
+        if (
+            read.get("integrity_verified") is not True
+            or read.get("integrity") != planned.integrity
+            or (read.get("name"), read.get("version")) != (planned.name, planned.version)
+        ):
+            found.append(planned)
+    return found
 
 
 @dataclass(frozen=True, slots=True)
 class _Settings:
     """What is the same for every package of a plan."""
 
-    asked: ProjectSpec
+    asked: Asked
     installer: str
-    python: PythonTarget
     config: Config
     policy: Policy
     mode: Mode
@@ -64,14 +77,10 @@ class _Settings:
     now: datetime | None
     added_plugins: tuple[Plugin, ...] = ()
 
-    def asked_for(self, package: PlannedPackage) -> ProjectSpec | None:
-        return self.asked if package.requested else None
-
 
 def scan_plan(
-    asked: ProjectSpec,
+    asked: Asked,
     plan: InstallPlan,
-    python: PythonTarget,
     config: Config,
     policy: Policy,
     mode: Mode,
@@ -82,7 +91,7 @@ def scan_plan(
     now: datetime | None = None,
     added_plugins: Sequence[Plugin] = (),
 ) -> tuple[PackageScan, ...]:
-    """Scan the packages of ``plan``, which pip made for ``asked`` and ``python``, in its order.
+    """Scan the packages of ``plan``, which was made for ``asked``, in its order.
 
     ``done`` is called after each scan, for whoever waits. ``fetcher``, ``advisories`` and ``now``
     are for tests, and ``added_plugins`` run for every package, as in ``run_scan``.
@@ -90,7 +99,6 @@ def scan_plan(
     settings = _Settings(
         asked,
         plan.installer,
-        python,
         config,
         policy,
         mode,
@@ -111,10 +119,7 @@ def scan_plan(
     ):
         package = plan.packages[index]
         if isinstance(answer, Failed):
-            asked_for = settings.asked_for(package)
-            run = scan_without_result(
-                package, answer.reason, asked_for, config, policy, mode, now=now
-            )
+            run = scan_without_result(package, answer.reason, asked, config, policy, mode, now=now)
             scans[index] = PackageScan(package, build_report(run, config, policy))
         else:
             scans[index] = PackageScan(package, *answer)
@@ -150,16 +155,17 @@ def _scan_one(
     """The report and the files of ``PackageScan``."""
     config = settings.config
     deadline = Deadline(config.limits.scan_timeout_s, at_most=seconds)
-    fetcher = settings.fetcher or default_fetcher(config, "pip", deadline, _session("index"))
+    fetcher = settings.fetcher or default_fetcher(
+        config, settings.asked.package_manager, deadline, _session("registry")
+    )
     advisories = settings.advisories or default_advisories(config, deadline, _session("advisories"))
     run = scan_planned(
         package,
         settings.installer,
-        settings.asked_for(package),
+        settings.asked,
         config,
         settings.policy,
         settings.mode,
-        python=settings.python,
         fetcher=fetcher,
         advisories=advisories,
         deadline=deadline,
@@ -167,5 +173,5 @@ def _scan_one(
         added_plugins=settings.added_plugins,
     )
     contents = run.acquisition.contents
-    files = {} if contents is None else files_of(contents)
+    files = {} if contents is None else settings.asked.files_of(contents)
     return build_report(run, config, settings.policy, seconds=seconds), files

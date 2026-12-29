@@ -10,6 +10,7 @@ from click.testing import CliRunner
 
 from boomstack import cli
 from boomstack.acquisition.unpack import read_archive
+from boomstack.asked import AskedPip
 from boomstack.ecosystems.pypi.spec import parse_spec
 from boomstack.features.npm_extract import extract
 from boomstack.models import PackageIdentity, Severity
@@ -474,9 +475,8 @@ def test_there_is_no_scan_with_a_plugin_that_was_changed(run, tmp_path, benign, 
 def test_it_runs_for_every_package_of_an_install(tmp_path, config):
     added = plugin(tmp_path, f"yield {FOUND}")
     scans = scan_plan(
-        parse_spec("app"),
+        AskedPip(parse_spec("app"), TARGET),
         plan_of(WHEELS),
-        TARGET,
         config,
         load_policy(),
         "developer",

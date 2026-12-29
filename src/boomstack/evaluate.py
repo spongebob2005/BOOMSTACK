@@ -103,6 +103,8 @@ def evaluate(
         deadline.extend(extra_time_s)
         started = time.perf_counter()
         extract = _EXTRACTORS[identity.ecosystem]
+        if identity.package_manager == "bun":
+            extract = npm_extract.extract_for_bun
         try:
             extraction = run_extractor(extract, acquisition.contents, config.limits, deadline)
         except OutOfTime:
