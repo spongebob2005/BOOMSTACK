@@ -55,7 +55,8 @@ boomstack ai check call.json --service anthropic --json
 
 A call is blocked if the policy blocks the service, its address does not use HTTPS or imitates a
 known service, the call cannot be read, a check fails, the audit log cannot be written, or something
-sensitive is still there after redaction.
+sensitive is still there after redaction. It is also blocked if a field name differs from a known one
+only in upper and lower case, such as `Model`, because some services would read it as the known one.
 
 The level is scored like a package: the same severity weights and cut-offs, one score per family of
 findings, families combined. A low score is trusted, medium and high are suspicious, critical is a

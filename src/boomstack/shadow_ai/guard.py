@@ -256,6 +256,10 @@ def _check(
         refused = finding(signal, Severity.CRITICAL, 1.0, f"{service.name}: {reason}.", [])
         return Verdict(None, "block", reason, (refused,), {signal: 1})
 
+    if bodies.has_disguised_field(body):
+        reason = "a field name differs from a known one only in its letters' case"
+        return Verdict(None, "block", reason)
+
     find = Finder()
     findings, counts, _ = inspect(body, find)
     if service.id not in policy.approved:

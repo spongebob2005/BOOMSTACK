@@ -47,6 +47,11 @@ _TOOL_FIELDS = frozenset(
         "container",
     }
 )
+# Fields the checks and guardrails find by name.
+_READ_FIELDS = _TOOL_FIELDS | {
+    *("model", "messages", "system", "role", "content", "type", "text", "source"),
+    *("tool_calls", "tool_call_id", "response_format", "output_config", "output_format"),
+}
 _OPAQUE_FIELDS = frozenset({"signature", "encrypted_content", "encrypted_index"})
 _OPAQUE_RE = re.compile(r"[A-Za-z0-9+/=_-]*")
 _THINKING_TYPES = frozenset({"thinking", "redacted_thinking"})
@@ -93,6 +98,24 @@ def _is_file_part(item: Any) -> bool:
         return False
     # A document can also be plain text inside the call; that is read like any other text.
     return kind_of(item.get("source")) not in _TEXT_SOURCES
+
+
+def has_disguised_field(body: dict[str, Any]) -> bool:
+    """True if a field is a known one but for its letters' case, such as "Model".
+
+    Readers written in Go, such as Ollama, take it for the known one, and the last of the two wins.
+    Only the parts whose fields have a meaning are looked at, not the app's own data in tools.
+    """
+    waiting: list[Any] = [body, body.get("messages"), body.get("system")]
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, list):
+            waiting += node
+        elif isinstance(node, dict):
+            if any(k not in _READ_FIELDS and k.casefold() in _READ_FIELDS for k in node):
+                return True
+            waiting += [node.get("content"), node.get("source")]
+    return False
 
 
 def rewrite(body: dict[str, Any], visit: Visit) -> dict[str, Any]:

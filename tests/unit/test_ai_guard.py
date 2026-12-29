@@ -280,6 +280,37 @@ def test_a_call_already_going_to_the_local_ai_keeps_to_the_local_model(tmp_path)
     assert (verdict.action, verdict.body) == ("reroute", same)
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"Model": "gemma4:cloud"},
+        {"TOOLS": [{"name": "shell"}]},
+        {"me\u017f\u017fages": []},  # a long s, which some JSON readers take for an s
+        {"messages": [{"role": "user", "content": "x", "Tool_Calls": []}]},
+        {"messages": [{"role": "user", "content": [{"Type": "image_url", "image_url": {}}]}]},
+        {"messages": [{"content": [{"type": "document", "source": {"Type": "url"}}]}]},
+        {"messages": [{"content": [{"type": "tool_result", "content": [{"Type": "image"}]}]}]},
+    ],
+)
+@pytest.mark.parametrize("stage", ["log", "block"])
+def test_a_field_other_readers_take_for_another_blocks(tmp_path, stage, extra):
+    # Ollama ignores case in field names, so it would see what the checks did not.
+    policy = staged(tmp_path, stage, APPROVED, REROUTED, extra=LOCAL)
+    verdict = check({**call("hello"), **extra}, policy, "mine")
+    assert (verdict.level, verdict.action, verdict.body) == (None, "block", None)
+    assert verdict.reason == "a field name differs from a known one only in its letters' case"
+
+
+def test_capitals_in_an_apps_own_data_are_fine(approved):
+    body = {
+        "topK": 3,
+        "tools": [{"name": "t", "input_schema": {"properties": {"Model": {"Type": "x"}}}}],
+        "messages": [{"role": "assistant", "content": [
+            {"type": "tool_use", "id": "1", "name": "t", "input": {"Model": "T", "Type": "car"}}]}],
+    }  # fmt: skip
+    assert check(body, approved, "anthropic").body == body
+
+
 def staged(tmp_path, stage, *changes, extra=""):
     line = ('enforcement = "block"', f'enforcement = "{stage}"')
     return load_ai_policy(write(tmp_path, line, *changes, extra=extra))
