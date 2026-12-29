@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from typing import Protocol
@@ -116,6 +116,7 @@ class Inventory:
     roots: Counter[str] = field(default_factory=Counter)
     complete: bool = True
     out_of_time: bool = False
+    ended: bool = False  # every entry was seen, and all of them together are within the limits
 
 
 @dataclass(slots=True)
@@ -143,6 +144,17 @@ def finding(
         confidence=1.0,
         evidence=(Evidence("file", location, excerpt),),
         explanation=explanation,
+    )
+
+
+def not_well_formed(layout: Layout, doubts: Iterable[str]) -> PluginFinding:
+    return finding(
+        "archive.invalid",
+        Severity.HIGH,
+        "archive",
+        f"The archive is not well formed, so what {layout.installer} would install may "
+        "differ from what was read.",
+        "; ".join(doubts),
     )
 
 
@@ -241,16 +253,7 @@ def take_inventory(
         inventory.findings.append(_binaries(binaries))
 
     if reader.doubts or doubts:
-        inventory.findings.append(
-            finding(
-                "archive.invalid",
-                Severity.HIGH,
-                "archive",
-                f"The archive is not well formed, so what {layout.installer} would install may "
-                "differ from what was read.",
-                "; ".join([*reader.doubts, *doubts]),
-            )
-        )
+        inventory.findings.append(not_well_formed(layout, [*reader.doubts, *doubts]))
         inventory.complete = False
 
     if budget.exhausted:
@@ -326,6 +329,7 @@ def _read_entries(
         inventory.files.append(file)
         if remark := _remark(entry, file, layout):
             findings.append(remark)
+    inventory.ended = True
 
 
 def _remark(entry: ArchiveEntry, file: ArchiveFile, layout: Layout) -> PluginFinding | None:

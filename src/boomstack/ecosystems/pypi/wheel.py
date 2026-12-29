@@ -10,15 +10,17 @@ import dataclasses
 import re
 from email.parser import HeaderParser
 
-from ...acquisition.archive import finding, take_inventory
+from ...acquisition.archive import finding, not_well_formed, take_inventory
 from ...acquisition.zip_entries import ZipEntries
 from ...config import Limits
-from ...deadline import NO_DEADLINE, Deadline
-from ...models import ArchiveContents, Severity
+from ...deadline import NO_DEADLINE, Deadline, OutOfTime
+from ...models import ArchiveContents, PluginFinding, Severity
+from .record import RecordTooLong, UnreadableRecord, compare
 from .unpack import PIP_LAYOUT, STARTUP_EXTENSIONS, archive_contents
 
-_METADATA = frozenset({"METADATA", "WHEEL", "RECORD", "entry_points.txt", "top_level.txt"})
-_REQUIRED = ("METADATA", "WHEEL")
+_METADATA = frozenset({"METADATA", "WHEEL", "entry_points.txt", "top_level.txt"})
+_REQUIRED = ("METADATA", "WHEEL", "RECORD")
+_READ_AS_UTF8 = ("METADATA", "WHEEL", "entry_points.txt")  # and RECORD, which is read separately
 
 # Version 1 is the only one so far. In another one, the archive could hold something other than the
 # files to install.
@@ -61,7 +63,8 @@ def read_wheel(data: bytes, limits: Limits, deadline: Deadline = NO_DEADLINE) ->
     pip refuses a wheel without exactly one ``.dist-info`` folder that has the metadata, so
     anything else is incomplete.
     """
-    inventory = take_inventory(ZipEntries(data, deadline), _WHEEL, len(data), limits)
+    entries = ZipEntries(data, deadline)
+    inventory = take_inventory(entries, _WHEEL, len(data), limits)
     files = {file.path for file in inventory.files if file.kind == "file"}
     folders = sorted(root for root in inventory.roots if root.endswith(".dist-info"))
     problem = ""
@@ -72,20 +75,80 @@ def read_wheel(data: bytes, limits: Limits, deadline: Deadline = NO_DEADLINE) ->
     elif missing := [name for name in _REQUIRED if f"{folders[0]}/{name}" not in files]:
         problem = f"The wheel has no {' and no '.join(missing)} file in its .dist-info folder."
     contents = archive_contents("", inventory, _WHEEL, problem, ", ".join(folders[:5]))
-    if not contents.complete:
+    if contents.complete:
+        contents = _incomplete(contents, _check_metadata(contents, folders[0]))
+    if inventory.ended and len(folders) == 1 and f"{folders[0]}/RECORD" in files:
+        contents = _compare_files(contents, data, folders[0], entries.doubts, limits, deadline)
+    return contents
+
+
+def _incomplete(contents: ArchiveContents, problems: list[PluginFinding]) -> ArchiveContents:
+    if not problems:
         return contents
-    return _check_format_version(contents, f"{folders[0]}/WHEEL")
+    return dataclasses.replace(contents, findings=(*contents.findings, *problems), complete=False)
 
 
-def _check_format_version(contents: ArchiveContents, path: str) -> ArchiveContents:
+def _check_metadata(contents: ArchiveContents, folder: str) -> list[PluginFinding]:
+    problems = []
+    for name in _READ_AS_UTF8:
+        file = contents.get(f"{folder}/{name}")
+        if file is not None and file.data is not None:
+            problems.append(_invalid(file.path, f"{name} is not valid UTF-8, so pip refuses it."))
+    path = f"{folder}/WHEEL"
     version = HeaderParser().parsestr(contents.get(path).text)["Wheel-Version"]
-    if version is not None and _FORMAT_VERSION_RE.match(str(version).strip()):
-        return contents
-    unsupported = finding(
-        "archive.unsupported",
-        Severity.INFO,  # not read is not the same as risky; the scan is incomplete
-        path,
-        "The wheel does not say that it has format version 1, the only one that is read.",
-        "missing" if version is None else str(version),
-    )
-    return dataclasses.replace(contents, findings=(*contents.findings, unsupported), complete=False)
+    if version is None or not _FORMAT_VERSION_RE.match(str(version).strip()):
+        problems.append(
+            finding(
+                "archive.unsupported",
+                Severity.INFO,  # not read is not the same as risky; the scan is incomplete
+                path,
+                "The wheel does not say that it has format version 1, the only one that is read.",
+                "missing" if version is None else str(version),
+            )
+        )
+    return problems
+
+
+def _invalid(path: str, explanation: str, detail: str = "") -> PluginFinding:
+    return finding("manifest.invalid", Severity.HIGH, path, explanation, detail)
+
+
+def _compare_files(
+    contents: ArchiveContents,
+    data: bytes,
+    folder: str,
+    known_doubts: list[str],
+    limits: Limits,
+    deadline: Deadline,
+) -> ArchiveContents:
+    path = f"{folder}/RECORD"
+    try:
+        file_list, doubts = compare(data, folder, _WHEEL.normalise, limits.max_members, deadline)
+    except UnreadableRecord as exc:
+        problem = _invalid(
+            path,
+            "RECORD, the list of the files, cannot be read. pip fails on it only after it has "
+            "copied the files.",
+            str(exc),
+        )
+    except RecordTooLong:
+        problem = finding(
+            "analysis.truncated",
+            Severity.INFO,  # not read is not the same as risky; the scan is incomplete
+            path,
+            "The files were not compared with the list of them, because that is too long.",
+        )
+    except OutOfTime:
+        problem = finding(
+            "analysis.out_of_time",
+            Severity.INFO,
+            path,
+            "The time limit for the scan was reached before the files were compared with the "
+            "list of them.",
+        )
+    else:
+        # A large file is only read to its end here.
+        new = [doubt for doubt in doubts if doubt not in known_doubts]
+        contents = dataclasses.replace(contents, file_list=file_list)
+        return _incomplete(contents, [not_well_formed(_WHEEL, new)] if new else [])
+    return _incomplete(contents, [problem])

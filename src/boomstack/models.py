@@ -287,11 +287,22 @@ class ArchiveFile:
 
 
 @dataclass(frozen=True, slots=True)
+class FileList:
+    """How the files of a package fit the list of them that comes with it."""
+
+    source: str  # where the list is, for evidence
+    altered: tuple[str, ...] = ()  # files with other contents than the list says
+    unlisted: tuple[str, ...] = ()  # files for which the list has no hash that counts
+    missing: tuple[str, ...] = ()  # names in the list that the package has no file for
+
+
+@dataclass(frozen=True, slots=True)
 class ArchiveContents:
     root: str  # the folder that all files lie in, usually "package"; "" if there is none
     files: tuple[ArchiveFile, ...]
     findings: tuple[PluginFinding, ...] = ()  # problems met while reading the archive
     complete: bool = True  # False if a cap stopped reading before the end
+    file_list: FileList | None = None  # None if this format has none, or it could not be compared
 
     def get(self, path: str) -> ArchiveFile | None:
         """Return the entry for ``path``; if it repeats, the last one, which extraction keeps."""

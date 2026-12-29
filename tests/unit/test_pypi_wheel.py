@@ -7,17 +7,16 @@ import pytest
 from boomstack.ecosystems.pypi.wheel import installed_path, read_wheel
 from boomstack.models import Severity
 from tests.conftest import ExpiresAfter
-from tests.fixtures.zip_builder import DEFLATED, ZipMember, make_zip
+from tests.fixtures.zip_builder import DEFLATED, ZipMember, make_wheel_archive, make_zip
 
 INFO = "demo-1.0.dist-info"
 METADATA = ZipMember(f"{INFO}/METADATA", b"Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n")
 WHEEL = ZipMember(f"{INFO}/WHEEL", b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\n")
-RECORD = ZipMember(f"{INFO}/RECORD", b"demo/__init__.py,,\n")
 MODULE = ZipMember("demo/__init__.py", b"ANSWER = 42\n", method=DEFLATED)
 
 
 def wheel(*members: ZipMember) -> bytes:
-    return make_zip([MODULE, *members, METADATA, WHEEL, RECORD])
+    return make_wheel_archive(INFO, [MODULE, *members, METADATA, WHEEL])
 
 
 def signals(contents) -> list[str]:
@@ -100,9 +99,13 @@ def test_a_second_file_for_the_same_place_is_reported(config):
     ("members", "explanation"),
     [
         ([MODULE], "The wheel has no .dist-info folder."),
-        ([MODULE, METADATA], "The wheel has no WHEEL file"),
+        ([MODULE, METADATA], "The wheel has no WHEEL and no RECORD file"),
+        ([MODULE, METADATA, WHEEL], "The wheel has no RECORD file"),
         # These two names say nothing outside the folder.
-        ([MODULE, RECORD, ZipMember("METADATA"), ZipMember("WHEEL")], "no METADATA and no WHEEL"),
+        (
+            [MODULE, ZipMember(f"{INFO}/RECORD"), ZipMember("METADATA"), ZipMember("WHEEL")],
+            "no METADATA and no WHEEL",
+        ),
         (
             [METADATA, WHEEL, ZipMember("other-2.dist-info/METADATA")],
             "more than one .dist-info folder",
@@ -179,7 +182,8 @@ def test_other_files_are_kept_for_code_that_runs_them(config):
 
 @pytest.mark.parametrize("version", ["1.0", "1", "1.9", "0.1", " 1.0 "])
 def test_format_version_1_is_read(config, version):
-    data = make_zip([METADATA, ZipMember(f"{INFO}/WHEEL", f"Wheel-Version: {version}\n".encode())])
+    stated = ZipMember(f"{INFO}/WHEEL", f"Wheel-Version: {version}\n".encode())
+    data = make_wheel_archive(INFO, [METADATA, stated])
     assert read_wheel(data, config.limits).complete
 
 
@@ -187,7 +191,7 @@ def test_format_version_1_is_read(config, version):
     "text", ["Wheel-Version: 2.0\n", "Wheel-Version: 10\n", "Wheel-Version: x\n", "Tag: a\n", ""]
 )
 def test_a_later_format_could_hold_files_that_were_not_read(config, text):
-    data = make_zip([METADATA, ZipMember(f"{INFO}/WHEEL", text.encode())])
+    data = make_wheel_archive(INFO, [METADATA, ZipMember(f"{INFO}/WHEEL", text.encode())])
     contents = read_wheel(data, config.limits)
     assert signals(contents) == ["archive.unsupported"]
     assert contents.findings[0].evidence[0].location == f"{INFO}/WHEEL"

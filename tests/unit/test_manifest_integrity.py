@@ -6,7 +6,15 @@ from datetime import UTC, datetime
 
 import pytest
 
-from boomstack.models import Dependency, Manifest, Manifests, PackageIdentity, Severity
+from boomstack.models import (
+    ArchiveContents,
+    Dependency,
+    FileList,
+    Manifest,
+    Manifests,
+    PackageIdentity,
+    Severity,
+)
 from boomstack.plugins.base import AnalysisContext, run_plugins
 from boomstack.plugins.builtin.manifest_integrity import ManifestIntegrityPlugin
 from boomstack.policy.engine import load_policy
@@ -23,7 +31,7 @@ from tests.fixtures.python_packages import (
     WHEEL_NAME,
     wheel,
 )
-from tests.fixtures.zip_builder import ZipMember, make_zip
+from tests.fixtures.zip_builder import ZipMember, make_wheel_archive
 
 NOW = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
 INDEX = "https://pypi.org/simple/demo/"
@@ -243,12 +251,13 @@ def test_metadata_is_compared_byte_by_byte(config):
     # Neither of the two is valid UTF-8, and both read the same once that is replaced.
     def data(byte):
         folder = "demo-1.0.dist-info"
-        return make_zip(
+        return make_wheel_archive(
+            folder,
             [
                 ZipMember("demo.py", b""),
                 ZipMember(f"{folder}/METADATA", METADATA.encode() + b"Summary: " + byte + b"\n"),
                 ZipMember(f"{folder}/WHEEL", b"Wheel-Version: 1.0\n"),
-            ]
+            ],
         )
 
     fetcher = serve_pypi("demo", {WHEEL_NAME: data(b"\xff")})
@@ -306,9 +315,10 @@ def test_a_local_wheel_that_agrees_with_itself(config, tmp_path, metadata):
 # What a scan cannot bring about by itself
 
 
-def run(config, manifests, registry=REGISTRY):
+def run(config, manifests, registry=REGISTRY, file_list=None):
     identity = PackageIdentity("npm", "p", "1.0.0", registry)
-    context = AnalysisContext(identity, None, None, None, NOW, manifests)
+    contents = ArchiveContents("package", (), file_list=file_list)
+    context = AnalysisContext(identity, contents, None, None, NOW, manifests)
     return run_plugins([ManifestIntegrityPlugin()], context)
 
 
@@ -318,6 +328,9 @@ def run(config, manifests, registry=REGISTRY):
 def test_what_could_not_be_compared_leaves_the_scan_incomplete(config, manifests):
     result = run(config, manifests)
     assert result.outcomes[0].status == "skipped"
+    assert not result.complete
+    result = run(config, manifests, file_list=FileList("RECORD", altered=("a.py",)))
+    assert [f.signal_id for f in result.findings] == ["manifest.files_altered"]
     assert not result.complete
 
 

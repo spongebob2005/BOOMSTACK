@@ -25,7 +25,7 @@ from boomstack.ecosystems.pypi.sdist import read_sdist
 from boomstack.ecosystems.pypi.select import resolve
 from boomstack.ecosystems.pypi.spec import is_exact_version, is_valid_name, parse_spec
 from boomstack.ecosystems.pypi.wheel import read_wheel
-from boomstack.models import PackageIdentity, Severity
+from boomstack.models import FileList, PackageIdentity, Severity
 from boomstack.plugins.base import AnalysisContext
 from boomstack.plugins.builtin.metadata_anomaly import MetadataAnomalyPlugin
 from boomstack.policy.engine import load_policy
@@ -41,15 +41,16 @@ from tests.fixtures.python_packages import (
     WHEEL_NAME,
     wheel,
 )
-from tests.fixtures.zip_builder import DEFLATED, STORED, ZipMember, make_zip
+from tests.fixtures.zip_builder import DEFLATED, STORED, ZipMember, make_wheel_archive
 from tests.strategies import FUZZ, json_values
 
 CONFIG = load_config()
 POLICY = load_policy()
 NOW = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+FOLDER = "demo-1.0.dist-info"
 DIST_INFO = [
-    ZipMember("demo-1.0.dist-info/METADATA", METADATA.encode()),
-    ZipMember("demo-1.0.dist-info/WHEEL", b"Wheel-Version: 1.0\n"),
+    ZipMember(f"{FOLDER}/METADATA", METADATA.encode()),
+    ZipMember(f"{FOLDER}/WHEEL", b"Wheel-Version: 1.0\n"),
 ]
 INDEX_URL = "https://pypi.org/simple/demo/"
 
@@ -114,15 +115,22 @@ def test_arbitrary_bytes_are_never_a_complete_package(data, extension):
     assert not read_sdist(data, extension, CONFIG.limits).complete
 
 
+def test_an_ordinary_wheel_is_clean():
+    """Otherwise the tests below would pass without looking at anything."""
+    data = make_wheel_archive(FOLDER, [ZipMember("demo/a.py", b"A = 1\n"), *DIST_INFO])
+    assert is_clean(read_wheel(data, CONFIG.limits))
+
+
 @FUZZ
 @given(
     st.lists(st.builds(ZipMember, _PATHS, _DATA, st.sampled_from([STORED, DEFLATED])), max_size=4)
 )
 def test_a_clean_wheel_has_the_files_that_pip_sees(members):
-    data = make_zip([*members, *DIST_INFO])
+    data = make_wheel_archive(FOLDER, [*members, *DIST_INFO])
     contents = read_wheel(data, CONFIG.limits)
     if is_clean(contents):
         assert_same_files(contents, zip_files(data))
+        assert contents.file_list == FileList(f"{FOLDER}/RECORD")
 
 
 _SDIST_PATHS = _PATHS.map("demo-1.0/{}".format)
@@ -145,7 +153,7 @@ def test_a_clean_source_distribution_has_the_files_that_pip_sees(files, others):
 
 
 def test_no_changed_byte_makes_a_clean_wheel_differ_from_what_pip_sees():
-    data = make_zip([ZipMember("a.py", b"A = 1\n" * 3, DEFLATED), *DIST_INFO])
+    data = make_wheel_archive(FOLDER, [ZipMember("a.py", b"A = 1\n" * 3, DEFLATED), *DIST_INFO])
     clean = 0
     for changed in changed_bytes(data, 0, len(data)):
         contents = read_wheel(changed, CONFIG.limits)
