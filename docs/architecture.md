@@ -153,10 +153,24 @@ neutral records:
 
 | Record | What it says | npm source | PyPI source |
 |---|---|---|---|
-| `PackageHistory` | age, releases, publishers, repository | packument (`ecosystems/npm/history.py`) | file list and metadata (`ecosystems/pypi/history.py`); PyPI does not name publishers |
+| `PackageHistory` | age, releases, publishers, repository, build records, and the version before this one | packument (`ecosystems/npm/history.py`) | file list and metadata (`ecosystems/pypi/history.py`); PyPI does not name publishers |
+| `Manifests` | dependencies, install scripts and commands, according to the index and to the file | packument and `package.json` (`ecosystems/npm/manifest.py`) | hash of the separate metadata, `METADATA` or `PKG-INFO` (`ecosystems/pypi/manifest.py`) |
 | `Observation.capability` | what a piece of code can do or tries to hide | JavaScript syntax tree (`features/js_ast.py`) | Python syntax tree (`features/py_ast.py`) |
 | `Observation.kind` | what was seen, in the terms of the language | the same, and install scripts (`features/scripts.py`) | the same, and what runs by itself (`features/python_extract.py`) |
 | `PackageReference` | how a policy names a package | `ecosystems/reference.py` | the same |
+
+The index and the file describe a version in separate documents, and a publisher can make them differ. npm
+[refuses](https://github.blog/changelog/2023-09-27-block-npm-package-publishes-when-names-and-versions-dont-match-between-manifest-and-tarball-package-json/)
+another name or version since 2023, but has not announced a check of the rest. npm and Bun take the dependencies
+and the commands from the index, pip reads the metadata from there, and people read either one.
+`manifest-integrity` reports any difference. npm rewrites some fields when it publishes, so the translation gives
+both documents the form that they have after that. Install scripts, commands and settings that only the index names
+are also followed into the files, like those of the `package.json`.
+
+What is new in a version is seen by comparing it with an earlier one (`ecosystems/earlier.py`). That is the
+highest lower version that was out at least three days before, if there is one, so that two releases in a row do not
+hide what the first one added. PyPI does not list dependencies, so for that a scan asks for the metadata of one
+older wheel. If it does not get it, `EarlierVersion.problem` says why, and the scan is as complete as without it.
 
 `code-behaviour` judges capabilities, and the kinds for Python files whose code could not be read.
 `install-hooks` judges the kinds that describe what runs without being asked for: the `script.*` kinds, and
@@ -245,7 +259,8 @@ Rules it follows:
    `ecosystems/reference.py`.
 2. **Acquisition:** a function that resolves a request to a `Release`: one exact version and file, how to
    verify its bytes against the registry's hash, and how to read it within the configured limits.
-3. **History:** translate the registry's metadata into `PackageHistory`.
+3. **History and manifests:** translate the registry's metadata into `PackageHistory`, and what the index and
+   the file say about the version into `Manifests`. Two documents that mean the same have to be equal.
 4. **Extraction:** return an `Extraction` in which every observation states its capability, or that it has
    none, and list in `script_files` the files that run at install time. Code written inside an install
    command is judged like code in a file. Register the extractor in `evaluate.py`.

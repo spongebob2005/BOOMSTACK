@@ -1,6 +1,6 @@
 # Plugins of your own
 
-Every scan runs four built-in plugins. You can add your own checks to them: a plugin looks at a package and
+Every scan runs five built-in plugins. You can add your own checks to them: a plugin looks at a package and
 reports findings, and those count towards the risk score.
 
 > **Only add code that you have read.** A plugin runs with your rights in every scan. It gets a process of its
@@ -64,7 +64,9 @@ What `context` holds:
 | `extraction.observations` | What the analysis saw in the code: `capability`, `path`, `line`, `excerpt`, `in_script` |
 | `extraction.script_files` | The paths of code that runs at the installation |
 | `extraction.manifest` | The `package.json` of an npm package |
-| `history` | Releases, publisher and age. None for a local file |
+| `manifests.listed` | What the index says about the version: `dependencies`, `install_scripts`, `commands`, `sha256`. A field is None if this index does not say, as for the first three on PyPI. None for a local file |
+| `manifests.packaged` | The same from each manifest in the file. There can be several, and nothing makes them agree |
+| `history` | Releases, publisher, age and signed build records, and in `earlier` what the version before this one depended on. None for a local file |
 | `now` | The time of the scan. Use it instead of the clock |
 
 All text in it comes from the package and can be hostile. Never run it, and beware of regular expressions

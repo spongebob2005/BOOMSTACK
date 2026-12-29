@@ -344,6 +344,15 @@ text above leaves a choice:
   what is loaded, the constructor of a function, and `Function` if it is handed on. A list of types such as
   `{ type: Function }` is only a `code.dynamic_name`. Other names are followed in one file, but not through
   properties.
+- **The index and the file disagree.** What the index says about a version and the manifest in the file are
+  separate documents, which can differ. `manifest.dependencies_differ`, `manifest.scripts_differ`
+  (both high) and `manifest.commands_differ` (medium) name what only one of them has, or both in another way. They
+  are about npm packages, where installers take a part from each. Changes that npm itself makes when it publishes do
+  not count. `manifest.metadata_differs` (high) is a wheel whose `METADATA` is not the one that PyPI offers
+  separately, which pip reads to find dependencies. PyPI has none for source distributions, so there is nothing to
+  compare. `manifest.copies_differ` (high) is a file that describes the package more than once and not in the same
+  way; this is also checked for a local file. An install script that only the index names is analysed like the
+  others: its evidence has the kind `metadata` and the place in the index (`versions.1.0.0`).
 - **Compiled binaries.** All of a package are one `archive.binary_file` finding (info), whose `explanation`
   has their number and whose `evidence` names the first five.
 - **Which files are analysed.** For npm, every `.js`, `.cjs` and `.mjs` file, and under any name the files that
@@ -360,7 +369,8 @@ text above leaves a choice:
   `hooks.runs_external` finding (medium).
 - **What an install script runs.** Files, `npm run` scripts, the commands of the package itself (`bin`) and code
   on the command line are followed from command to command, also behind shell keywords, in `$(...)`, and behind
-  programs such as `timeout` that start another one. The commands are only read, so nobody knows which of them
+  programs such as `timeout` that start another one. Files that the package has in `node_modules/.bin` count as
+  commands too. The commands are only read, so nobody knows which of them
   run. A file is therefore looked for in every folder that the script can be in by then (`cd`, `--cwd`,
   `npm --prefix`), a variable stands for every value that the script gives it, and a copy stands for the file that
   it is made from. If what runs cannot be known, as in `node $X` where nothing sets `X`, or for a file that the
