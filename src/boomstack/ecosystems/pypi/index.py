@@ -8,6 +8,7 @@ file pip would install.
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -42,6 +43,7 @@ class IndexFile:
     yanked: bool
     yanked_reason: str | None
     metadata_sha256: str | None = None  # of the METADATA that the index has as a separate file
+    build_record: bool | None = None  # whether the index has a signed record of how it was built
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +67,16 @@ def fetch_project(name: str, *, fetcher: Fetcher, max_bytes: int) -> Project:
     except ValueError as exc:
         raise RegistryError(f"PyPI returned invalid JSON for {name}") from exc
     return read_project(name, document)
+
+
+def fetch_metadata(file: IndexFile, *, fetcher: Fetcher, max_bytes: int) -> str:
+    """The METADATA of a wheel, without the wheel. Raises ``FetchError`` or ``RegistryError``."""
+    if file.metadata_sha256 is None:
+        raise RegistryError(f"PyPI lists no metadata for {file.name}")
+    body = fetcher.get(f"{file.url}.metadata", accept="*/*", max_bytes=max_bytes)
+    if hashlib.sha256(body).hexdigest() != file.metadata_sha256:
+        raise RegistryError(f"the metadata of {file.name} does not match the hash that PyPI lists")
+    return body.decode("utf-8", "replace")
 
 
 def read_project(name: str, document: Any) -> Project:
@@ -133,6 +145,7 @@ def _read_file(entry: Any, project: str) -> IndexFile:
         yanked=bool(yanked),
         yanked_reason=yanked if isinstance(yanked, str) and yanked else None,
         metadata_sha256=_metadata_sha256(entry),
+        build_record=entry["provenance"] is not None if "provenance" in entry else None,
     )
 
 

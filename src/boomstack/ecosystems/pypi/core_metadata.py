@@ -67,6 +67,11 @@ def read_core_metadata(
     )
 
 
+def required_by(metadata: str) -> tuple[str, ...]:
+    """The ``Requires-Dist`` lines of a METADATA that is not in an archive."""
+    return tuple(map(str, HeaderParser().parsestr(metadata).get_all("Requires-Dist", [])))
+
+
 def _wheel_metadata_path(contents: ArchiveContents) -> str:
     folders = {file.path.partition("/")[0] for file in contents.files}
     dist_info = [folder for folder in folders if folder.endswith(DIST_INFO)]

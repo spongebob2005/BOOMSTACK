@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from ..errors import SpecError
 
@@ -62,6 +62,31 @@ def is_valid_name(name: str) -> bool:
 
 def is_exact_version(version: str) -> bool:
     return bool(_SEMVER_RE.match(version))
+
+
+def is_preview(version: str) -> bool:
+    match = _SEMVER_RE.match(version)
+    return match is not None and match[4] is not None
+
+
+def version_order(version: str) -> tuple[Any, ...]:
+    """A key that sorts versions as semver does. What is no version comes before all of them."""
+    match = _SEMVER_RE.match(version)
+    if match is None:
+        return (0,)
+    preview = match[4]
+    parts = () if preview is None else tuple(map(_part_order, preview.split(".")))
+    return (1, *map(_number_order, match.group(1, 2, 3)), preview is None, parts)
+
+
+def _number_order(digits: str) -> tuple[int, str]:
+    # Not as an int, which Python refuses to make of a very long one. There are no leading zeros.
+    return len(digits), digits
+
+
+def _part_order(part: str) -> tuple[Any, ...]:
+    is_number = part.isascii() and part.isdigit()
+    return (0, _number_order(part)) if is_number else (1, part)
 
 
 def validate_name(name: str) -> str:

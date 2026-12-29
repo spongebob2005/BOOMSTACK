@@ -148,6 +148,18 @@ class Release:
     version: str
     published: Timestamp | None = None
     publisher: str | None = None  # the account that published it
+    # Whether the registry has a signed record of how it was built. That is not checked here.
+    build_record: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EarlierVersion:
+    """The version that the scanned one can be compared with."""
+
+    version: str
+    dependencies: tuple[Dependency, ...] | None  # None if they are not known, see ``problem``
+    source: str  # where they are listed, for evidence
+    problem: str = ""  # why they are not known
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +172,7 @@ class HistorySource:
     publisher: str
     maintainers: str
     repository: str
+    build_record: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +190,7 @@ class PackageHistory:
     publisher_is_maintainer: bool | None
     has_repository: bool | None
     source: HistorySource
+    earlier: EarlierVersion | None = None  # None if there is none
 
 
 @dataclass(frozen=True, slots=True)

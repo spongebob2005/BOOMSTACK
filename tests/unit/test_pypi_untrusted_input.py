@@ -14,11 +14,12 @@ from datetime import UTC, datetime
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from packaging.version import Version
 
 from boomstack.acquisition.pypi import acquire_local_pypi
 from boomstack.config import load_config
 from boomstack.ecosystems.errors import PackageNotFound, RegistryError, VersionNotFound
-from boomstack.ecosystems.pypi.history import package_history
+from boomstack.ecosystems.pypi.history import first_wheel, package_history, version_before_this
 from boomstack.ecosystems.pypi.index import read_project
 from boomstack.ecosystems.pypi.sdist import read_sdist
 from boomstack.ecosystems.pypi.select import resolve
@@ -171,9 +172,12 @@ def test_no_changed_byte_makes_a_clean_source_distribution_differ_from_what_pip_
 
 # What the package and the index say about it
 
-_FIELDS = st.sampled_from(["Name", "Version", "Requires-Python", "Project-URL", "Home-page", "X"])
+_FIELDS = st.sampled_from(
+    ["Name", "Version", "Requires-Python", "Requires-Dist", "Project-URL", "Home-page", "X"]
+)
 _VALUES = st.sampled_from(
     ["demo", "Demo", "not a name", "1", "1.0", "^1", ">=3.8", ">=4", "UNKNOWN", "a, https://[b"]
+    + ["a>=1; extra == 'x'", "a @ https://[b", "a ; ("]
 )
 _LINES = st.tuples(_FIELDS, _VALUES | st.text(max_size=20)).map(": ".join) | st.text(max_size=20)
 _METADATA = st.builds(
@@ -202,6 +206,8 @@ _ENTRIES = st.fixed_dictionaries(
         "upload-time": st.sampled_from(["2026-05-14T19:25:27Z", "0001-01-01T00:00:00+23:59", "x"]),
         "requires-python": st.sampled_from([">=3.8", ">=4", "x"]),
         "yanked": st.booleans() | st.text(max_size=5),
+        "core-metadata": st.sampled_from([{"sha256": "0" * 64}, {"sha256": "x"}]) | json_values,
+        "provenance": json_values,
     },
 )
 
@@ -219,6 +225,11 @@ def test_the_history_of_any_project_can_be_analysed(files, spec):
         return
     history = package_history(project, found, None)
     assert history.release.version == found.version
+    earlier = version_before_this(history)
+    if earlier is not None:
+        assert Version(earlier) < Version(found.version)
+        wheel_of_it = first_wheel(project, earlier)
+        assert wheel_of_it is None or wheel_of_it.metadata_sha256
     contents = read_wheel(WHEEL, CONFIG.limits)
     identity = PackageIdentity("pip", "demo", found.version, "https://pypi.org")
     list(MetadataAnomalyPlugin().analyse(AnalysisContext(identity, contents, None, history, NOW)))
