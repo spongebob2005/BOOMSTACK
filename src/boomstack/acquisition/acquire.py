@@ -6,7 +6,6 @@ Bun installs the same ones, so every function also takes the package manager tha
 from __future__ import annotations
 
 import contextlib
-import re
 from pathlib import Path
 
 from ..advisories import AdvisoryLookup
@@ -14,6 +13,7 @@ from ..config import Config
 from ..deadline import NO_DEADLINE, Deadline
 from ..ecosystems.errors import PackageNotFound, RegistryError, VersionNotFound
 from ..ecosystems.npm.history import package_history
+from ..ecosystems.npm.manifest import published_form, read_manifests
 from ..ecosystems.npm.registry import Resolution, fetch_packument, resolve
 from ..ecosystems.npm.spec import PackageSpec, is_exact_version, is_valid_name
 from ..installers.plan import PlannedPackage
@@ -37,8 +37,6 @@ from .integrity import (
 )
 from .pipeline import UNKNOWN, Acquisition, Reading, Release, acquire_file, acquire_release
 from .unpack import read_archive
-
-_VERSION_PREFIX_RE = re.compile(r"^[v=\s]+")
 
 
 def acquire_registry(
@@ -151,6 +149,7 @@ def _read_release(
         findings=(mismatch,) if mismatch else (),
         complete=mismatch is None,
         history=package_history(resolution.packument, resolution.version),
+        manifests=read_manifests(contents, resolution),
     )
 
 
@@ -164,7 +163,8 @@ def acquire_local(
 
     def read(data: bytes) -> tuple[Reading, str, str]:
         contents = read_archive(data, config.limits, deadline)
-        return Reading(contents), *_manifest_identity(contents)
+        reading = Reading(contents, manifests=read_manifests(contents, None))
+        return reading, *_manifest_identity(contents)
 
     return acquire_file(path, package_manager, config, read)
 
@@ -179,15 +179,6 @@ def _read_manifest(contents: ArchiveContents) -> dict | None:
     except ValueError:
         return None
     return manifest if isinstance(manifest, dict) else None
-
-
-def _published_form(version: str) -> str:
-    """The parts of a version that the registry's record and the tarball must agree on.
-
-    npm cleans a version on publish ("v1.0.0" -> "1.0.0", build metadata dropped), so the two may
-    legitimately differ in the rest.
-    """
-    return _VERSION_PREFIX_RE.sub("", version).partition("+")[0]
 
 
 def _identity_mismatch(contents: ArchiveContents, resolution: Resolution) -> PluginFinding | None:
@@ -206,7 +197,7 @@ def _identity_mismatch(contents: ArchiveContents, resolution: Resolution) -> Plu
     if (
         name == resolution.name
         and isinstance(version, str)
-        and _published_form(version) == _published_form(resolution.version)
+        and published_form(version) == published_form(resolution.version)
     ):
         return None
     return PluginFinding(

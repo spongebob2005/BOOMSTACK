@@ -115,7 +115,12 @@ def evaluate(
 
     if acquisition.contents is not None and extraction is not None:
         context = AnalysisContext(
-            identity, acquisition.contents, extraction, acquisition.history, now
+            identity,
+            acquisition.contents,
+            extraction,
+            acquisition.history,
+            now,
+            acquisition.manifests,
         )
         started = time.perf_counter()
         builtin = builtin_plugins() if plugins is None else plugins

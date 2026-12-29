@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import re
+import tarfile
+import zipfile
 from urllib.parse import quote
 
 import pytest
@@ -68,11 +72,36 @@ class ExpiresAfter(Deadline):
         super().check()
 
 
+# What an installer goes by, or a reader of the registry's website sees.
+_COPIED_ON_PUBLISH = (
+    "dependencies",
+    "optionalDependencies",
+    "peerDependencies",
+    "peerDependenciesMeta",
+    "scripts",
+    "bin",
+    "directories",
+    "gypfile",
+    "config",
+)
+
+
+def _published_fields(data: bytes) -> dict:
+    """What npm copies from the package.json in ``data`` to the registry, if it can be read."""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            document = json.load(archive.extractfile("package/package.json"))
+    except (tarfile.TarError, OSError, EOFError, KeyError, ValueError):
+        return {}
+    return {key: document[key] for key in _COPIED_ON_PUBLISH if key in document}
+
+
 def packument(name: str, tarballs: dict[str, bytes], latest: str | None = None) -> dict:
     """A minimal full packument whose versions point at the given tarball bytes."""
     versions = {}
     for version, data in tarballs.items():
         versions[version] = {
+            **_published_fields(data),
             "name": name,
             "version": version,
             "dist": {
@@ -120,10 +149,26 @@ def simple_index(name: str, files: dict[str, dict]) -> dict:
     }
 
 
+def _metadata_of(data: bytes) -> bytes | None:
+    """What PyPI takes out of a wheel and offers as a file of its own."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            found = [n for n in archive.namelist() if re.fullmatch(r"[^/]+\.dist-info/METADATA", n)]
+            return archive.read(found[-1]) if found else None
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, OSError, EOFError):
+        return None
+
+
 def serve_pypi(name: str, files: dict[str, bytes], **fields) -> FakeFetcher:
     """A fetcher that serves a project page and its files; ``fields`` override every entry."""
+    separate = {filename: _metadata_of(data) for filename, data in files.items()}
     listed = {
-        filename: {"hashes": {"sha256": hashlib.sha256(data).hexdigest()}, **fields}
+        filename: {
+            "hashes": {"sha256": hashlib.sha256(data).hexdigest()},
+            "core-metadata": separate[filename] is not None
+            and {"sha256": hashlib.sha256(separate[filename]).hexdigest()},
+            **fields,
+        }
         for filename, data in files.items()
     }
     page = simple_index(name, listed)
@@ -132,6 +177,8 @@ def serve_pypi(name: str, files: dict[str, bytes], **fields) -> FakeFetcher:
     }
     for entry in page["files"]:
         responses[entry["url"]] = files[entry["filename"]]
+        if separate[entry["filename"]] is not None:
+            responses[f"{entry['url']}.metadata"] = separate[entry["filename"]]
     return FakeFetcher(responses)
 
 

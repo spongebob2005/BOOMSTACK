@@ -47,10 +47,13 @@ def dependency_addresses(
             listed[kind] += 1
             if listed[kind] > _MAX_LISTED:
                 continue
-            shown = _PASSWORD_RE.sub(r"\1***@", version.strip())
-            excerpt = f"{name}: {shown}"[:_MAX_EXCERPT]
+            excerpt = f"{name}: {without_password(version.strip())}"[:_MAX_EXCERPT]
             line = _line_of(text, section, name)
             yield Observation(kind, path, line, excerpt, detail=name, capability=None)
+
+
+def without_password(address: str) -> str:
+    return _PASSWORD_RE.sub(r"\1***@", address)
 
 
 def _kind(version: object) -> str | None:

@@ -41,6 +41,7 @@ class IndexFile:
     requires_python: str | None
     yanked: bool
     yanked_reason: str | None
+    metadata_sha256: str | None = None  # of the METADATA that the index has as a separate file
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +132,13 @@ def _read_file(entry: Any, project: str) -> IndexFile:
         requires_python=requires_python or None,
         yanked=bool(yanked),
         yanked_reason=yanked if isinstance(yanked, str) and yanked else None,
+        metadata_sha256=_metadata_sha256(entry),
     )
+
+
+def _metadata_sha256(entry: Mapping[str, Any]) -> str | None:
+    value = _table(entry.get("core-metadata")).get("sha256")
+    return value.lower() if isinstance(value, str) else None
 
 
 def _file_name_in(url: str) -> str | None:

@@ -28,6 +28,7 @@ from ..models import (
     ArchiveContents,
     Ecosystem,
     Evidence,
+    Manifests,
     PackageHistory,
     PackageIdentity,
     PluginFinding,
@@ -66,6 +67,7 @@ class AnalysisContext:
     extraction: Extraction
     history: PackageHistory | None  # None for a local file
     now: datetime  # timezone-aware; injected so results are reproducible
+    manifests: Manifests = Manifests()
 
 
 class Plugin(Protocol):

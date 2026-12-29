@@ -21,13 +21,14 @@ from ..ecosystems.pypi.core_metadata import (
 from ..ecosystems.pypi.filenames import ArchiveType, archive_type, parse_file_name
 from ..ecosystems.pypi.history import package_history
 from ..ecosystems.pypi.index import PYPI, Project, fetch_project
+from ..ecosystems.pypi.manifest import read_manifests
 from ..ecosystems.pypi.sdist import read_sdist
 from ..ecosystems.pypi.select import Resolution, resolve
 from ..ecosystems.pypi.spec import ProjectSpec, canonical_name, is_exact_version, is_valid_name
 from ..ecosystems.pypi.target import PythonTarget
 from ..ecosystems.pypi.wheel import read_wheel
 from ..installers.plan import PlannedPackage
-from ..models import ArchiveContents, PackageIdentity, PluginFinding, Severity
+from ..models import ArchiveContents, Manifests, PackageIdentity, PluginFinding, Severity
 from .archive import MB, finding
 from .fetch import Fetcher, FetchTimedOut
 from .integrity import sha256_sri, verify_sha256
@@ -214,20 +215,25 @@ def _read_release(
     found = choice.found
     contents, metadata = _read(data, archive_type(found.file.name), config, deadline)
     problems = metadata_findings(contents, metadata, found, target)
-    history = None
+    history, manifests = None, Manifests()
     try:
+        manifests = read_manifests(contents, metadata, found, deadline)
         history = package_history(choice.project, found, metadata, deadline)
     except OutOfTime:
-        problems.append(
-            finding(
-                "analysis.out_of_time",
-                Severity.INFO,  # not checked is not the same as risky; the scan is incomplete
-                "files",
-                "The time limit for the scan was reached before the project's history was read.",
-            )
-        )
+        problems.append(_out_of_time())
     build = (_BUILD_NOTE,) if found.kind == "sdist" else ()
-    return Reading(contents, tuple(problems), not problems, history, (*choice.notes, *build))
+    notes = (*choice.notes, *build)
+    return Reading(contents, tuple(problems), not problems, history, notes, manifests)
+
+
+def _out_of_time() -> PluginFinding:
+    return finding(
+        "analysis.out_of_time",
+        Severity.INFO,  # not checked is not the same as risky; the scan is incomplete
+        "files",
+        "The time limit for the scan was reached before everything that is said about the project "
+        "was read.",
+    )
 
 
 def acquire_local_pypi(path: Path, config: Config, deadline: Deadline = NO_DEADLINE) -> Acquisition:
@@ -241,8 +247,13 @@ def acquire_local_pypi(path: Path, config: Config, deadline: Deadline = NO_DEADL
     def read(data: bytes) -> tuple[Reading, str, str]:
         contents, metadata = _read(data, file_type, config, deadline)
         problems = missing_metadata(contents) if metadata is None else []
+        manifests = Manifests()
+        try:
+            manifests = read_manifests(contents, metadata, None, deadline)
+        except OutOfTime:
+            problems.append(_out_of_time())
         notes = (_BUILD_NOTE,) if file_type.kind == "sdist" else ()
-        reading = Reading(contents, tuple(problems), not problems, notes=notes)
+        reading = Reading(contents, tuple(problems), not problems, notes=notes, manifests=manifests)
         return reading, *_claimed_identity(metadata)
 
     return acquire_file(path, "pip", config, read)

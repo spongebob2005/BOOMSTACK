@@ -133,6 +133,17 @@ class Timestamp:
 
 
 @dataclass(frozen=True, slots=True)
+class Dependency:
+    """Something else that is installed with a package, or that it can ask for."""
+
+    name: str  # in the form in which the ecosystem compares names
+    wanted: str  # versions or an address, in one spelling for all that mean the same
+    # "optional" may fail to install, "peer" is shared with whoever uses the package, and "extra"
+    # is only installed if somebody asks for that extra.
+    kind: Literal["required", "optional", "peer", "extra"] = "required"
+
+
+@dataclass(frozen=True, slots=True)
 class Release:
     version: str
     published: Timestamp | None = None
@@ -166,6 +177,39 @@ class PackageHistory:
     publisher_is_maintainer: bool | None
     has_repository: bool | None
     source: HistorySource
+
+
+@dataclass(frozen=True, slots=True)
+class Manifest:
+    """What one document says about a version, in the same terms for every ecosystem.
+
+    Tools rewrite some fields when they publish a package. These have one form here, so that two
+    documents that mean the same are equal. None means that this kind of document does not say.
+    """
+
+    source: str  # where the document is, for evidence
+    name: str | None = None
+    version: str | None = None
+    dependencies: tuple[Dependency, ...] | None = None
+    install_scripts: Mapping[str, str] | None = None  # by the event at which each one runs
+    commands: Mapping[str, str] | None = None  # the file that each one runs, by name
+    settings: Mapping[str, str] | None = None  # that install scripts can ask for
+    sha256: str | None = None  # of the document that installers read
+
+    def __post_init__(self) -> None:
+        for name in ("install_scripts", "commands", "settings"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _frozen_mapping(value))
+
+
+@dataclass(frozen=True, slots=True)
+class Manifests:
+    """The documents that describe the scanned version. Nothing makes them agree."""
+
+    listed: Manifest | None = None  # in the index; None for a local file
+    # In the file. If there are several, an installer keeps the last one, or uses parts of each.
+    packaged: tuple[Manifest, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

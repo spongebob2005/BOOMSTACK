@@ -33,6 +33,7 @@ class CoreMetadata:
     versions: tuple[str, ...]
     requires_python: tuple[str, ...]
     project_urls: tuple[tuple[str, str], ...]  # label and address
+    requires_dist: tuple[str, ...] = ()
 
 
 def read_core_metadata(
@@ -62,6 +63,7 @@ def read_core_metadata(
         requires_python=values("Requires-Python"),
         # Old tools wrote "UNKNOWN" for a field that was left empty.
         project_urls=tuple(pair for pair in addresses if pair[1] not in ("", "UNKNOWN")),
+        requires_dist=values("Requires-Dist"),
     )
 
 

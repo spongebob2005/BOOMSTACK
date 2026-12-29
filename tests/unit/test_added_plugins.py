@@ -2,6 +2,7 @@
 
 import json
 import multiprocessing
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from boomstack.acquisition.unpack import read_archive
 from boomstack.asked import AskedPip
 from boomstack.ecosystems.pypi.spec import parse_spec
 from boomstack.features.npm_extract import extract
-from boomstack.models import PackageIdentity, Severity
+from boomstack.models import Dependency, Manifest, Manifests, PackageIdentity, Severity
 from boomstack.plugins import store
 from boomstack.plugins.base import AnalysisContext, run_plugins
 from boomstack.plugins.registry import builtin_plugins
@@ -98,6 +99,22 @@ yield finding(self, "seen", Severity.INFO, 1, [], repr((
             len(context.extraction.features.values),
             2026,
         )
+    )
+
+
+def test_it_sees_what_the_index_and_the_file_say(tmp_path, context):
+    listed = Manifest("index", dependencies=(Dependency("a", "^1"),))
+    packaged = Manifest("file", install_scripts={"install": "x"}, commands={"p": "p.js"})
+    body = """
+listed, (packaged,) = context.manifests.listed, context.manifests.packaged
+yield finding(self, "seen", Severity.INFO, 1, [], repr((
+    [(d.name, d.wanted, d.kind) for d in listed.dependencies], listed.commands,
+    dict(packaged.install_scripts), dict(packaged.commands))))
+"""
+    manifests = Manifests(listed, (packaged,))
+    run, _ = outcome(plugin(tmp_path, body), replace(context, manifests=manifests))
+    assert run.findings[0].explanation == repr(
+        ([("a", "^1", "required")], None, {"install": "x"}, {"p": "p.js"})
     )
 
 
