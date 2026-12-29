@@ -2,8 +2,8 @@
 
 Validation is strict, as for the package policy: an unknown key, a misspelt guardrail or an
 unknown service is an error that says where it is. A policy that silently protects less because
-of a typo would be a security hole. For the same reason a higher level can never have fewer
-guardrails than a lower one.
+of a typo would be a security hole. For the same reason a higher level can never be weaker than
+a lower one: rerouting to a local AI is stronger than guardrails, and blocking is stronger still.
 """
 
 from __future__ import annotations
@@ -24,11 +24,13 @@ from .services import Service, find_service, imitates, known_services
 LEVELS = ("trusted", "suspicious", "threat")
 GUARDRAILS = ("redact", "strip_files", "strip_tools", "check_answer")
 FORMATS = ("openai", "anthropic")
+STAGES = ("log", "warn", "block")
 DEFAULT_RESOURCE = "shadow_ai/ai_policy.toml"
 
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 _HOST_RE = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*")
 _API_PATH_RE = re.compile(r"[A-Za-z0-9._~/-]*")
+_REQUIRED = ("version", "approved", "blocked", "levels", "limits")
 _LIMITS = ("max_request_mb", "max_answer_mb", "connect_timeout_s", "read_timeout_s")
 
 
@@ -40,6 +42,7 @@ class AiPolicyError(ValueError):
 class Level:
     guardrails: tuple[str, ...]
     block: bool = False
+    reroute: tuple[str, ...] = ()  # local services that get the call instead, one per format
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +63,7 @@ class AiPolicy:
     services: tuple[Service, ...]  # the policy's own first, so they win over the built-in list
     sha256: str
     source: str
+    enforcement: str = "block"  # one of STAGES: how far the levels are put into effect
 
     def service(self, service_id: str) -> Service | None:
         return next((s for s in self.services if s.id == service_id), None)
@@ -132,9 +136,13 @@ def _strings(value: Any, where: str) -> tuple[str, ...]:
 
 
 def _build(data: dict[str, Any], sha256: str, source: str) -> AiPolicy:
-    _keys(data, "the policy", ("version", "approved", "blocked", "levels", "limits"), ("service",))
+    _keys(data, "the policy", _REQUIRED, ("service", "enforcement"))
     if not isinstance(data["version"], str) or not data["version"]:
         raise AiPolicyError("version must be a non-empty string")
+    # A policy without the key is from before there were stages, when everything was enforced.
+    enforcement = data.get("enforcement", "block")
+    if enforcement not in STAGES:
+        raise AiPolicyError(f"enforcement must be one of {', '.join(STAGES)}")
 
     own = data.get("service", [])
     if not isinstance(own, list):
@@ -163,16 +171,14 @@ def _build(data: dict[str, Any], sha256: str, source: str) -> AiPolicy:
     for lower, higher in zip(LEVELS, LEVELS[1:], strict=False):
         if levels[higher].block:
             continue
-        missing = set(levels[lower].guardrails) - set(levels[higher].guardrails)
-        if missing or levels[lower].block:
-            what = "block" if levels[lower].block else ", ".join(sorted(missing))
+        if what := _missing(levels[lower], levels[higher]):
             raise AiPolicyError(f"levels.{higher} is weaker than levels.{lower}: no {what}")
 
     limits = _keys(data["limits"], "limits", _LIMITS)
     for key, value in limits.items():
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise AiPolicyError(f"limits.{key} must be a positive integer")
-    return AiPolicy(
+    policy = AiPolicy(
         version=data["version"],
         approved=frozenset(approved),
         blocked=frozenset(blocked),
@@ -181,32 +187,77 @@ def _build(data: dict[str, Any], sha256: str, source: str) -> AiPolicy:
         services=(*added, *known_services()),
         sha256=sha256,
         source=source,
+        enforcement=enforcement,
     )
+    for name, level in levels.items():
+        _check_reroute(level, policy, f"levels.{name}.reroute")
+    return policy
+
+
+def _missing(lower: Level, higher: Level) -> str:
+    """What the lower of two levels does and the higher does not; empty if nothing."""
+    if lower.block:
+        return "block"
+    if higher.reroute and not lower.reroute:
+        return ""
+    if lower.reroute and not higher.reroute:
+        return "reroute"
+    return ", ".join(sorted(set(lower.guardrails) - set(higher.guardrails)))
+
+
+def _check_reroute(level: Level, policy: AiPolicy, where: str) -> None:
+    """A rerouted call can be sent on unredacted, so its destination has to be beyond doubt."""
+    formats = set()
+    for service_id in level.reroute:
+        service = policy.service(service_id)
+        if service is None:
+            raise AiPolicyError(f"{where}: unknown service id {service_id!r}")
+        if service_id not in policy.approved:
+            raise AiPolicyError(f"{where}: {service_id!r} is not approved")
+        host = urlsplit(service.api).hostname or ""
+        if find_service(host, known_services()):
+            raise AiPolicyError(f"{where}: {service_id!r} is not a local AI")
+        if refusal := policy.refusal(service):
+            raise AiPolicyError(f"{where}: {service_id!r} cannot be used: {refusal[1]}")
+        if not service.model:
+            raise AiPolicyError(f"{where}: {service_id!r} needs a model")
+        # A local Ollama passes calls for these models on to ollama.com.
+        if re.search(r":(?:.*-)?cloud$", service.model, re.IGNORECASE):
+            raise AiPolicyError(f"{where}: the model {service.model!r} runs in the cloud")
+        if service.format in formats:
+            raise AiPolicyError(f"{where} names two services of the {service.format} format")
+        formats.add(service.format)
 
 
 def _level(table: Any, where: str) -> Level:
-    _keys(table, where, (), ("guardrails", "block"))
-    if len(table) != 1:
-        raise AiPolicyError(f"{where} needs either guardrails or block = true")
+    _keys(table, where, (), ("guardrails", "block", "reroute"))
+    if not table or ("block" in table and len(table) != 1):
+        raise AiPolicyError(f"{where} needs either guardrails or block = true, or reroute")
     if "block" in table:
         if table["block"] is not True:
             raise AiPolicyError(f"{where}.block can only be true")
         return Level(guardrails=(), block=True)
-    guardrails = _strings(table["guardrails"], f"{where}.guardrails")
+    reroute = _strings(table.get("reroute", []), f"{where}.reroute")
+    if "reroute" in table and not reroute:
+        raise AiPolicyError(f"{where}.reroute names no service")
+    guardrails = _strings(table.get("guardrails", []), f"{where}.guardrails")
     for name in guardrails:
         if name not in GUARDRAILS:
             raise AiPolicyError(f"{where}: unknown guardrail {name!r}")
-    return Level(guardrails)
+    return Level(guardrails, reroute=reroute)
 
 
 def _service(table: Any, where: str) -> Service:
-    _keys(table, where, ("id", "name", "api", "format"))
+    _keys(table, where, ("id", "name", "api", "format"), ("model",))
     if not all(isinstance(value, str) for value in table.values()):
         raise AiPolicyError(f"{where}: every value must be a string")
     if not _ID_RE.fullmatch(table["id"]):
         raise AiPolicyError(f"{where}: id must be lowercase letters, digits and hyphens")
     if table["format"] not in FORMATS:
         raise AiPolicyError(f"{where}: format must be one of {', '.join(FORMATS)}")
+    model = table.get("model", "")
+    if "model" in table and not re.fullmatch(r"[^\s\x00-\x1f\x7f]{1,200}", model):
+        raise AiPolicyError(f"{where}: model must be the name of a model, without spaces")
     api = table["api"].rstrip("/")
     try:
         parts = urlsplit(api)
@@ -223,4 +274,4 @@ def _service(table: Any, where: str) -> Service:
         or not _API_PATH_RE.fullmatch(parts.path)
     ):
         raise AiPolicyError(f"{where}: api must be a plain https address, got {api!r}")
-    return Service(table["id"], table["name"], (host,), api, table["format"])
+    return Service(table["id"], table["name"], (host,), api, table["format"], model)

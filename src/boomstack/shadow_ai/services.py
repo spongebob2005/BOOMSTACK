@@ -27,6 +27,7 @@ class Service:
     hosts: tuple[str, ...]
     api: str = ""  # base address calls are forwarded to; empty if the gateway cannot
     format: Format | None = None
+    model: str = ""  # what a rerouted call asks for, whose app named a model of another service
 
     def covers(self, host: str) -> bool:
         return any(_host_re(pattern).fullmatch(host) for pattern in self.hosts)
