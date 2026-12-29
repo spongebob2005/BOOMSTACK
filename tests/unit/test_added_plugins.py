@@ -460,6 +460,35 @@ def test_a_mandatory_plugin_with_a_changed_copy_can_be_added_again(run, tmp_path
     assert store.find("my-check", plugin_folder) == store.Added("1.2.3", True)
 
 
+def test_a_plugin_whose_id_became_that_of_a_built_in_one(
+    run, tmp_path, benign, plugin_folder, monkeypatch
+):
+    path = write(tmp_path, source("return []"))
+    run("plugin", "add", path, "--yes", "--mandatory")
+    # As after an update that brings a check with this id.
+    taken = store._taken_ids() | {"my-check"}
+    monkeypatch.setattr(store, "_taken_ids", lambda: taken)
+    for command in (("scan", benign), ("plugin", "list")):
+        done = run(*command)
+        assert (done.exit_code, done.stdout) == (2, "")
+        assert "BoomStack now has itself" in done.stderr
+        assert "`boomstack plugin remove my-check`" in done.stderr
+        assert "add it again with another id and `--mandatory`" in done.stderr
+    done = run("plugin", "add", path, "--yes")
+    assert done.exit_code == 2
+    assert "give yours another one" in done.stderr
+    assert run("plugin", "remove", "my-check").exit_code == 0
+    assert run("scan", benign).exit_code == 0
+
+
+def test_a_kept_file_that_can_no_longer_be_used_says_how_to_go_on(tmp_path, monkeypatch):
+    folder = tmp_path / "store"
+    store.add(plugin(tmp_path, "return []"), folder)
+    monkeypatch.setattr(store, "_MAX_SUMMARY", 3)  # as if a newer version wanted something else
+    with pytest.raises(store.PluginStoreError, match="summary.*plugin remove my-check"):
+        store.load_added(folder, timeout_s=5)
+
+
 def test_a_failing_plugin_is_named_in_the_report(run, tmp_path, benign):
     path = write(tmp_path, source("raise RuntimeError('boom')"))
     run("plugin", "add", path, "--yes")
