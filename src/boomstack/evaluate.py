@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 
 from .acquisition.archive import MB
 from .acquisition.pipeline import Acquisition
@@ -28,6 +29,8 @@ from .features.extraction import Extraction, run_extractor
 from .models import (
     ArchiveContents,
     Ecosystem,
+    Manifest,
+    Manifests,
     Mode,
     PackageIdentity,
     PolicyDecision,
@@ -73,6 +76,23 @@ def _extra_time_s(contents: ArchiveContents, ecosystem: Ecosystem, limits: Limit
     return size / MB * limits.python_s_per_mb
 
 
+def _only_in_index(manifests: Manifests) -> Manifest | None:
+    """The index's entry with those of its install scripts and commands that the file does not have.
+
+    The analysis of the file cannot see them. npm runs these scripts all the same, and every install
+    script can use these commands and settings.
+    """
+    listed = manifests.listed
+    if listed is None:
+        return None
+    hidden = {}
+    for field_name in ("install_scripts", "commands", "settings"):
+        in_file = {i for m in manifests.packaged for i in (getattr(m, field_name) or {}).items()}
+        listed_here = (getattr(listed, field_name) or {}).items()
+        hidden[field_name] = dict(item for item in listed_here if item not in in_file)
+    return replace(listed, **hidden) if any(hidden.values()) else None
+
+
 def _elapsed_ms(started: float) -> int:
     return int((time.perf_counter() - started) * 1000)
 
@@ -105,6 +125,8 @@ def evaluate(
         extract = _EXTRACTORS[identity.ecosystem]
         if identity.package_manager == "bun":
             extract = npm_extract.extract_for_bun
+        if hidden := _only_in_index(acquisition.manifests):
+            extract = partial(extract, only_in_index=hidden)
         try:
             extraction = run_extractor(extract, acquisition.contents, config.limits, deadline)
         except OutOfTime:

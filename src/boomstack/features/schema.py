@@ -105,6 +105,8 @@ class Observation:
     # It runs when the file is loaded. Only known for Python; if false, it is in a function that
     # nothing seems to call by then.
     at_import: bool = field(default=False, kw_only=True)
+    # It is in the index's entry for the version. ``path`` then says where in that, and not a file.
+    from_index: bool = field(default=False, kw_only=True)
     # None if it only feeds a feature, or is an install step. It has no default because an
     # observation built without it would silently be ignored by the plugins that judge code.
     capability: Capability | None = field(kw_only=True)

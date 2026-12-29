@@ -43,14 +43,20 @@ SCRIPTS = {"go": "node p.js", "with-config": "$npm_package_config_run p.js"}
 SCRIPTS |= {"predone": "node p.js", "done": "true"}
 
 
-def observe(hook, files=FILES, **manifest):
+def observe(hook, files=FILES, *, in_index=None, **manifest):
     manifest = {"scripts": {**SCRIPTS, "postinstall": hook}, "config": {"run": "node"}} | manifest
     manifest = {"name": "@scope/name", "bin": {"own": "own.js", "../s": "./s.sh"}} | manifest
     files = {**files, "package.json": json.dumps(manifest)}
     copies = {f"package/{name}": [Copy(f"package/{name}", text)] for name, text in files.items()}
     files = PackageFiles("package", copies, name="@scope/name")
     return analyse_scripts(
-        manifest, json.dumps(manifest), "package/package.json", "package", files, False
+        manifest,
+        json.dumps(manifest),
+        "package/package.json",
+        "package",
+        files,
+        False,
+        in_index=in_index,
     )
 
 
@@ -363,11 +369,14 @@ def test_a_program_in_the_folder_for_commands_is_followed(hook, name):
     assert path in followed(observe(hook, {**FILES, path: "echo"}))
 
 
-def test_a_setting_can_be_missing_when_the_script_runs():
+def test_a_setting_can_have_another_value_than_in_the_file():
     """npm takes it from the registry's entry, and the short form of that has none."""
-    config = {"run": "echo"}
-    assert not followed(observe("$npm_package_config_run", config=config))
-    assert "p.js" in followed(observe("$npm_package_config_run node p.js", config=config))
+    hook, harmless = "$npm_package_config_run", {"run": "echo"}
+    assert not followed(observe(hook, config=harmless))
+    in_index = {"config": {"run": "node p.js"}}
+    assert "p.js" in followed(observe(hook, config=harmless, in_index=in_index))
+    hook = "$npm_package_config_run node p.js"
+    assert "p.js" in followed(observe(hook, config=harmless))
 
 
 def test_only_the_folder_for_commands_of_the_package_itself_counts():

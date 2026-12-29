@@ -428,6 +428,7 @@ class _Follower:
         manifest_text: str,
         manifest_path: str,
         deadline: Deadline,
+        in_index: Mapping[str, Any],
     ) -> None:
         self.files = files
         self.modules = ModuleLoading(files, deadline)
@@ -442,9 +443,10 @@ class _Follower:
         self._inline: dict[str, list[str]] = {}  # what each inline program loads
         self._nearest: dict[str, list[_Scripts]] = {}
         self._out_of_budget = False
-        self._commands = self.commands_here()
+        self._commands = self.commands_here(in_index)
         self._settings = [
             *_settings(manifest).items(),
+            *_settings(in_index).items(),
             # npm reads them from the registry's entry, of which the short form does not have them.
             *((name, "") for name in _settings(manifest)),
         ]
@@ -644,10 +646,12 @@ class _Follower:
     def is_path(self, word: str, flavour: str) -> bool:
         return "\\" in word and bool(self.found(word) or self.on_windows([word], flavour))
 
-    def commands_here(self) -> dict[str, set[str]]:
+    def commands_here(self, in_index: Mapping[str, Any]) -> dict[str, set[str]]:
         """The commands that npm has made by the time it runs a hook: the package's own, and those
         of the packages in it. A package can also come with files in the folder for them."""
         found = commands(self.scripts.manifest, self.root, self.files)
+        for command, targets in commands(in_index, self.root, self.files).items():
+            found.setdefault(command, set()).update(targets)
         inside = f"{self.root}/node_modules/"
         for path in self.files.matching(f"{inside}.bin/", ""):
             name, ending = posixpath.splitext(posixpath.basename(path).lower())
@@ -1715,17 +1719,26 @@ def analyse_scripts(
     files: Mapping[str, str | None] | PackageFiles,
     has_binding_gyp: bool,
     deadline: Deadline = NO_DEADLINE,
+    in_index: Mapping[str, Any] | None = None,
 ) -> list[Observation]:
     """Observations for every install hook in one package.json, and for what the hooks run.
 
     ``root`` is the folder of this package.json (a bundled dependency has its own). ``files``
     holds the package's files; a plain mapping of path to text (None when not read) also works.
+    ``in_index`` has the commands and the "config" of the registry's entry, as far as they differ:
+    npm takes them from there.
     Observations inside a followed script file carry that file's path and line numbers. At the
     deadline the result is what was found so far.
     """
     hooks = install_hooks(manifest)
     follower = _Follower(
-        _as_files(root, files), root, manifest, manifest_text, manifest_path, deadline
+        _as_files(root, files),
+        root,
+        manifest,
+        manifest_text,
+        manifest_path,
+        deadline,
+        in_index or {},
     )
     for hook, command in hooks.items():
         line = hook_line(manifest_text, hook)

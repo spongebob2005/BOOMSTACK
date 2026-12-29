@@ -131,6 +131,8 @@ def make_finding(
 
 def evidence_of(observation: Observation) -> Evidence:
     kind = "manifest_field" if observation.path.endswith("/package.json") else "file"
+    if observation.from_index:
+        kind = "metadata"
     return Evidence(kind, observation.location, observation.excerpt)
 
 

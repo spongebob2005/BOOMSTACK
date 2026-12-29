@@ -35,7 +35,7 @@ from typing import Any
 from ..config import Limits
 from ..deadline import NO_DEADLINE, Deadline, OutOfTime
 from ..ecosystems.npm.spec import is_valid_name
-from ..models import ArchiveContents, Evidence, FeatureSet, FeatureValue
+from ..models import ArchiveContents, Evidence, FeatureSet, FeatureValue, Manifest
 from ..untrusted import parse_json
 from .entry_points import entry_points
 from .extraction import Extraction
@@ -80,7 +80,7 @@ from .schema import (
     PROCESS_MODULES,
     Observation,
 )
-from .scripts import analyse_scripts
+from .scripts import INSTALL_HOOKS, analyse_scripts
 
 JS_SUFFIXES = (".js", ".cjs", ".mjs")
 _BUN_SUFFIXES = (*JS_SUFFIXES, ".ts", ".tsx", ".mts", ".cts", ".jsx")
@@ -100,6 +100,7 @@ class _Manifest:
     path: str
     package_root: str
     observations: list[Observation] = field(default_factory=list)
+    from_index: bool = False
 
 
 def extract(
@@ -108,7 +109,10 @@ def extract(
     deadline: Deadline = NO_DEADLINE,
     *,
     for_bun: bool = False,
+    only_in_index: Manifest | None = None,
 ) -> Extraction:
+    """``only_in_index`` has what the registry's entry says about scripts and commands, as far as
+    the file does not say the same."""
     root = contents.root
     manifests: list[_Manifest] = []
     unread_manifests: set[str] = set()
@@ -138,12 +142,30 @@ def extract(
         for_bun=for_bun,
     )
 
+    in_index: Mapping[str, Any] = {}
+    if only_in_index is not None:
+        in_index = _fields_of(only_in_index)
+        if only_in_index.install_scripts:
+            manifests.append(_as_in_index(own[-1] if own else {}, only_in_index, root))
+
     unfinished: set[str] = set()
     for item in sorted(manifests, key=lambda m: m.package_root != root):
         has_gyp = files.lookup(f"{item.package_root}/binding.gyp") is not None
+        has_gyp = has_gyp and not item.from_index  # the package.json says it already
         item.observations = analyse_scripts(
-            item.content, item.text, item.path, item.package_root, files, has_gyp, deadline
+            item.content,
+            item.text,
+            item.path,
+            item.package_root,
+            files,
+            has_gyp,
+            deadline,
+            in_index if item.package_root == root else {},
         )
+        if item.from_index:
+            item.observations = [
+                replace(o, from_index=o.path == item.path) for o in item.observations
+            ]
         if deadline.expired:
             unfinished.add(item.path)
     script_observations = [o for item in manifests for o in item.observations]
@@ -216,8 +238,37 @@ def extract(
     )
 
 
-def extract_for_bun(contents: ArchiveContents, limits: Limits, deadline: Deadline) -> Extraction:
-    return extract(contents, limits, deadline, for_bun=True)
+def extract_for_bun(
+    contents: ArchiveContents,
+    limits: Limits,
+    deadline: Deadline,
+    *,
+    only_in_index: Manifest | None = None,
+) -> Extraction:
+    return extract(contents, limits, deadline, for_bun=True, only_in_index=only_in_index)
+
+
+def _as_in_index(own: Mapping[str, Any], listed: Manifest, root: str) -> _Manifest:
+    """The package.json with the install scripts of the registry's entry instead of its own.
+
+    npm runs those if the entry has any. They can use other scripts and files of the package.
+    """
+    scripts = own.get("scripts")
+    others = scripts.items() if isinstance(scripts, dict) else ()
+    kept = {name: script for name, script in others if name not in INSTALL_HOOKS}
+    content = {**own, "scripts": {**kept, **(listed.install_scripts or {})}}
+    return _Manifest(content, "", listed.source, root, from_index=True)
+
+
+def _fields_of(listed: Manifest) -> Mapping[str, Any]:
+    """What scripts can use of ``listed``, as a package.json says it."""
+    commands = (listed.commands or {}).items()
+    folders = [target for name, target in commands if name.endswith("/*")]  # all files in it
+    return {
+        "bin": {name: target for name, target in commands if not name.endswith("/*")},
+        "directories": {"bin": folders[0]} if folders else {},
+        "config": dict(listed.settings or {}),
+    }
 
 
 def _is_code_name(path: str, for_bun: bool) -> bool:
