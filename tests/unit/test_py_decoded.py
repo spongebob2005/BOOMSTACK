@@ -80,6 +80,10 @@ def is_hidden(source, **options):
             f"    def f(self):\n        d = self.d\n        return {UNMIX}",
             f"K({MIXED}).f()",
         ),
+        # What is called is in a class that is not in this file.
+        (f"class K(str): pass\ndef f(d): return {UNMIX}", f"str(K(f({MIXED})))"),
+        (f"class K(str): pass\ndef f(d): return {UNMIX}\nk = K(f({MIXED}))", "str(k)"),
+        (f"import x\nclass K(x.K): pass\ndef f(d): return {UNMIX}", f"K()(f({MIXED}))"),
         (
             "def f(d):\n    o = ''\n    for i, c in enumerate(d):\n"
             f"        o += chr(ord(c) - ({MIX}))\n    return o",
@@ -182,6 +186,8 @@ def test_code_that_is_put_together_from_characters_is_hidden(only_followed, befo
         "exec(chr(10).join(lines))",
         f"def f(d): return {UNMIX}\nD = {MIXED}\nprint(f(D))\nexec(input())",
         "def __str__(): return x\nexec(str(x))",
+        "class K(Exception): pass\nexec(str(K(x)))",
+        "import x\nclass K(x.K): pass\nk = K()\nexec(k(open('a').read()))",
         "exec(T[input()])\nT = {'a': 'x = 1; y = 2; z = 3', 'b': 'x = 4; y = 5; z = 6'}",
         "W = ['x = 1; y = 2', 'z = x + y * 2']\nexec('\\n'.join(reversed(W)))",
         "W = ['x = 1; y = 2', 'z = x + y * 2']\nexec(''.join(W[i] for i in order))",
