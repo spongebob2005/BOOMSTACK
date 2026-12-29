@@ -19,8 +19,8 @@ from __future__ import annotations
 
 import struct
 import zlib
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from functools import partial
 
 from ..deadline import Deadline
@@ -53,8 +53,16 @@ _MAX_EXTRA_BYTES = 1024
 
 _FOLDER_MODE, _FILE_MODE = 0o040000, 0o100000
 
-# Input is decompressed in pieces, so that reading the start of a large entry stays cheap.
+# Input is decompressed in pieces, so that reading the start of a large entry stays cheap. Such a
+# piece can expand a thousand times, so there is a limit for what comes out of it, too.
 _PIECE_BYTES = 64 * 1024
+_MAX_UNPACKED_BYTES = 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class ZipEntry(ArchiveEntry):
+    # All of its data, for files that are too large to be held in memory. It is checked at the end.
+    pieces: Callable[[], Iterator[bytes]] = field(kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,7 +96,7 @@ class ZipEntries:
         self._view = memoryview(data)
         self._deadline = deadline
 
-    def __iter__(self) -> Iterator[ArchiveEntry]:
+    def __iter__(self) -> Iterator[ZipEntry]:
         start, end, stated_count = _find_directory(self._data)
         at, position, count = start, 0, 0
         while at < end:
@@ -109,11 +117,12 @@ class ZipEntries:
             is_folder = name.endswith(("/", "\\"))
             if is_folder and (header.size or name.endswith("\\")):
                 self._doubt("an entry is both a folder and a file")
-            yield ArchiveEntry(
+            yield ZipEntry(
                 name,
                 "dir" if is_folder else "file",
                 header.size,
                 partial(self._read, header, data_start),
+                pieces=partial(self._pieces, header, data_start),
             )
         if position != start:
             self._doubt("the archive holds data that belongs to no entry")
@@ -172,40 +181,63 @@ class ZipEntries:
 
     def _read(self, header: _Header, start: int, size: int) -> bytes:
         """The first ``size`` bytes of an entry, checked when that is all of it."""
-        stored = self._view[start : start + header.stored_size]
-        whole = size >= header.size
-        if header.method == _STORED:
-            content = bytes(stored[: header.size if whole else size])
-            sound = header.stored_size == header.size
-        elif header.method == _DEFLATED:
-            content, sound = self._inflate(stored, header.size, None if whole else size)
-        else:
-            return b""  # _header_problem has reported the method
-        if not sound or (whole and zlib.crc32(content) != header.crc):
-            self._doubt("the data of an entry does not match its header")
-        return content
-
-    def _inflate(self, stored: memoryview, declared: int, size: int | None) -> tuple[bytes, bool]:
-        """Decompress ``size`` bytes, or everything. Also says whether the data is as declared."""
-        # One byte more than declared, to notice data that goes on.
-        wanted = declared + 1 if size is None else size
-        inflater = zlib.decompressobj(-zlib.MAX_WBITS)
         content = bytearray()
+        for piece in self._pieces(header, start, min(size, _MAX_UNPACKED_BYTES)):
+            content += piece
+            if size <= len(content) < header.size:
+                break
+        return bytes(content[:size])
+
+    def _pieces(
+        self, header: _Header, start: int, longest: int = _MAX_UNPACKED_BYTES
+    ) -> Iterator[bytes]:
+        """The data of an entry, no more than declared, and checked if it is read to its end."""
+        stored = self._view[start : start + header.stored_size]
+        longest = max(longest, 1)
+        if header.method == _STORED:
+            unpacked = self._split(stored, longest)
+        elif header.method == _DEFLATED:
+            unpacked = self._inflate(stored, longest)
+        else:
+            return  # _header_problem has reported the method
+        crc, missing = 0, header.size
         try:
-            for at in range(0, len(stored), _PIECE_BYTES):
-                self._deadline.check()
-                piece: bytes | memoryview = stored[at : at + _PIECE_BYTES]
-                while piece and len(content) < wanted:
-                    content += inflater.decompress(piece, wanted - len(content))
-                    piece = inflater.unconsumed_tail
-                if len(content) >= wanted or inflater.eof:
+            for piece in unpacked:
+                crc = zlib.crc32(piece, crc)
+                missing -= len(piece)
+                yield piece if missing >= 0 else piece[:missing]
+                if missing < 0:
                     break
+            sound = missing == 0 and crc == header.crc
         except zlib.error:
-            return bytes(content[:declared]), False
-        if size is not None:
-            return bytes(content), len(content) == size
-        used_up = inflater.eof and not inflater.unused_data and at + _PIECE_BYTES >= len(stored)
-        return bytes(content[:declared]), used_up and len(content) == declared
+            sound = False
+        if not sound:
+            self._doubt("the data of an entry does not match its header")
+
+    def _split(self, stored: memoryview, longest: int) -> Iterator[bytes]:
+        for at in range(0, len(stored), longest):
+            self._deadline.check()
+            yield bytes(stored[at : at + longest])
+
+    def _inflate(self, stored: memoryview, longest: int) -> Iterator[bytes]:
+        """Raises ``zlib.error`` if the data is damaged, ends early, or something follows it."""
+        inflater = zlib.decompressobj(-zlib.MAX_WBITS)
+        for at in range(0, len(stored), _PIECE_BYTES):
+            if inflater.eof:
+                break
+            piece: bytes | memoryview = stored[at : at + _PIECE_BYTES]
+            full = True
+            # When the output has reached its limit, the inflater can hold more of it even if all
+            # of the input is used up.
+            while piece or full:
+                self._deadline.check()
+                content = inflater.decompress(piece, longest)
+                piece = inflater.unconsumed_tail
+                full = len(content) == longest
+                yield content
+            used = at + _PIECE_BYTES
+        if not inflater.eof or inflater.unused_data or used < len(stored):
+            raise zlib.error("the data does not end where the entry does")
 
     def _doubt(self, reason: str) -> None:
         if reason and reason not in self.doubts:
