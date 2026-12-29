@@ -4,8 +4,8 @@ Every scan runs four built-in plugins. You can add your own checks to them: a pl
 reports findings, and those count towards the risk score.
 
 > **Only add code that you have read.** A plugin runs with your rights in every scan. It gets a process of its
-> own, a time limit and none of your environment variables, but that is not a sandbox: it can read your files and
-> use the network.
+> own and a time limit, and of your environment variables only the few that Python and the system need, such as
+> `PATH` and `HOME`. That is not a sandbox: it can read your files and use the network.
 
 ```bash
 boomstack plugin add samples/plugins/wallet_files.py   # shows what it is, then asks
@@ -111,4 +111,4 @@ was changed or is gone, there is no scan (exit code 2) until you add the plugin 
 accidents, not an attacker who can already write to your home folder.
 
 The report and the audit log name each plugin with its version and sha256.
-`install pip` runs the plugins for every package that would be installed.
+`install npm`, `install pip` and `install bun` run the plugins for every package that would be installed.

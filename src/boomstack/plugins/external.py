@@ -5,7 +5,8 @@ other checks found or the decision, and it is stopped at its time limit. Its ans
 every value in it is checked. It cannot lower the risk either, as findings only ever add to it.
 
 It is NOT a sandbox. The plugin runs as the user who runs BoomStack, and can read their files and
-use the network. It is not given their environment variables, where tokens are often kept.
+use the network. Of their environment variables, where tokens are often kept, it only gets those
+in ``_ENVIRONMENT``.
 """
 
 from __future__ import annotations
