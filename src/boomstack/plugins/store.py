@@ -51,6 +51,14 @@ class _Entry:
     mandatory: bool
 
 
+@dataclass(frozen=True, slots=True)
+class Added:
+    """What is known about a plugin that is in use, even if it could not be run."""
+
+    version: str | None  # None if its copy is gone, was changed or cannot be used
+    mandatory: bool
+
+
 def default_folder() -> Path:
     return Path.home() / ".boomstack" / "plugins"
 
@@ -81,6 +89,18 @@ def add(plugin: ExternalPlugin, folder: Path) -> None:
             _file(folder, old.sha256).unlink(missing_ok=True)
     except OSError as exc:
         raise PluginStoreError(f"cannot write to {folder}: {exc.strerror}") from exc
+
+
+def find(plugin_id: str, folder: Path) -> Added | None:
+    """The plugin that one with the same id would replace, or None if there is none."""
+    entry = _read_index(folder).get(plugin_id)
+    if entry is None:
+        return None
+    try:
+        version = _load(folder, plugin_id, entry, timeout_s=0).version
+    except PluginStoreError:
+        version = None  # to add it again is the way out, so this must not stop it
+    return Added(version, entry.mandatory)
 
 
 def remove(plugin_id: str, folder: Path) -> None:

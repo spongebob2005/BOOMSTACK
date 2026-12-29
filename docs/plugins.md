@@ -97,7 +97,8 @@ one `HIGH` finding with a confidence of 0.8 gives 0.44, which is a Warn by itsel
 | It has more than 50 different signals | The strongest count, and the scan is incomplete | The same |
 
 Whoever makes a package can try to make a plugin fail, for example with files that take it very long. Use
-`--mandatory` for a check that you rely on. Rather than one finding for each of many files, report one with a
+`--mandatory` for a check that you rely on. It stays mandatory when you add a new version of it, unless you add
+that with `--optional`. Rather than one finding for each of many files, report one with a
 few of them as evidence; 10 pieces of evidence are kept.
 
 `limits.plugin_timeout_s` can be changed in a file for `--config`.

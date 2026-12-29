@@ -331,6 +331,17 @@ def test_it_is_kept_replaced_and_removed(tmp_path):
         store.remove("my-check", folder)
 
 
+def test_what_a_new_version_would_replace_is_known(tmp_path):
+    folder = tmp_path / "store"
+    assert store.find("my-check", folder) is None
+    added = plugin(tmp_path, "return []", mandatory=True)
+    store.add(added, folder)
+    assert store.find("my-check", folder) == store.Added("1.2.3", True)
+    assert store.find("other", folder) is None
+    (folder / f"{added.sha256}.py").unlink()
+    assert store.find("my-check", folder) == store.Added(None, True)
+
+
 def test_a_changed_or_missing_copy_is_never_skipped_silently(tmp_path):
     folder = tmp_path / "store"
     added = plugin(tmp_path, "return []")
@@ -415,6 +426,38 @@ def test_nothing_is_added_without_a_yes(run, tmp_path, plugin_folder, monkeypatc
     assert not plugin_folder.exists()
     assert run("plugin", "add", path, input="y\n").exit_code == 0
     assert plugin_folder.exists()
+
+
+def test_a_plugin_that_is_added_again_stays_mandatory(run, tmp_path, plugin_folder):
+    def kept():
+        return store.find("my-check", plugin_folder)
+
+    first = write(tmp_path, source("return []"))
+    second = write(tmp_path, source("return []").replace("1.2.3", "2.0.0"), "second.py")
+    done = run("plugin", "add", first, "--yes")
+    assert "replaces" not in done.stdout
+    assert not kept().mandatory
+    run("plugin", "add", first, "--yes", "--mandatory")
+
+    done = run("plugin", "add", second, "--yes")
+    assert "kind:    mandatory" in done.stdout
+    assert "replaces: 1.2.3, mandatory" in done.stdout
+    assert kept() == store.Added("2.0.0", True)
+
+    done = run("plugin", "add", first, "--yes", "--optional")
+    assert "kind:    optional" in done.stdout
+    assert "replaces: 2.0.0, mandatory" in done.stdout
+    assert kept() == store.Added("1.2.3", False)
+
+
+def test_a_mandatory_plugin_with_a_changed_copy_can_be_added_again(run, tmp_path, plugin_folder):
+    path = write(tmp_path, source("return []"))
+    run("plugin", "add", path, "--yes", "--mandatory")
+    next(plugin_folder.glob("*.py")).write_text("", encoding="utf-8")
+    done = run("plugin", "add", path, "--yes")
+    assert done.exit_code == 0
+    assert "replaces: a copy that can no longer be used, mandatory" in done.stdout
+    assert store.find("my-check", plugin_folder) == store.Added("1.2.3", True)
 
 
 def test_a_failing_plugin_is_named_in_the_report(run, tmp_path, benign):

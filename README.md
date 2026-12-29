@@ -364,7 +364,7 @@ echo "Mail asha.rao@college.example, password: hunter2xyz" | boomstack ai check 
 | `boomstack install pip ... --python PATH` | Install into that Python or virtual environment, not into the active one |
 | `--policy FILE` / `--config FILE` | Use your own policy or override the defaults in `src/boomstack/defaults.toml` |
 | `boomstack plugin list` | List the plugins every scan runs, built-in and added |
-| `boomstack plugin add <file.py> [--mandatory] [--yes]` | Add [a check of your own](docs/plugins.md) to every scan |
+| `boomstack plugin add <file.py> [--mandatory\|--optional] [--yes]` | Add [a check of your own](docs/plugins.md) to every scan |
 | `boomstack plugin remove <id>` | Take out a plugin that was added |
 | `boomstack ai serve [--port N]` | Run the local gateway that checks and guards AI calls |
 | `boomstack ai check <file> [--service ID] [--json]` | Show what the gateway would do with a call, without sending it ([exit codes](docs/shadow-ai.md#exit-codes)) |
