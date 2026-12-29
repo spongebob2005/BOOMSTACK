@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import functools
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -29,13 +29,15 @@ from .deadline import Deadline
 from .installers.conflicts import Files
 from .installers.plan import InstallPlan, PlannedPackage
 from .models import Mode
+from .plugins.base import Plugin
 from .policy.engine import Policy
 from .report import build_report
 from .scan import default_advisories, default_fetcher, scan_planned, scan_without_result
 from .workers import Failed, run_in_workers
 
 # A scan ends by itself at its time limit. Code that cannot be interrupted, the parser above all,
-# gets a minute more from the scan, and what follows it takes a few seconds.
+# gets a minute more from the scan, and what follows it takes a few seconds. The time limits of
+# plugins that the user added come on top of that.
 _GRACE_S = 90.0
 
 
@@ -73,6 +75,7 @@ class _Settings:
     fetcher: Fetcher | None
     advisories: AdvisoryLookup | None
     now: datetime | None
+    added_plugins: tuple[Plugin, ...] = ()
 
 
 def scan_plan(
@@ -86,13 +89,24 @@ def scan_plan(
     fetcher: Fetcher | None = None,
     advisories: AdvisoryLookup | None = None,
     now: datetime | None = None,
+    added_plugins: Sequence[Plugin] = (),
 ) -> tuple[PackageScan, ...]:
     """Scan the packages of ``plan``, which was made for ``asked``, in its order.
 
     ``done`` is called after each scan, for whoever waits. ``fetcher``, ``advisories`` and ``now``
-    are for tests, as in ``run_scan``.
+    are for tests, and ``added_plugins`` run for every package, as in ``run_scan``.
     """
-    settings = _Settings(asked, plan.installer, config, policy, mode, fetcher, advisories, now)
+    settings = _Settings(
+        asked,
+        plan.installer,
+        config,
+        policy,
+        mode,
+        fetcher,
+        advisories,
+        now,
+        tuple(added_plugins),
+    )
     scans: dict[int, PackageScan] = {}
     for index, answer in run_in_workers(
         _scan_one,
@@ -100,7 +114,7 @@ def scan_plan(
         plan.packages,
         workers=min(config.limits.parallel_scans, os.cpu_count() or 1),
         limit_s=config.limits.longest_scan_s,
-        grace_s=_GRACE_S,
+        grace_s=_GRACE_S + len(added_plugins) * config.limits.plugin_timeout_s,
         deadline=Deadline(config.limits.tree_timeout_s),
     ):
         package = plan.packages[index]
@@ -156,6 +170,7 @@ def _scan_one(
         advisories=advisories,
         deadline=deadline,
         now=settings.now,
+        added_plugins=settings.added_plugins,
     )
     contents = run.acquisition.contents
     files = {} if contents is None else settings.asked.files_of(contents)

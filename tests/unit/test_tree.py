@@ -132,7 +132,7 @@ def test_the_time_a_scan_has_covers_the_analysis(config, monkeypatch):
         deadline=deadline,
         now=NOW,
     )
-    assert given == {"now": NOW, "deadline": deadline}
+    assert given == {"now": NOW, "deadline": deadline, "added_plugins": ()}
 
 
 def test_a_dependency_is_judged_like_a_package_that_was_asked_for(config):

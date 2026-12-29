@@ -9,7 +9,9 @@ Commands:
   boomstack ai serve [--port N] [--policy FILE]      (local gateway that guards AI calls)
   boomstack ai check <request.json | -> [--service ID] [--json]
   boomstack ai audit <logfile> [--json]              (AI services in a network log)
-  boomstack plugin list            (built-in plugins; adding plugins is not supported yet)
+  boomstack plugin list
+  boomstack plugin add <file.py> [--mandatory] [--yes]     (a check of your own, for every scan)
+  boomstack plugin remove <id>
 """
 
 import sys

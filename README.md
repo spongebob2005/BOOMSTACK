@@ -64,7 +64,7 @@ decision as a strong hint, not a guarantee.
 | Dependency (transitive) scanning | Available for installs with npm, Bun and pip |
 | [Gateway that guards calls to AI services](docs/shadow-ai.md) (`ai serve`, `ai check`) | Available for OpenAI-style and Anthropic-style chat calls |
 | Shadow AI audit of network logs (`ai audit`) | Available |
-| Scorer plugins | Placeholder commands |
+| [Plugins of your own](docs/plugins.md) (`plugin add`) | Available; one Python file, run in a process of its own but not in a sandbox |
 
 ## Tutorial
 
@@ -363,8 +363,9 @@ echo "Mail asha.rao@college.example, password: hunter2xyz" | boomstack ai check 
 | `boomstack install pip ... --execute` | The same, then install exactly the scanned files if the policy allows it (exit 5 if pip fails, or anything else is in place afterwards) |
 | `boomstack install pip ... --python PATH` | Install into that Python or virtual environment, not into the active one |
 | `--policy FILE` / `--config FILE` | Use your own policy or override the defaults in `src/boomstack/defaults.toml` |
-| `boomstack plugin list` | List the built-in plugins every scan runs |
-| `boomstack plugin add <name>` | Not supported yet (third-party plugins) |
+| `boomstack plugin list` | List the plugins every scan runs, built-in and added |
+| `boomstack plugin add <file.py> [--mandatory] [--yes]` | Add [a check of your own](docs/plugins.md) to every scan |
+| `boomstack plugin remove <id>` | Take out a plugin that was added |
 | `boomstack ai serve [--port N]` | Run the local gateway that checks and guards AI calls |
 | `boomstack ai check <file> [--service ID] [--json]` | Show what the gateway would do with a call, without sending it ([exit codes](docs/shadow-ai.md#exit-codes)) |
 | `boomstack ai audit <logfile> [--json]` | List the AI services in a proxy, DNS or web server log |
@@ -454,7 +455,7 @@ access that needs Linux and bubblewrap. Never unpack these files yourself. `repo
         ├── audit.py        # Audit log events
         ├── acquisition/    # Registry resolution, download, integrity, archive reading
         ├── features/       # Feature extraction from install scripts and code
-        ├── plugins/        # Built-in detection plugins
+        ├── plugins/        # Built-in detection plugins, and those that a user adds
         ├── risk/           # Rules and risk score
         ├── policy/         # Policy engine and default policy
         ├── installers/     # The install gate, and how each package manager installs
@@ -477,7 +478,7 @@ package ecosystem has to provide.
 - [x] Gate pip installs, with every package that they add.
 - [x] Scan the dependencies of npm packages before installing them.
 - [x] Build Shadow AI log analysis and a gateway that guards AI calls.
-- [ ] Add a plugin interface for risk scorers.
+- [x] Add a plugin interface for risk scorers.
 - [x] Evaluate detection quality, false positives, and latency.
 - [x] Add signs for what the first evaluation missed.
 - [ ] Find hijacked packages more often: the evaluation still misses most of them.

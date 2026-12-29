@@ -134,7 +134,12 @@ def report_event(report: dict[str, Any], event_id: str) -> dict[str, Any]:
         "feature_schema": features["schema"] if features else None,
         "stages": {s["id"]: s["status"] for s in report["stages"] if s["id"] != "audit"},
         "plugins": [
-            {"id": p["id"], "version": p["version"], "status": p["status"]}
+            {
+                "id": p["id"],
+                "version": p["version"],
+                "status": p["status"],
+                "sha256": p["sha256"],
+            }
             for p in report["plugins"]
         ],
         "findings": [

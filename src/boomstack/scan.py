@@ -13,6 +13,7 @@ while acquiring the package is a failed stage inside the scan, which still ends 
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -42,6 +43,7 @@ from .ecosystems.pypi.target import PythonTarget
 from .evaluate import Evaluation, evaluate
 from .installers.plan import PlannedPackage
 from .models import Mode, PackageIdentity, PackageManager
+from .plugins.base import Plugin
 from .policy.engine import Policy
 
 _PATH_PREFIXES = ("./", "../", "/", "~", ".\\", "..\\")
@@ -133,12 +135,13 @@ def run_scan(
     fetcher: Fetcher | None = None,
     advisories: AdvisoryLookup | None = None,
     now: datetime | None = None,
+    added_plugins: Sequence[Plugin] = (),
 ) -> ScanRun:
     """Scan one target. ``now`` fixes the clock the plugins and the report see, for tests.
 
     ``python`` is the Python that a file from PyPI is chosen for, by default the running one.
     ``advisories`` replaces the configured known-malicious lookup; a local file is never looked
-    up, because its name is only its own claim.
+    up, because its name is only its own claim. ``added_plugins`` run besides the built-in ones.
     """
     started_at = now or datetime.now(UTC)
     started = time.perf_counter()
@@ -173,7 +176,15 @@ def run_scan(
         else:
             acquisition = acquire_registry(spec, config, fetcher, lookup, deadline, package_manager)
 
-    evaluation = evaluate(acquisition, config, policy, mode, now=started_at, deadline=deadline)
+    evaluation = evaluate(
+        acquisition,
+        config,
+        policy,
+        mode,
+        now=started_at,
+        deadline=deadline,
+        added_plugins=added_plugins,
+    )
     duration_ms = int((time.perf_counter() - started) * 1000)
     finished_at = now or datetime.now(UTC)
     return ScanRun(
@@ -200,12 +211,21 @@ def scan_planned(
     advisories: AdvisoryLookup | None,
     deadline: Deadline,
     now: datetime | None = None,
+    added_plugins: Sequence[Plugin] = (),
 ) -> ScanRun:
     """Scan one file of the plan that ``installer`` made for ``asked``."""
     started_at = now or datetime.now(UTC)
     started = time.perf_counter()
     acquisition = asked.acquire(package, installer, config, fetcher, advisories, deadline)
-    evaluation = evaluate(acquisition, config, policy, mode, now=started_at, deadline=deadline)
+    evaluation = evaluate(
+        acquisition,
+        config,
+        policy,
+        mode,
+        now=started_at,
+        deadline=deadline,
+        added_plugins=added_plugins,
+    )
     return ScanRun(
         _planned_target(package, asked),
         mode,

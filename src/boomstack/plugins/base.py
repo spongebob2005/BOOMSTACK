@@ -5,6 +5,9 @@ place to write, and everything it reports must carry evidence. The runner turns 
 inside a plugin into an ``error`` result instead of letting it end the scan; when a mandatory
 plugin fails, the run is marked incomplete, so the scan can never be reported as clean.
 
+Nothing makes a plugin that the user added keep to this, so ``external.py`` runs it in a process of
+its own and checks its answer.
+
 Plugins judge what every ecosystem has in common (capabilities, history, names) and leave the
 translation to the ecosystem's own code. Each one still names the ecosystems it covers, because a
 check nobody has adapted to an ecosystem finds nothing there, and that must not read as "nothing
@@ -42,6 +45,20 @@ class SkipPlugin(Exception):  # noqa: N818 (a signal, not an error)
     """
 
 
+class PartialFindings(Exception):  # noqa: N818 (a signal, not an error)
+    """Raised with what a plugin found if that is not all of it (the message says why).
+
+    Whoever made the package can bring this about, so the findings count in any case. If those
+    that are missing could change the decision (``decisive``), the scan is incomplete, even if the
+    plugin is optional.
+    """
+
+    def __init__(self, reason: str, findings: Sequence[PluginFinding], *, decisive: bool) -> None:
+        super().__init__(reason)
+        self.findings = tuple(findings)
+        self.decisive = decisive
+
+
 @dataclass(frozen=True, slots=True)
 class AnalysisContext:
     identity: PackageIdentity
@@ -71,15 +88,18 @@ class PluginOutcome:
     status: Literal["ok", "skipped", "error"]
     duration_ms: int
     findings: int = 0
-    detail: str = ""  # why it was skipped, or the error
-    unfinished: bool = False  # a mandatory check that was not made, so the scan is incomplete
+    detail: str = ""  # why it was skipped, the error, or why its findings are not all
+    # A mandatory check that was not made, or missing findings that could change the decision: the
+    # scan is incomplete.
+    unfinished: bool = False
+    sha256: str | None = None  # of the file of a plugin that the user added
 
 
 @dataclass(frozen=True, slots=True)
 class PluginRun:
     findings: tuple[PluginFinding, ...]
     outcomes: tuple[PluginOutcome, ...]
-    complete: bool  # False if a mandatory plugin failed or was skipped
+    complete: bool  # False if one of the outcomes is unfinished
 
 
 def make_finding(
@@ -125,7 +145,11 @@ def run_plugins(plugins: Sequence[Plugin], context: AnalysisContext) -> PluginRu
                     _outcome(plugin, started, "skipped", detail, unfinished=plugin.mandatory)
                 )
                 continue
-            produced = list(plugin.analyse(context))
+            partial, decisive = "", False
+            try:
+                produced = list(plugin.analyse(context))
+            except PartialFindings as exc:
+                produced, partial, decisive = list(exc.findings), str(exc), exc.decisive
             for item in produced:
                 if not isinstance(item, PluginFinding) or item.plugin_id != plugin.id:
                     raise TypeError(f"returned something other than its own findings: {item!r}")
@@ -142,7 +166,9 @@ def run_plugins(plugins: Sequence[Plugin], context: AnalysisContext) -> PluginRu
             )
             continue
         findings.extend(produced)
-        outcomes.append(_outcome(plugin, started, "ok", count=len(produced)))
+        outcomes.append(
+            _outcome(plugin, started, "ok", partial, len(produced), unfinished=decisive)
+        )
     complete = not any(o.unfinished for o in outcomes)
     return PluginRun(tuple(findings), tuple(outcomes), complete)
 
@@ -158,5 +184,13 @@ def _outcome(
 ) -> PluginOutcome:
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     return PluginOutcome(
-        plugin.id, plugin.version, plugin.mandatory, status, elapsed_ms, count, detail, unfinished
+        plugin.id,
+        plugin.version,
+        plugin.mandatory,
+        status,
+        elapsed_ms,
+        count,
+        detail,
+        unfinished,
+        getattr(plugin, "sha256", None),
     )

@@ -447,6 +447,7 @@ def _plugins(run: ScanRun) -> list[dict[str, Any]]:
             "status": _plugin_status(o),
             "duration_ms": o.duration_ms,
             "error": o.detail if o.status == "error" else None,
+            "sha256": o.sha256,
         }
         for o in plugin_run.outcomes
     ]
@@ -578,7 +579,9 @@ def _incomplete_reasons(run: ScanRun) -> list[str]:
         reasons.append("a file names an encoding that is not read")
     if evaluation.plugin_run is not None:
         reasons.extend(
-            f"mandatory plugin {o.id} {'failed' if o.status == 'error' else 'did not run'}: "
+            f"plugin {o.id}: {o.detail}"
+            if o.status == "ok"
+            else f"mandatory plugin {o.id} {'failed' if o.status == 'error' else 'did not run'}: "
             f"{o.detail}"
             for o in evaluation.plugin_run.outcomes
             if o.unfinished
@@ -715,6 +718,17 @@ def _limitations(run: ScanRun, config: Config, seconds: float) -> list[str]:
             f"The {o.id} plugin was skipped: {o.detail}."
             for o in evaluation.plugin_run.outcomes
             if o.status == "skipped"
+        )
+        notes.extend(
+            f"Not all findings of the {o.id} plugin are listed: {o.detail}."
+            for o in evaluation.plugin_run.outcomes
+            if o.status == "ok" and o.detail and not o.unfinished
+        )
+        # A mandatory one is among the reasons why the scan is incomplete.
+        notes.extend(
+            f"The {o.id} plugin failed, so its check was not made: {o.detail}."
+            for o in evaluation.plugin_run.outcomes
+            if o.status == "error" and not o.mandatory
         )
     return notes
 

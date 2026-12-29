@@ -160,7 +160,8 @@
       "mandatory": true,
       "status": "finding",
       "duration_ms": 0,
-      "error": null
+      "error": null,
+      "sha256": null
     },
     {
       "id": "code-behaviour",
@@ -168,7 +169,8 @@
       "mandatory": true,
       "status": "finding",
       "duration_ms": 0,
-      "error": null
+      "error": null,
+      "sha256": null
     },
     {
       "id": "typosquat",
@@ -176,7 +178,8 @@
       "mandatory": false,
       "status": "no_finding",
       "duration_ms": 0,
-      "error": null
+      "error": null,
+      "sha256": null
     },
     {
       "id": "metadata-anomaly",
@@ -184,7 +187,8 @@
       "mandatory": false,
       "status": "finding",
       "duration_ms": 0,
-      "error": null
+      "error": null,
+      "sha256": null
     }
   ],
   "findings": [
