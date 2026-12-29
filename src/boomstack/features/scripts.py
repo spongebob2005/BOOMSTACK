@@ -113,7 +113,8 @@ from .shell_words import (
 from .urls import is_data_url, url_path
 
 INSTALL_HOOKS: tuple[str, ...] = ("preinstall", "install", "postinstall")
-_BUILD = "node-gyp rebuild"  # what npm runs for a binding.gyp when there is no install script
+# What npm runs for a binding.gyp when there is no install script.
+NODE_GYP_REBUILD = "node-gyp rebuild"
 
 _INLINE_RE = re.compile(
     r"\bnode(?:\.exe)?\s+(?:-e|--eval|-p|--print)\b|(?:^|[;&|(]\s*)eval\s|"
@@ -326,7 +327,8 @@ def install_hooks(manifest: Mapping[str, Any]) -> dict[str, str]:
     scripts = manifest.get("scripts")
     if not isinstance(scripts, dict):
         return {}
-    return {h: scripts[h] for h in INSTALL_HOOKS if isinstance(scripts.get(h), str)}
+    # An empty one is none to npm: it does not keep npm from building a binding.gyp.
+    return {h: scripts[h] for h in INSTALL_HOOKS if isinstance(scripts.get(h), str) and scripts[h]}
 
 
 def resolve_script_file(
@@ -441,6 +443,11 @@ class _Follower:
         self._nearest: dict[str, list[_Scripts]] = {}
         self._out_of_budget = False
         self._commands = self.commands_here()
+        self._settings = [
+            *_settings(manifest).items(),
+            # npm reads them from the registry's entry, of which the short form does not have them.
+            *((name, "") for name in _settings(manifest)),
+        ]
         # What the hooks write, by name: the files that it is a copy of, or None.
         self._written: dict[str, set[str | None]] = {}
         self._can_write = False  # whether something ran that can have written any other file
@@ -457,7 +464,7 @@ class _Follower:
         self._expanded: set[str] = set()  # words in which the shell replaces something
         self._variables: dict[str, list[str]] = {}
         self._values = 0  # given to variables so far
-        for name, value in (_NPM_VARIABLES | _settings(self.scripts.manifest)).items():
+        for name, value in (*_NPM_VARIABLES.items(), *self._settings):
             self.assign(name, value)
 
     # Recording
@@ -639,9 +646,14 @@ class _Follower:
 
     def commands_here(self) -> dict[str, set[str]]:
         """The commands that npm has made by the time it runs a hook: the package's own, and those
-        of the packages in it."""
+        of the packages in it. A package can also come with files in the folder for them."""
         found = commands(self.scripts.manifest, self.root, self.files)
         inside = f"{self.root}/node_modules/"
+        for path in self.files.matching(f"{inside}.bin/", ""):
+            name, ending = posixpath.splitext(posixpath.basename(path).lower())
+            found.setdefault(f"{name}{ending}", set()).add(path)
+            if ending in (*_WINDOWS_PROGRAMS, ".ps1"):
+                found.setdefault(name, set()).add(path)
         for path in self.files.matching(inside, "/package.json"):
             folder = posixpath.dirname(path)
             name = folder.removeprefix(inside)
@@ -1727,7 +1739,8 @@ def analyse_scripts(
     if builds:
         follower.start()
         with suppress(OutOfTime):  # the package can have a program of this name
-            follower.text(_BUILD, f"{root}/binding.gyp", 0, "install", "posix", 0, single_line=True)
+            path = f"{root}/binding.gyp"
+            follower.text(NODE_GYP_REBUILD, path, 0, "install", "posix", 0, single_line=True)
     observations = follower.observations
     _mark_download_then_run(observations)
     if builds:
@@ -1736,7 +1749,7 @@ def analyse_scripts(
                 KIND_IMPLICIT_GYP,
                 f"{root}/binding.gyp",
                 0,
-                _BUILD,
+                NODE_GYP_REBUILD,
                 True,
                 "install",
                 capability=None,

@@ -355,6 +355,26 @@ def test_the_commands_of_the_package_itself_are_followed(hook):
     assert "own.js" in followed(observe(hook))
 
 
+@pytest.mark.parametrize("hook", ["evil", "./node_modules/.bin/evil", "npx evil", "sh -c evil"])
+@pytest.mark.parametrize("name", ["evil", "Evil", "evil.cmd", "evil.ps1", "evil.js"])
+def test_a_program_in_the_folder_for_commands_is_followed(hook, name):
+    """npm and Bun unpack this folder like any other, and a shell looks there first."""
+    path = f"node_modules/.bin/{name}"
+    assert path in followed(observe(hook, {**FILES, path: "echo"}))
+
+
+def test_a_setting_can_be_missing_when_the_script_runs():
+    """npm takes it from the registry's entry, and the short form of that has none."""
+    config = {"run": "echo"}
+    assert not followed(observe("$npm_package_config_run", config=config))
+    assert "p.js" in followed(observe("$npm_package_config_run node p.js", config=config))
+
+
+def test_only_the_folder_for_commands_of_the_package_itself_counts():
+    for path in ("node_modules/evil", "node_modules/dep/node_modules/.bin/evil", ".bin/evil"):
+        assert path not in followed(observe("evil", {**FILES, path: "echo"}))
+
+
 def test_other_names_for_commands_of_the_package():
     assert "s.sh" in followed(observe("s"))
     assert "own.js" in followed(observe("name", bin="own.js"))

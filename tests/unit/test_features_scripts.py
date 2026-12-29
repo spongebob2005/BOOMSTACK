@@ -146,6 +146,13 @@ def test_binding_gyp_without_install_hooks_is_an_implicit_hook():
     assert KIND_IMPLICIT_GYP not in kinds({"install": "node-gyp rebuild"}, gyp=True)
 
 
+@pytest.mark.parametrize("hook", ["install", "preinstall"])
+def test_an_empty_script_does_not_hide_that_npm_builds(hook):
+    # To npm, an empty script is none, so it still runs node-gyp.
+    assert kinds({hook: ""}, gyp=True) == kinds({}, gyp=True)
+    assert KIND_HOOK not in kinds({hook: ""})
+
+
 def test_hook_line_points_at_the_last_scripts_entry():
     text = (
         '{\n  "description": "\\"postinstall\\": x",\n'
