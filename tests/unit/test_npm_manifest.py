@@ -192,6 +192,12 @@ def test_another_address_is_not_taken_for_a_repository_on_github(address):
     assert not found.wanted.startswith("github:")
 
 
+@pytest.mark.parametrize("wanted", ["npm:other@^1", "npm:@scope/other@1.0.0", "NPM:other@1"])
+def test_the_name_of_an_alias_is_no_password(wanted):
+    (found,) = dependencies_of({"dependencies": {"a": wanted}})
+    assert found.wanted == wanted
+
+
 def test_a_password_in_an_address_is_not_kept():
     (found,) = dependencies_of({"dependencies": {"a": "https://me:secret@example.com/a.tgz"}})
     assert found.wanted == "https://***@example.com/a.tgz"
