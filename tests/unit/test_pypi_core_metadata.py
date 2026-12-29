@@ -11,7 +11,7 @@ from boomstack.ecosystems.pypi.target import PythonTarget
 from boomstack.ecosystems.pypi.wheel import read_wheel
 from boomstack.models import Severity
 from tests.fixtures.build_fixtures import Member, make_tgz
-from tests.fixtures.zip_builder import ZipMember, make_zip
+from tests.fixtures.zip_builder import ZipMember, make_wheel_archive, make_zip
 
 TARGET = PythonTarget.of("CPython 3.12.2 on win-amd64", (3, 12, 2), [Tag("py3", "none", "any")])
 PLAIN = "Metadata-Version: 2.1\nName: demo-pkg\nVersion: 1.0\n"
@@ -26,12 +26,13 @@ def resolution(kind: str, version: str = "1.0") -> Resolution:
 
 def check_wheel(config, metadata: str | bytes, folder: str = FOLDER, version: str = "1.0"):
     data = metadata if isinstance(metadata, bytes) else metadata.encode()
-    archive = make_zip(
+    archive = make_wheel_archive(
+        folder,
         [
             ZipMember("demo.py", b"A = 1\n"),
             ZipMember(f"{folder}/METADATA", data),
             ZipMember(f"{folder}/WHEEL", b"Wheel-Version: 1.0\n"),
-        ]
+        ],
     )
     contents = read_wheel(archive, config.limits)
     found = read_core_metadata(contents, "wheel")

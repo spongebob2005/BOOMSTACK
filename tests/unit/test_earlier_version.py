@@ -123,8 +123,7 @@ def metadata(version, *requirements):
 def two_versions(old=OLD, old_data=None, **changes):
     """``changes`` go into the entry of the old file."""
     old_data = wheel(metadata("1.0", "a>=1")) if old_data is None else old_data
-    # The helper calls the folder demo-1.0.dist-info, which another version may not have.
-    new_data = wheel(metadata("2.0", "a>=1", "b")).replace(b"demo-1.0.dist", b"demo-2.0.dist")
+    new_data = wheel(metadata("2.0", "a>=1", "b"), version="2.0")
     fetcher = serve_pypi("demo", {old: old_data, NEW: new_data})
     url = "https://pypi.org/simple/demo/"
     page = json.loads(fetcher.responses[url])

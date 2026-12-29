@@ -5,9 +5,13 @@ Python's ``zipfile`` writes only well-formed archives. All contents are harmless
 
 from __future__ import annotations
 
+import base64
+import csv
+import hashlib
+import io
 import struct
 import zlib
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
 STORED, DEFLATED = 0, 8
@@ -39,6 +43,28 @@ class ZipMember:
     offset: int | None = None  # where the directory looks for it; nothing is written there
     # What the header before the data says, where it differs from the directory.
     local: dict[str, object] = field(default_factory=dict)
+
+
+def make_wheel_archive(folder: str, members: Sequence[ZipMember]) -> bytes:
+    """The members and, in the ``.dist-info`` folder, a RECORD that fits them."""
+    rows = [
+        (member.name, f"sha256={encoded_hash(member.data)}", len(member.data))
+        for member in members
+        if not member.name.endswith("/")
+    ]
+    record = record_of([*rows, (f"{folder}/RECORD", "", "")])
+    return make_zip([*members, ZipMember(f"{folder}/RECORD", record)])
+
+
+def record_of(rows: Iterable[Sequence[object]]) -> bytes:
+    text = io.StringIO()
+    csv.writer(text, lineterminator="\n").writerows(rows)
+    return text.getvalue().encode()
+
+
+def encoded_hash(data: bytes, kind: str = "sha256") -> str:
+    digest = hashlib.new(kind, data).digest()
+    return base64.urlsafe_b64encode(digest).decode().rstrip("=")
 
 
 def _raw(name: str | bytes) -> bytes:

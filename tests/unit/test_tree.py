@@ -23,7 +23,7 @@ from tests.conftest import FakeFetcher, StaticAdvisories, serve_pypi
 from tests.fixtures.pip_environment import make_wheel
 from tests.fixtures.python_packages import TARGET, file_url
 from tests.fixtures.work import FatalFetcher
-from tests.fixtures.zip_builder import ZipMember, make_zip
+from tests.fixtures.zip_builder import ZipMember, make_wheel_archive
 
 NOW = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
 ASKED = AskedPip(parse_spec("app"), TARGET)
@@ -136,13 +136,14 @@ def test_the_time_a_scan_has_covers_the_analysis(config, monkeypatch):
 
 
 def test_a_dependency_is_judged_like_a_package_that_was_asked_for(config):
-    hostile = make_zip(
+    hostile = make_wheel_archive(
+        "last-1.0.dist-info",
         [
             ZipMember("last.pth", b"import last_start\n"),
             ZipMember("last_start.py", DOWNLOADS_AND_RUNS),
             ZipMember("last-1.0.dist-info/METADATA", b"Name: last\nVersion: 1.0\n"),
             ZipMember("last-1.0.dist-info/WHEEL", b"Wheel-Version: 1.0\n"),
-        ]
+        ],
     )
     wheels = WHEELS | {"last": hostile}
     scans = scan(config, plan_of(wheels), index_with(wheels))

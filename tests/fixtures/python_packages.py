@@ -17,7 +17,7 @@ from packaging.tags import Tag
 from boomstack.ecosystems.pypi.target import PythonTarget
 
 from .build_fixtures import Member, make_tgz
-from .zip_builder import ZipMember, make_zip
+from .zip_builder import ZipMember, make_wheel_archive, make_zip
 
 TARGET = PythonTarget.of("CPython 3.12.2 on win-amd64", (3, 12, 2), [Tag("py3", "none", "any")])
 METADATA = "Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n"
@@ -30,14 +30,16 @@ def _bytes(content: str | bytes) -> bytes:
     return content.encode() if isinstance(content, str) else content
 
 
-def wheel(metadata: str = METADATA, files: Files | None = None) -> bytes:
+def wheel(metadata: str = METADATA, files: Files | None = None, version: str = "1.0") -> bytes:
     files = {"demo.py": "ANSWER = 42\n"} if files is None else files
-    return make_zip(
+    folder = f"demo-{version}.dist-info"
+    return make_wheel_archive(
+        folder,
         [
             *(ZipMember(path, _bytes(content)) for path, content in files.items()),
-            ZipMember("demo-1.0.dist-info/METADATA", metadata.encode()),
-            ZipMember("demo-1.0.dist-info/WHEEL", b"Wheel-Version: 1.0\n"),
-        ]
+            ZipMember(f"{folder}/METADATA", metadata.encode()),
+            ZipMember(f"{folder}/WHEEL", b"Wheel-Version: 1.0\n"),
+        ],
     )
 
 

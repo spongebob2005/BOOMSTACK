@@ -39,7 +39,7 @@ from tests.conftest import REGISTRY, FakeFetcher, StaticAdvisories, packument, s
 from tests.fixtures.build_fixtures import build
 from tests.fixtures.pip_environment import make_wheel
 from tests.fixtures.python_packages import TARGET, file_url
-from tests.fixtures.zip_builder import ZipMember, make_zip
+from tests.fixtures.zip_builder import ZipMember, make_wheel_archive
 
 SAMPLE_PATH = Path("samples/report-v1.sample.json")
 TREE_SAMPLE_PATH = Path("samples/report-v1.tree.sample.json")
@@ -87,7 +87,8 @@ def sample_report() -> dict[str, Any]:
 
 def _wheel_with_startup_code(name: str) -> bytes:
     folder = f"{name}-1.0.dist-info"
-    return make_zip(
+    return make_wheel_archive(
+        folder,
         [
             ZipMember(f"{name}.pth", f"import {name}_start\n".encode()),
             ZipMember(
@@ -97,7 +98,7 @@ def _wheel_with_startup_code(name: str) -> bytes:
             ),
             ZipMember(f"{folder}/METADATA", f"Name: {name}\nVersion: 1.0\n".encode()),
             ZipMember(f"{folder}/WHEEL", b"Wheel-Version: 1.0\n"),
-        ]
+        ],
     )
 
 
