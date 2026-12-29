@@ -146,10 +146,12 @@ def test_builtin_plugins_are_listed_in_order():
         "install-hooks",
         "code-behaviour",
         "manifest-integrity",
+        "dependency-risk",
         "typosquat",
         "metadata-anomaly",
+        "provenance",
     ]
-    assert [p.mandatory for p in plugins] == [True, True, True, False, False]
+    assert [p.mandatory for p in plugins] == [True] * 4 + [False] * 3
 
 
 # install-hooks

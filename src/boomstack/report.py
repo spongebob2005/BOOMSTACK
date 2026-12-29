@@ -720,7 +720,7 @@ def _limitations(run: ScanRun, config: Config, seconds: float) -> list[str]:
             if o.status == "skipped"
         )
         notes.extend(
-            f"Not all findings of the {o.id} plugin are listed: {o.detail}."
+            f"What the {o.id} plugin reports is not complete: {o.detail}."
             for o in evaluation.plugin_run.outcomes
             if o.status == "ok" and o.detail and not o.unfinished
         )

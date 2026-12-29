@@ -102,7 +102,8 @@ def test_a_dependency_that_only_one_of_the_two_names(config, package_manager, fi
     assert evidence["location"] == "versions.1.0.0.dependencies.x"
     assert shown in evidence["excerpt"]
     assert report["risk"]["complete"]
-    assert report["decision"]["action"] == "warn"
+    # That the file does not show it, and that it is not from the registry, are two signs.
+    assert report["decision"]["action"] == ("block" if "192.0.2.1" in shown else "warn")
 
 
 def test_a_package_that_the_registry_describes_as_it_is(config):

@@ -90,7 +90,7 @@ def test_every_signal_for_python_has_a_fixture(scan):
         *("hooks.network_fetch", "hooks.remote_exec", "hooks.inline_eval"),
         *("hooks.encoded_payload", "hooks.sensitive_path", "hooks.reads_secrets"),
         *("hooks.ip_literal", "hooks.runs_external"),
-        *("deps.remote_address", "deps.repository_address", "code.received_code"),
+        "code.received_code",
     }
     signals = {
         *code_behaviour._SIGNALS,

@@ -107,6 +107,7 @@ def _packaged(
         version=versions[0],
         dependencies=dependencies_of(metadata.requires_dist, deadline),
         sha256=hashlib.sha256(raw).hexdigest(),
+        is_before_build=not folder.endswith(DIST_INFO),
     )
     # A field can be repeated, and tools differ in which one counts. These only say what is
     # different: with the dependencies in each, thousands of them would hold up the scan.

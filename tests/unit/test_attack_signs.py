@@ -22,8 +22,9 @@ from boomstack.features.py_ast import analyse_python
 from boomstack.features.schema import Capability
 from boomstack.features.scripts import analyse_scripts
 from boomstack.models import Severity
+from boomstack.plugins.base import run_plugins
 from boomstack.plugins.builtin.code_behaviour import CodeBehaviourPlugin
-from boomstack.plugins.builtin.install_hooks import InstallHooksPlugin
+from boomstack.plugins.builtin.dependency_risk import DependencyRiskPlugin
 from tests.fixtures.build_fixtures import Member, make_tgz, manifest
 from tests.unit.test_plugins import context, signals
 
@@ -322,9 +323,13 @@ def test_findings(config, source, signal):
 # Dependencies
 
 
+def about_dependencies(ctx):
+    return signals(run_plugins([DependencyRiskPlugin()], ctx).findings)
+
+
 def dependency(config, address, section="dependencies"):
     ctx = npm(config, **{section: {"left": "^1.0.0", "right": address}})
-    found = signals(InstallHooksPlugin().analyse(ctx))
+    found = about_dependencies(ctx)
     return found.get("deps.remote_address") or found.get("deps.repository_address")
 
 
@@ -403,14 +408,14 @@ def test_an_address_in_an_odd_spelling(config, address):
 
 def test_many_repositories_do_not_hide_a_web_address(config):
     wanted = {f"r{n}": "github:a/b" for n in range(500)} | {"last": "https://example.org/x.tgz"}
-    found = signals(InstallHooksPlugin().analyse(npm(config, dependencies=wanted)))
+    found = about_dependencies(npm(config, dependencies=wanted))
     assert {"deps.remote_address", "deps.repository_address"} <= set(found)
 
 
 def test_a_bundled_package_can_ask_for_an_address_too(config):
     inner = manifest("inner", dependencies={"x": "https://example.org/x.tgz"})
     ctx = npm(config, Member("package/node_modules/inner/package.json", inner))
-    found = signals(InstallHooksPlugin().analyse(ctx))["deps.remote_address"]
+    found = about_dependencies(ctx)["deps.remote_address"]
     assert found.evidence[0].location.startswith("package/node_modules/inner/package.json")
 
 

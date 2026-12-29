@@ -209,6 +209,10 @@ class Manifest:
     commands: Mapping[str, str] | None = None  # the file that each one runs, by name
     settings: Mapping[str, str] | None = None  # that install scripts can ask for
     sha256: str | None = None  # of the document that installers read
+    # Whether it says that the package has a lockfile for its own dependencies.
+    brings_lockfile: bool | None = None
+    # Whether a build, which a scan does not run, decides what the dependencies are in the end.
+    is_before_build: bool = False
 
     def __post_init__(self) -> None:
         for name in ("install_scripts", "commands", "settings"):

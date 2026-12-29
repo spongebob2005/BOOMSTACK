@@ -19,11 +19,11 @@
     "version": "1.0",
     "registry": "https://pypi.org",
     "tarball_url": "https://files.pythonhosted.org/packages/sample_app-1.0-py3-none-any.whl",
-    "integrity": "sha256-eUlQhpUfePlhZlUIV3l2rzj16OHgV/QDhRYwjOzMBqA=",
+    "integrity": "sha256-XX+IchplGvMmjjmAyiEj0wWo1n9ciDnlhqjbGlS3sEM=",
     "integrity_source": "registry",
     "integrity_verified": true,
-    "sha256": "79495086951f78f961665508577976af38f5e8e1e057f4038516308ceccc06a0",
-    "size_bytes": 663,
+    "sha256": "5d7f88721a651af3268e3980ca2123d305a8d67f5c8839e586a8db1a54b7b043",
+    "size_bytes": 938,
     "file_count": 4
   },
   "stages": [
@@ -53,7 +53,7 @@
       "label": "Acquisition",
       "status": "ok",
       "duration_ms": 0,
-      "detail": "663 bytes downloaded; 4 files read in memory, nothing written to disk"
+      "detail": "938 bytes downloaded; 4 files read in memory, nothing written to disk"
     },
     {
       "id": "integrity",
@@ -74,7 +74,7 @@
       "label": "Plugins",
       "status": "ok",
       "duration_ms": 0,
-      "detail": "5 ran, 0 skipped, 0 failed; 2 findings"
+      "detail": "6 ran, 1 skipped, 0 failed; 2 findings"
     },
     {
       "id": "rules",
@@ -149,6 +149,15 @@
       "sha256": null
     },
     {
+      "id": "dependency-risk",
+      "version": "0.1.0",
+      "mandatory": true,
+      "status": "no_finding",
+      "duration_ms": 0,
+      "error": null,
+      "sha256": null
+    },
+    {
       "id": "typosquat",
       "version": "0.1.0",
       "mandatory": false,
@@ -162,6 +171,15 @@
       "version": "0.1.0",
       "mandatory": false,
       "status": "finding",
+      "duration_ms": 0,
+      "error": null,
+      "sha256": null
+    },
+    {
+      "id": "provenance",
+      "version": "0.1.0",
+      "mandatory": false,
+      "status": "skipped",
       "duration_ms": 0,
       "error": null,
       "sha256": null
@@ -268,7 +286,8 @@
     "Packages that are used, but were installed before, were not scanned: sample-old.",
     "Not everything was checked in: sample-gone@1.0.",
     "Nothing was installed: scan only downloads and reads the package.",
-    "Only sample_app-1.0-py3-none-any.whl was checked, the file that pip 26.3 chose for CPython 3.12.2 on win-amd64. Other files of version 1.0, for other systems or Python versions, can differ."
+    "Only sample_app-1.0-py3-none-any.whl was checked, the file that pip 26.3 chose for CPython 3.12.2 on win-amd64. Other files of version 1.0, for other systems or Python versions, can differ.",
+    "The provenance plugin was skipped: the registry does not say whether there is a build record."
   ],
   "exit_code": 4,
   "duration_ms": 0,
@@ -277,9 +296,9 @@
       "name": "sample-start",
       "version": "1.0",
       "tarball_url": "https://files.pythonhosted.org/packages/sample_start-1.0-py3-none-any.whl",
-      "integrity": "sha256-cJ6XnlJwVL8xXFce3hqnY0TO/E8oe27O0/NEY0PPMqs=",
+      "integrity": "sha256-90/LUYmXephKUyhD5+TKoO57a9yIGUHPVR+swuFKSCM=",
       "integrity_verified": true,
-      "sha256": "709e979e527054bf315c571ede1aa76344cefc4f287b6eced3f3446343cf32ab",
+      "sha256": "f74fcb5189977a984a532843e7e4caa0ee7b6bdc881941cf551facc2e14a4823",
       "decision": {
         "action": "block",
         "rule_id": "block-critical",
@@ -405,7 +424,8 @@
       ],
       "findings_total": 7,
       "limitations": [
-        "Only sample_start-1.0-py3-none-any.whl was checked, the file that pip 26.3 chose for CPython 3.12.2 on win-amd64. Other files of version 1.0, for other systems or Python versions, can differ."
+        "Only sample_start-1.0-py3-none-any.whl was checked, the file that pip 26.3 chose for CPython 3.12.2 on win-amd64. Other files of version 1.0, for other systems or Python versions, can differ.",
+        "The provenance plugin was skipped: the registry does not say whether there is a build record."
       ],
       "duration_ms": 0
     },
@@ -413,7 +433,7 @@
       "name": "sample-gone",
       "version": "1.0",
       "tarball_url": "https://files.pythonhosted.org/packages/sample_gone-1.0-py3-none-any.whl",
-      "integrity": "sha256-wRWqcmmlnJO8LKcklWYSLkUCYJIyF4NkwQFFVb06Y2o=",
+      "integrity": "sha256-SuJb5zsI3x3alZp9TkQsaD8JIIbIMk/XALzO80ijqk4=",
       "integrity_verified": false,
       "sha256": null,
       "decision": {
@@ -470,9 +490,9 @@
       "name": "sample-fine",
       "version": "1.0",
       "tarball_url": "https://files.pythonhosted.org/packages/sample_fine-1.0-py3-none-any.whl",
-      "integrity": "sha256-Y1gniAZacxvMEVhBvePbOrOSsqYBcfzViHFnHGIGbWc=",
+      "integrity": "sha256-tDQ1Nk1d6FclOVR9McMzbarfi2Z3NEuQHDTh3pFX0hU=",
       "integrity_verified": true,
-      "sha256": "63582788065a731bcc115841bde3db3ab392b2a60171fcd58871671c62066d67",
+      "sha256": "b43435364d5de8572539547d31c3336daadf8b6677344b901c34e1de9157d215",
       "decision": {
         "action": "allow",
         "rule_id": "default",
@@ -516,7 +536,8 @@
       ],
       "findings_total": 2,
       "limitations": [
-        "Only sample_fine-1.0-py3-none-any.whl was checked, the file that pip 26.3 chose for CPython 3.12.2 on win-amd64. Other files of version 1.0, for other systems or Python versions, can differ."
+        "Only sample_fine-1.0-py3-none-any.whl was checked, the file that pip 26.3 chose for CPython 3.12.2 on win-amd64. Other files of version 1.0, for other systems or Python versions, can differ.",
+        "The provenance plugin was skipped: the registry does not say whether there is a build record."
       ],
       "duration_ms": 0
     }

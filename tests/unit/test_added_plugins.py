@@ -582,7 +582,9 @@ def test_the_report_says_that_not_all_findings_are_listed(run, tmp_path, benign)
     report = json.loads(result.stdout)
     assert report["risk"]["complete"]
     assert report["risk"]["family_scores"]["x_my_check"] == pytest.approx(0.44)
-    assert any("Not all findings of the my-check plugin" in n for n in report["limitations"])
+    assert any(
+        "What the my-check plugin reports is not complete" in n for n in report["limitations"]
+    )
 
 
 def test_there_is_no_scan_with_a_plugin_that_was_changed(run, tmp_path, benign, plugin_folder):

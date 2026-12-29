@@ -159,8 +159,13 @@ def _metadata_of(data: bytes) -> bytes | None:
         return None
 
 
-def serve_pypi(name: str, files: dict[str, bytes], **fields) -> FakeFetcher:
-    """A fetcher that serves a project page and its files; ``fields`` override every entry."""
+def serve_pypi(
+    name: str, files: dict[str, bytes], each: dict[str, dict] | None = None, **fields
+) -> FakeFetcher:
+    """A fetcher that serves a project page and its files.
+
+    ``fields`` override every entry, and ``each`` those of one file.
+    """
     separate = {filename: _metadata_of(data) for filename, data in files.items()}
     listed = {
         filename: {
@@ -168,6 +173,7 @@ def serve_pypi(name: str, files: dict[str, bytes], **fields) -> FakeFetcher:
             "core-metadata": separate[filename] is not None
             and {"sha256": hashlib.sha256(separate[filename]).hexdigest()},
             **fields,
+            **(each or {}).get(filename, {}),
         }
         for filename, data in files.items()
     }

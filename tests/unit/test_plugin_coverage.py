@@ -15,7 +15,7 @@ from boomstack.policy.engine import load_policy
 from boomstack.scan import run_scan
 from tests.conftest import REGISTRY, FakeFetcher, serve, serve_pypi
 from tests.fixtures.build_fixtures import build
-from tests.fixtures.python_packages import TARGET, WHEEL, WHEEL_NAME, wheel
+from tests.fixtures.python_packages import METADATA, TARGET, WHEEL, WHEEL_NAME, wheel
 
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
 BENIGN = "bs-fixture-benign"
@@ -28,6 +28,16 @@ def from_npm(name: str, fixture: str, **entry) -> FakeFetcher:
     document = json.loads(fetcher.responses[address])
     document["time"] = {"created": "2026-12-08T12:00:00.000Z", "1.0.0": "2026-12-08T12:00:00.000Z"}
     document["versions"]["1.0.0"].update(entry)
+    fetcher.responses[address] = json.dumps(document).encode()
+    return fetcher
+
+
+def without_the_record_of_the_one_before() -> FakeFetcher:
+    fetcher = from_npm(BENIGN, BENIGN)
+    address = f"{REGISTRY}/{BENIGN}"
+    document = json.loads(fetcher.responses[address])
+    recorded = {"dist": {"attestations": {"provenance": {"predicateType": "x"}}}}
+    document["versions"]["0.9.0"] = {"name": BENIGN, "version": "0.9.0", **recorded}
     fetcher.responses[address] = json.dumps(document).encode()
     return fetcher
 
@@ -66,6 +76,34 @@ CASES: dict[tuple[str, str], tuple[str, Callable[[], FakeFetcher], str]] = {
         "demo",
         lambda: from_pypi("demo", WHEEL, **{"core-metadata": {"sha256": "0" * 64}}),
         "manifest.metadata_differs",
+    ),
+    ("dependency-risk", "npm"): (
+        BENIGN,
+        lambda: from_npm(BENIGN, BENIGN, dependencies={"x": "https://192.0.2.1/x.tgz"}),
+        "deps.remote_address",
+    ),
+    ("dependency-risk", "pypi"): (
+        "demo",
+        lambda: from_pypi("demo", wheel(f"{METADATA}Requires-Dist: x @ https://192.0.2.1/x\n")),
+        "deps.remote_address",
+    ),
+    ("provenance", "npm"): (
+        BENIGN,
+        lambda: without_the_record_of_the_one_before(),
+        "provenance.missing",
+    ),
+    ("provenance", "pypi"): (
+        "demo",
+        lambda: serve_pypi(
+            "demo",
+            {WHEEL_NAME: WHEEL, WHEEL_NAME.replace("1.0", "0.9"): wheel(version="0.9")},
+            each={WHEEL_NAME: {"provenance": None, "upload-time": "2026-02-01T00:00:00Z"}},
+            **{
+                "provenance": "https://pypi.org/integrity/x",
+                "upload-time": "2026-01-01T00:00:00Z",
+            },
+        ),
+        "provenance.missing",
     ),
     ("typosquat", "npm"): (
         "expresz",

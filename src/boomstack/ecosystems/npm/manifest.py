@@ -129,6 +129,7 @@ def _translate(
             for name, value in _object(document.get("config")).items()
             if isinstance(value, str)
         },
+        brings_lockfile=bool(document.get("_hasShrinkwrap")),
     )
 
 
