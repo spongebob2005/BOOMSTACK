@@ -38,28 +38,32 @@ def main() -> None:
     # Written by the process that started this one, from records of its own.
     source, plugin_id, timeout_s, context = pickle.load(sys.stdin.buffer)  # noqa: S301
     faulthandler.dump_traceback_later(timeout_s + _ORPHAN_S, exit=True, file=nowhere)
-    answer = json.dumps(run_source(source, plugin_id, context)).encode("ascii")
+    answer = run_source(source, plugin_id, context).encode("ascii")
     with os.fdopen(answer_to, "wb") as out:
         out.write(answer)
     os._exit(0)  # without waiting for threads that the plugin left behind
 
 
-def run_source(source: bytes, plugin_id: str, context: AnalysisContext) -> dict[str, Any]:
+def run_source(source: bytes, plugin_id: str, context: AnalysisContext) -> str:
+    """The answer of the plugin as JSON, or what went wrong."""
     try:
         module = ModuleType(_MODULE)
         sys.modules[_MODULE] = module  # where dataclasses and the like look for it
         exec(compile(source, f"{plugin_id}.py", "exec"), module.__dict__)  # noqa: S102
         produced = module.Plugin().analyse(context)
         findings, alike, others = _strongest(produced)
-        return {
-            "findings": [_as_json(item) for item in findings],
-            "more_alike": alike,
-            "more_others": others,
-        }
+        # In here, because a finding can hold values that JSON has no form for.
+        return json.dumps(
+            {
+                "findings": [_as_json(item) for item in findings],
+                "more_alike": alike,
+                "more_others": others,
+            }
+        )
     except SkipPlugin as exc:
-        return {"skipped": _short(str(exc))}
+        return json.dumps({"skipped": _short(str(exc))})
     except BaseException as exc:  # noqa: BLE001 - also sys.exit(), which would look like an answer
-        return {"error": _short(f"{type(exc).__name__}: {exc}")}
+        return json.dumps({"error": _short(f"{type(exc).__name__}: {exc}")})
 
 
 def _strongest(produced: Iterable[Any]) -> tuple[list[PluginFinding], int, int]:
@@ -102,12 +106,23 @@ def _short(value: Any) -> Any:
 
 
 def _as_json(item: PluginFinding) -> dict[str, Any]:
+    evidence = item.evidence[:MAX_EVIDENCE]
     return {
-        "signal_id": item.signal_id,
+        "signal_id": _plain("signal_id", item.signal_id),
         "severity": item.severity,
-        "confidence": item.confidence,
-        "evidence": [[e.kind, _short(e.location), e.excerpt] for e in item.evidence[:MAX_EVIDENCE]],
-        "explanation": _short(item.explanation),
-        "in_script": item.in_script,
-        "at_start": item.at_start,
+        "confidence": _plain("confidence", item.confidence),
+        "evidence": [
+            [_plain(name, _short(getattr(e, name))) for name in ("kind", "location", "excerpt")]
+            for e in evidence
+        ],
+        "explanation": _plain("explanation", _short(item.explanation)),
+        "in_script": _plain("in_script", item.in_script),
+        "at_start": _plain("at_start", item.at_start),
     }
+
+
+def _plain(name: str, value: Any) -> Any:
+    """``value``, if JSON has a form for it. What it may be is checked where the answer is read."""
+    if value is None or isinstance(value, str | int | float):
+        return value
+    raise TypeError(f"{name} has to be a plain value, got {value!r}")

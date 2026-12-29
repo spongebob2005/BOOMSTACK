@@ -218,6 +218,39 @@ def test_a_value_that_makes_no_sense_is_refused(tmp_path, context, name, value):
     assert run.findings == ()
 
 
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("confidence", "Decimal('0.5')"),
+        ("explanation", "Decimal('0.5')"),
+        ("signal_id", "b'x_my_check.seen'"),
+        ("in_script", "{1}"),
+    ],
+)
+def test_a_value_that_json_cannot_hold_is_named(tmp_path, context, name, value):
+    body = f"""
+from decimal import Decimal
+item = {FOUND}
+object.__setattr__(item, {name!r}, {value})
+yield item
+"""
+    run, result = outcome(plugin(tmp_path, body), context)
+    assert result.status == "error"
+    assert f"{name} has to be a plain value, got {value}" in result.detail
+    assert run.findings == ()
+
+
+def test_evidence_that_json_cannot_hold_is_named(tmp_path, context):
+    body = f"""
+from pathlib import PurePosixPath
+item = {FOUND}
+object.__setattr__(item.evidence[0], "location", PurePosixPath("a.js"))
+yield item
+"""
+    _, result = outcome(plugin(tmp_path, body), context)
+    assert "location has to be a plain value, got PurePosixPath('a.js')" in result.detail
+
+
 def test_what_it_prints_does_not_reach_the_answer(tmp_path, context, capfd):
     body = f"""
 import os, sys
