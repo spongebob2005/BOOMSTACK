@@ -61,6 +61,7 @@ What `context` holds:
 |---|---|
 | `identity` | `name`, `version`, `ecosystem`, `registry` |
 | `contents.files` | Every file: `path`, `size`, `text` (None if it was not read as text), `is_binary` |
+| `contents.file_list` | For a wheel, which files do not fit its own list of them: `altered`, `unlisted`, `missing`. None for npm packages and source distributions |
 | `extraction.observations` | What the analysis saw in the code: `capability`, `path`, `line`, `excerpt`, `in_script` |
 | `extraction.script_files` | The paths of code that runs at the installation |
 | `extraction.manifest` | The `package.json` of an npm package |

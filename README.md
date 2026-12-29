@@ -54,6 +54,7 @@ decision as a strong hint, not a guarantee.
 | npm package scan with Allow / Warn / Block | Available |
 | Known-malicious lookup in OSV for the exact version, before download | Available; a cached answer is used when OSV cannot be reached |
 | Check that the package file and its entry in the registry name the same dependencies, install scripts and commands | Available for npm and Bun; for PyPI, that a wheel has the metadata that PyPI shows |
+| Check every file of a wheel against `RECORD`, the list of files that it comes with | Available; pip and PyPI do not compare the hashes. npm packages have no such list |
 | Typosquatting check against 430 popular npm names and 597 popular PyPI names | Available |
 | Install gate for npm (every package scanned, scripts disabled, pinned by hash) | Available |
 | Scan (`--pm bun`) and install gate for Bun, the same as for npm | Available; also reads the TypeScript and JSX files in a package, which Bun runs |

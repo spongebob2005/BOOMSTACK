@@ -167,6 +167,14 @@ and the commands from the index, pip reads the metadata from there, and people r
 both documents the form that they have after that. Install scripts, commands and settings that only the index names
 are also followed into the files, like those of the `package.json`.
 
+A wheel also has a list of its own files with their hashes, `RECORD`. The
+[standard](https://packaging.python.org/en/latest/specifications/binary-distribution-format/) asks installers to
+refuse a wheel that does not fit it, but [pip does not check](https://github.com/pypa/pip/issues/4705), and PyPI
+only compares the names. `ecosystems/pypi/record.py` reads every file to its end for that, also the large binaries
+of which the analysis sees only the start, and `ArchiveContents.file_list` says what does not fit. That finds a wheel
+that was changed after it was built. It does not find one that was built to do harm, whose list is right. All of
+torch (519 MB) takes about five seconds.
+
 What is new in a version is seen by comparing it with an earlier one (`ecosystems/earlier.py`). That is the
 highest lower version that was out at least three days before, if there is one, so that two releases in a row do not
 hide what the first one added. PyPI does not list dependencies, so for that a scan asks for the metadata of one

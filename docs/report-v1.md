@@ -281,7 +281,8 @@ text above leaves a choice:
   Python it was chosen for. Additional findings, all info and not scored unless noted: `release.yanked`
   (withdrawn from PyPI), `manifest.identity_mismatch` (high: the file names another project or version),
   `manifest.python_unsupported` (the file asks for another Python than the index says), `manifest.missing`
-  (no metadata; high if pip could not install the file at all) and `archive.unsupported` (a format that is
+  (no metadata; high if pip could not install the file at all), `manifest.invalid` (high: metadata that pip
+  refuses, because it is not UTF-8) and `archive.unsupported` (a format that is
   not read). All but the first leave the scan incomplete.
 - **What runs in a Python package.** `hooks.*` findings are about the build: `hooks.runs_python` (info, since
   nearly every source distribution has a `setup.py`), `hooks.runs_native` (medium),
@@ -353,6 +354,14 @@ text above leaves a choice:
   compare. `manifest.copies_differ` (high) is a file that describes the package more than once and not in the same
   way; this is also checked for a local file. An install script that only the index names is analysed like the
   others: its evidence has the kind `metadata` and the place in the index (`versions.1.0.0`).
+- **A wheel does not fit its own list of files.** `RECORD` in a wheel names every file and its hash.
+  `manifest.files_altered` is a file with another hash, `manifest.files_unlisted` one that the list does not
+  name with a sha256 or stronger, and `manifest.files_missing` a name in the list without a file. All three are high,
+  also for a local wheel, and `evidence` names the first five files. pip installs such a wheel without a word. What
+  the list names is deleted when pip removes or updates the package, also files of other packages, so a name without a
+  file is more than a mistake in a list. A few old wheels of well-known projects have such a list, too. A wheel without
+  `RECORD` is a `manifest.missing`, and one that pip cannot read, because of its encoding or an empty line, a
+  `manifest.invalid` (both high, and the scan is incomplete).
 - **Compiled binaries.** All of a package are one `archive.binary_file` finding (info), whose `explanation`
   has their number and whose `evidence` names the first five.
 - **Which files are analysed.** For npm, every `.js`, `.cjs` and `.mjs` file, and under any name the files that
