@@ -179,6 +179,13 @@ What is new in a version is seen by comparing it with an earlier one (`ecosystem
 highest lower version that was out at least three days before, if there is one, so that two releases in a row do not
 hide what the first one added. PyPI does not list dependencies, so for that a scan asks for the metadata of one
 older wheel. If it does not get it, `EarlierVersion.problem` says why, and the scan is as complete as without it.
+Two plugins use it: `dependency-risk` for what the version newly depends on, and `provenance` for a signed build
+record that the earlier version had and this one lacks.
+
+A package on npm can also bring a lockfile, `npm-shrinkwrap.json`. If its entry in the registry says so, npm up to
+version 11 installs what the lockfile names, whatever the `package.json` asks for. `ecosystems/npm/lockfile.py` reads
+it, and `dependency-risk` reports a package in it that takes the place of another. An install through the gate does
+not rely on this: it scans every package of npm's own plan, which already follows the lockfile.
 
 `code-behaviour` judges capabilities, and the kinds for Python files whose code could not be read.
 `install-hooks` judges the kinds that describe what runs without being asked for: the `script.*` kinds, and

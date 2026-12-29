@@ -328,9 +328,23 @@ text above leaves a choice:
   with an encoded command. `code.received_code` (npm only): `eval` or `Function` with a part of some data, such
   as `eval(response.data)`. The first three are searched for in strings and install scripts, not in comments. An
   address or a command that the code puts together while it runs is not found.
-- **Dependencies from an address (npm).** `deps.remote_address` (high) is an entry of `dependencies` or
-  `optionalDependencies` that is any place on the web, and `deps.repository_address` (medium) one in a source
-  repository. Nothing at the address is fetched or analysed. A user name or password in it is shown as `***`.
+- **Dependencies from an address.** `deps.remote_address` (high) is a dependency from any place on the web, and
+  `deps.repository_address` (medium) one from a source repository. For npm these are entries of `dependencies` or
+  `optionalDependencies`, also if only the registry's entry or a lockfile in the package names them. Nothing at the
+  address is fetched or analysed. A user name or password in it is shown as `***`.
+- **New dependencies.** `deps.added` names packages that the version before this one did not depend on, without those
+  on the list of popular names and those of the same npm scope. It is medium if only the third number of the version
+  changed, otherwise low. `deps.lookalike_name` is a dependency with nearly the name of a popular package: high or
+  medium if it is new, and low if no earlier version is known. The earlier version is the highest lower one that was
+  out at least three days before. If its dependencies are not known, `limitations` says so.
+- **A lockfile in an npm package.** `deps.brings_lockfile` (low) is a lockfile that npm up to version 11 follows when
+  it installs the package, and `deps.lockfile_replaces` (high) one that puts another package under the name of a
+  dependency. A package in the lockfile that nothing asks for is not reported on its own. An install scans every
+  package that npm plans, also those.
+- **A build record is missing.** npm and PyPI can show a signed record of how a file was built. `provenance.missing`
+  (medium) means that the version before this one has one and this version has none, and
+  `provenance.missing_for_file` (medium) that other files of the same version have one. Only the presence is
+  checked, not the signature or whom it names. So no finding does not mean that a record is right.
 - **Code from the network.** `code.remote_code` (high, critical if the code runs by itself) covers a download
   that the same file runs, on whichever line, as Python code or as a command, and a command that downloads
   something and runs it in a file of another build tool or in a script that the build starts. A download that
