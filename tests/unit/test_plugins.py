@@ -7,10 +7,11 @@ from tools.build_popular_pypi import last_month, select
 
 from boomstack.acquisition.unpack import read_archive
 from boomstack.ecosystems.npm.history import package_history
+from boomstack.ecosystems.npm.manifest import read_manifests
 from boomstack.ecosystems.pypi.spec import canonical_name, is_valid_name
 from boomstack.features.npm_extract import extract
 from boomstack.features.schema import KIND_SCRIPT_NETWORK, Capability, Observation
-from boomstack.models import PackageIdentity, PluginFinding, Severity
+from boomstack.models import Manifests, PackageIdentity, PluginFinding, Severity
 from boomstack.plugins.base import AnalysisContext, SkipPlugin, make_finding, run_plugins
 from boomstack.plugins.builtin.code_behaviour import CodeBehaviourPlugin
 from boomstack.plugins.builtin.install_hooks import InstallHooksPlugin
@@ -27,7 +28,11 @@ def context(config, data=None, *, name="bs-fixture-benign", version="1.0.0", pac
     contents = read_archive(data or build("bs-fixture-benign"), config.limits)
     identity = PackageIdentity("npm", name, version, REGISTRY)
     history = package_history(packument, version) if packument is not None else None
-    return AnalysisContext(identity, contents, extract(contents, config.limits), history, NOW)
+    # The registry says the same as the file, unless a test says otherwise.
+    packaged = read_manifests(contents, None).packaged
+    manifests = Manifests(packaged[-1] if packaged else None, packaged)
+    extraction = extract(contents, config.limits)
+    return AnalysisContext(identity, contents, extraction, history, NOW, manifests)
 
 
 def signals(findings):
@@ -140,10 +145,11 @@ def test_builtin_plugins_are_listed_in_order():
     assert [p.id for p in plugins] == [
         "install-hooks",
         "code-behaviour",
+        "manifest-integrity",
         "typosquat",
         "metadata-anomaly",
     ]
-    assert [p.mandatory for p in plugins] == [True, True, False, False]
+    assert [p.mandatory for p in plugins] == [True, True, True, False, False]
 
 
 # install-hooks

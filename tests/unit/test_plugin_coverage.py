@@ -57,6 +57,16 @@ CASES: dict[tuple[str, str], tuple[str, Callable[[], FakeFetcher], str]] = {
         lambda: from_pypi("demo", wheel(files={"demo.py": "import os\nos.system('echo hi')\n"})),
         "exec.child_process",
     ),
+    ("manifest-integrity", "npm"): (
+        BENIGN,
+        lambda: from_npm(BENIGN, BENIGN, dependencies={"hidden": "^1.0.0"}),
+        "manifest.dependencies_differ",
+    ),
+    ("manifest-integrity", "pypi"): (
+        "demo",
+        lambda: from_pypi("demo", WHEEL, **{"core-metadata": {"sha256": "0" * 64}}),
+        "manifest.metadata_differs",
+    ),
     ("typosquat", "npm"): (
         "expresz",
         lambda: from_npm("expresz", BENIGN),

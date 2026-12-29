@@ -5,6 +5,7 @@ from __future__ import annotations
 from .base import Plugin
 from .builtin.code_behaviour import CodeBehaviourPlugin
 from .builtin.install_hooks import InstallHooksPlugin
+from .builtin.manifest_integrity import ManifestIntegrityPlugin
 from .builtin.metadata_anomaly import MetadataAnomalyPlugin
 from .builtin.typosquat import TyposquatPlugin
 
@@ -13,6 +14,7 @@ def builtin_plugins() -> list[Plugin]:
     return [
         InstallHooksPlugin(),
         CodeBehaviourPlugin(),
+        ManifestIntegrityPlugin(),
         TyposquatPlugin(),
         MetadataAnomalyPlugin(),
     ]

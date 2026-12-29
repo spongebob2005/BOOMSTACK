@@ -10,7 +10,7 @@ import json
 from datetime import UTC, datetime
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from boomstack.acquisition.acquire import acquire_registry
@@ -32,8 +32,10 @@ from boomstack.plugins.base import AnalysisContext, run_plugins
 from boomstack.plugins.builtin.metadata_anomaly import MetadataAnomalyPlugin
 from boomstack.plugins.registry import builtin_plugins
 from boomstack.policy.engine import PolicyError, load_policy
+from boomstack.report import build_report, dump_report
+from boomstack.scan import run_scan
 from boomstack.untrusted import MAX_JSON_DEPTH, parse_json
-from tests.conftest import REGISTRY, FakeFetcher
+from tests.conftest import REGISTRY, FakeFetcher, serve
 from tests.fixtures.build_fixtures import Member, build, make_tgz
 from tests.strategies import FUZZ, json_values
 
@@ -207,6 +209,78 @@ def test_scan_of_arbitrary_package_text_ends_in_a_decision(scripts, code):
     context = AnalysisContext(identity, contents, extract(contents, CONFIG.limits), None, NOW)
     run = run_plugins(builtin_plugins(), context)
     assert all(o.status != "error" for o in run.outcomes), run.outcomes
+
+
+def manifest_like():
+    """The fields of a package.json that installers act on, some in forms that npm takes too."""
+    names = st.sampled_from(["a", "@s/b", "../npm", "constructor", "\ud800", ""])
+    values = st.sampled_from(["^1", "u/r#x", "git@github.com:u/r", "bin/a", "node a.js", "\ud800"])
+    tables = (
+        st.dictionaries(names, values | json_values, max_size=3)
+        | st.lists(values, max_size=3)
+        | values
+        | json_values
+    )
+    fields = ["dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta"]
+    scripts = st.dictionaries(st.sampled_from(["preinstall", "install", "test"]), values)
+    return st.fixed_dictionaries(
+        {},
+        optional={
+            **dict.fromkeys([*fields, "bin", "gypfile"], tables),
+            "scripts": scripts | json_values,
+            "directories": st.fixed_dictionaries({"bin": values | json_values}) | json_values,
+        },
+    )
+
+
+ADDED = {
+    "dependencies": {"added": "1"},
+    "optionalDependencies": {"added": "u/r"},
+    "peerDependencies": {"added": "*"},
+    "scripts": {"postinstall": "node added.js"},
+    "bin": {"added": "added.js"},
+}
+
+
+@settings(FUZZ, max_examples=150)  # each one is a whole scan
+@given(
+    file=manifest_like(),
+    entry=st.none() | manifest_like(),
+    added=st.none() | st.sampled_from(sorted(ADDED)),
+    package_manager=st.sampled_from(["npm", "bun"]),
+)
+def test_what_only_the_registry_names_is_always_reported(file, entry, added, package_manager):
+    identity = {"name": "p", "version": "1.0.0"}
+    data = make_tgz([Member("package/package.json", json.dumps({**identity, **file}).encode())])
+    fetcher = serve("p", {"1.0.0": data})
+    document = json.loads(fetcher.responses[f"{REGISTRY}/p"])
+    listed = document["versions"]["1.0.0"]
+    if entry is not None:
+        document["versions"]["1.0.0"] = listed = {**identity, **entry, "dist": listed["dist"]}
+    if added is not None:
+        old = listed.get(added)
+        listed[added] = {**(old if isinstance(old, dict) else {}), **ADDED[added]}
+        # npm then does not install or create it either.
+        listed.pop("peerDependenciesMeta", None)
+    fetcher.responses[f"{REGISTRY}/p"] = json.dumps(document).encode()
+
+    run = run_scan(
+        "p",
+        CONFIG,
+        load_policy(),
+        "developer",
+        package_manager=package_manager,
+        fetcher=fetcher,
+        now=NOW,
+    )
+    assessment = run.evaluation.assessment
+    assert all(o.status != "error" for o in run.evaluation.plugin_run.outcomes)
+    found = [f for f in assessment.findings if f.plugin_id == "manifest-integrity"]
+    if added is not None:
+        assert found
+    elif entry is None:
+        assert not found
+    dump_report(build_report(run, CONFIG, load_policy())).encode()
 
 
 targets = st.recursive(

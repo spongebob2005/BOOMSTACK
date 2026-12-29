@@ -263,7 +263,8 @@ def test_a_scan_that_ran_out_of_time_says_so(config, tmp_path, monkeypatch):
 
     unread, _ = report_after(0)
     assert unread["risk"]["incomplete_reasons"] == [
-        "the time limit was reached while reading the archive"
+        "the time limit was reached while reading the archive",
+        "mandatory plugin manifest-integrity did not run: no manifest in the file could be read",
     ]
     unanalysed, _ = report_after(checks - 1)
     assert unanalysed["risk"]["incomplete_reasons"] == [
