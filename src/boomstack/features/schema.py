@@ -88,6 +88,7 @@ class Capability(StrEnum):
     CREDENTIALS = "credentials"  # name a place where logins or keys are kept, or what prints them
     SECRET_VARIABLE = "secret_variable"  # noqa: S105  # name one that holds a token or a password
     ALL_VARIABLES = "all_variables"  # gather all environment variables, whatever they hold
+    PUBLISH = "publish"  # upload a package or a repository
     AUTOSTART = "autostart"  # name a place whose contents a shell, the system or a tool runs
     AGENT_SETTINGS = "agent_settings"  # name what tells an AI assistant what to do
 
@@ -173,6 +174,7 @@ KIND_PY_PAYLOAD = "py.encoded_payload"  # detail = the encoding and what is in i
 KIND_PY_REMOTE_CODE = "py.remote_code"  # detail = what runs it
 KIND_PY_REMOTE_COMMAND = "py.remote_command"
 KIND_PY_FETCH_COMMAND = "py.fetch_command"  # a shell command that uses the network
+KIND_PY_PUBLISH_COMMAND = "py.publish_command"  # one that uploads a package or a repository
 KIND_PY_AT_START = "py.at_start"  # makes Python run code whenever it starts; detail = how
 KIND_PY_BUILD_DOWNLOAD = "py.build_download"  # detail = what the build fetches, with the address
 KIND_PY_COMPILED = "py.compiled"  # Python runs it; detail = what is odd about its source

@@ -36,6 +36,7 @@ _SENDS = (
     Capability.REMOTE_CODE,
     Capability.RECEIVED_CODE,
     Capability.NETWORK,
+    Capability.PUBLISH,
 )
 
 
@@ -175,7 +176,11 @@ class SecretExfiltrationPlugin:
         }
         reported: set[tuple[str, str]] = set()
         for runs in (_AT_INSTALL, _AT_START, _AT_IMPORT, _WHEN_USED):
-            chosen = [o for o in observations if runs.includes(o)]
+            chosen = [
+                o
+                for o in observations
+                if runs.includes(o) and (runs.by_itself or o.capability is not Capability.PUBLISH)
+            ]
             can_run = {path for path, when in starts_programs if when is runs}
             files = _by_file(chosen, runs, can_run)
             if runs is _AT_IMPORT:
@@ -294,8 +299,9 @@ def _by_file(
         if path not in files:
             files[path] = _Seen(path, script)
         # For code that somebody has to call, it is not known what it will do.
-        is_idle = observation.kind == KIND_PY_IMPORT or (
-            observation.kind == KIND_PY_FETCH_COMMAND and path not in starts_programs
+        is_idle = observation.capability in _SENDS and (
+            observation.kind == KIND_PY_IMPORT
+            or (observation.kind == KIND_PY_FETCH_COMMAND and path not in starts_programs)
         )
         if is_idle and runs is not _WHEN_USED:
             files[path].prepares = files[path].prepares or observation

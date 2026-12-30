@@ -284,7 +284,7 @@ def test_deeply_nested_shell_commands_do_not_recurse_without_bound():
     observe({"postinstall": command}, JS)  # must return, not raise RecursionError
 
 
-_PIECES = [*"ab=/$-\"' \t\r\n\x0b\xa0;&|<>()", '\\"', "\\'", "\\ "]
+_PIECES = [*"ab=/$-\"' \t\r\x0b\xa0;&|<>()", '\\"', "\\'", "\\ "]
 
 
 @given(st.lists(st.sampled_from(_PIECES), max_size=40).map("".join))
@@ -299,6 +299,16 @@ def test_commands_are_split_as_shlex_splits_them(command):
         assert lex(command) == [re.sub("[\"']", "", word) for word in words]
     else:
         assert lex(command) == expected
+
+
+@given(st.lists(st.sampled_from([*_PIECES, "'a\nb'", '"\n"']), max_size=40).map("".join))
+def test_the_end_of_a_line_ends_a_command(command):
+    try:
+        shlex.split(command, posix=True)
+    except ValueError:  # a quote or a backslash that goes on in the next line
+        return
+    assert lex(f"{command}\n{command}") == [*lex(command), ";", *lex(command)]
+    assert lex(f"{command} \\\n {command}") == lex(f"{command}   {command}")
 
 
 def test_other_backslashes_can_be_a_part_of_a_path_and_stay():

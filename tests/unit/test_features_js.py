@@ -146,6 +146,7 @@ def test_every_capability_is_recognised_in_javascript():
 
     known = {*js_ast._MODULE_CAPABILITIES.values(), *js_ast._KIND_CAPABILITIES.values()}
     only_python = {Capability.REMOTE_COMMAND, Capability.STARTUP_FILE}
+    only_python |= {Capability.PUBLISH}  # JavaScript that starts such a command uses the network
     assert known == set(Capability) - only_python
 
 
