@@ -12,10 +12,10 @@ Nothing was installed, built or run.
 
 | | Allow | Warn | Block |
 |---|---|---|---|
-| npm: the 430 names of the built-in list of popular packages | 423 | 7 | 0 |
-| npm: 95 known packages with an install script (9 of them are also in the first row) | 37 | 53 | 5 |
+| npm: the 430 names of the built-in list of popular packages | 422 | 8 | 0 |
+| npm: 95 known packages with an install script (9 of them are also in the first row) | 36 | 54 | 5 |
 | PyPI: the first 240 names of the built-in list of popular projects | 235 | 5 | 0 |
-| PyPI: 87 source distributions | 36 | 40 | 11 |
+| PyPI: 94 source distributions | 40 | 41 | 13 |
 
 The source distributions are no average either: many were chosen because an earlier version of the scanner had
 warned about them. `install pip` never uses one. They are scanned if a project has no wheel for the Python in
@@ -29,6 +29,7 @@ something gets a warning, whoever wrote it. That is true of most honest ones too
 | Decision | Packages | What is reported |
 |---|---|---|
 | Warn | `esbuild`, `cypress`, `node-sass`, and among the packages with an install script also `@swc/core`, `bun`, `deno`, `pnpm`, `yarn`, `lefthook`, `chromedriver` and others | The script starts programs, or downloads the build for the system |
+| Warn | `canvas` and other packages with native code, such as `java`, `lzma-native` and `node-rdkafka` | npm builds them with `node-gyp`, and their `binding.gyp` starts scripts of the package. `node-rdkafka` also downloads libraries for Windows, without checking the certificate of the server |
 | Warn | `aws-sdk`, `core-js` | The script only prints a message. It counts together with ordinary signs in the rest of the code |
 | Warn | `next`, `@prisma/client` | Incomplete scan: more JavaScript than the scanner reads (60 MB, `max_code_total_mb`) |
 | Block | `nx` | Its install script loads much of the tool, with code that is registered as text when it runs (`install_hook_runs_obfuscated_js`) |
@@ -63,7 +64,7 @@ Of the source distributions, these are blocked:
 | Source distribution | What is reported |
 |---|---|
 | `huggingface-hub`, `snowflake-connector-python` | The build reads the project's description, which tells people to install a tool with `curl ... \| sh`. The scanner cannot tell that nothing runs this text |
-| `future`, `gsutil`, `salt`, `twisted`, `litellm` | The build imports the package, or can, and with it code that uses the network and goes through all environment variables or names places with logins (`install_or_startup_sends_secrets`) |
+| `future`, `gsutil`, `salt`, `twisted`, `litellm`, `newrelic`, `wandb` | The build imports the package, or can, and with it code that uses the network and goes through all environment variables or names places with logins (`install_or_startup_sends_secrets`) |
 | `gevent`, `versioneer` | The build can reach a file that has an encoded text and runs strings as code (`build_runs_hidden_code`). For `versioneer` this is a packed copy of the tool itself |
 | `pycrypto` | Several signs that add up. Some of its code is for Python 2 and could only be searched for patterns |
 | `ansible` | More files than the scanner reads, and examples in the documentation with an address that collects what is sent to it (`net.capture_address`) |

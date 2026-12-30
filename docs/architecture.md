@@ -194,6 +194,12 @@ itself. The list of places and variables that hold secrets is in `features/known
 the `py.*` kinds for start-up files and for what an install puts in place. Features use `kind`, because
 their published definitions are about JavaScript; a Python scan has none.
 
+An install script is followed through every language that it can lead to. `features/scripts.py` reads the commands of
+shells, Makefiles and other scripts. It gets those of a `binding.gyp` from `features/gyp.py`, which reads the file as
+the Python expression that it is, and those that JavaScript starts from `features/js_ast.py`. Python files go through
+the same analysis as a package from PyPI. `features/sending.py` says for all of them whether a command sends
+something, by the program that it runs.
+
 ## Plugins that a user adds
 
 `boomstack plugin add` puts a check of the user's own beside the built-in ones; [plugins.md](plugins.md) says
