@@ -1,27 +1,76 @@
-# Real packages from PyPI
+# Real packages from npm and PyPI
 
-> **Not an evaluation.** The packages below were chosen by hand because many projects use them, and
-> several rules were corrected while looking at their results. The counts say what these files look like
-> to the scanner. They are not a detection rate, precision or false-positive rate, and other packages can
-> give other results. The weights and thresholds are uncalibrated placeholders.
+> **Not an evaluation.** The packages below were chosen because many projects use them, and several rules
+> were corrected while looking at their results. The counts say what these files look like to the scanner.
+> They are not a detection rate, precision or false-positive rate, and other packages can give other
+> results. The weights and thresholds are uncalibrated placeholders. [Accuracy of the package
+> scanner](evaluation.md) has measured rates, for an earlier state of the checks.
 
-## Single files
-
-On 25 December 2026, the code of 278 files of 140 widely used projects was analysed: 140 wheels and 138
-source distributions, each the newest at the time. Nothing was installed, built or run. The table counts
-the decision that the default policy gives for what is in the file. The lookups that need the network
-(known-malicious versions, the project's history) were left out.
+On 30 December 2026 the newest version of each package was scanned with the default policy, on Windows with
+Python 3.12. The history of the project was looked at, the lookup of known malicious versions was left out.
+Nothing was installed, built or run.
 
 | | Allow | Warn | Block |
 |---|---|---|---|
-| Wheels | 137 | 3 | 0 |
-| Source distributions | 112 | 26 | 0 |
+| npm: the 430 names of the built-in list of popular packages | 423 | 7 | 0 |
+| npm: 95 known packages with an install script (9 of them are also in the first row) | 37 | 53 | 5 |
+| PyPI: the first 240 names of the built-in list of popular projects | 235 | 5 | 0 |
+| PyPI: 87 source distributions | 36 | 40 | 11 |
 
-No file made the scanner fail. The three wheels are `coverage`, `setuptools` and `twisted`. Source
-distributions warn more often for two reasons: building one runs its code, and most of them bring their
-tests, which contain what tests need, such as broken files and archives.
+The source distributions are no average either: many were chosen because an earlier version of the scanner had
+warned about them. `install pip` never uses one. They are scanned if a project has no wheel for the Python in
+use, or if you name such a file.
+
+## npm
+
+An install script is the usual way in for malicious npm packages, so one that starts programs or downloads
+something gets a warning, whoever wrote it. That is true of most honest ones too:
+
+| Decision | Packages | What is reported |
+|---|---|---|
+| Warn | `esbuild`, `cypress`, `node-sass`, and among the packages with an install script also `@swc/core`, `bun`, `deno`, `pnpm`, `yarn`, `lefthook`, `chromedriver` and others | The script starts programs, or downloads the build for the system |
+| Warn | `aws-sdk`, `core-js` | The script only prints a message. It counts together with ordinary signs in the rest of the code |
+| Warn | `next`, `@prisma/client` | Incomplete scan: more JavaScript than the scanner reads (60 MB, `max_code_total_mb`) |
+| Block | `nx` | Its install script loads much of the tool, with code that is registered as text when it runs (`install_hook_runs_obfuscated_js`) |
+| Block | `snyk` | Its install script loads bundled libraries that build functions from text, by the same rule. Its entry in the registry also names dependencies that the file does not (`manifest.dependencies_differ`), which is true |
+| Block | `netlify-cli` | Its install script loads the whole tool. One file has a list of files that an upload leaves out, such as `.git-credentials`, and uses the network (`install_or_startup_sends_secrets`) |
+| Block | `gatsby`, `gatsby-cli` | An install script that can use the network, a new publisher and a new dependency at the same time. Each is true, and together they pass the threshold |
+
+The blocked packages are not known to be malicious. The rules stay as they are, because an exception for "a
+list of files to leave out" or "a tool that loads itself" is easy to copy for an attacker. After reading the
+reasons, a team can waive a signal for one exact version with an
+[exception in a policy file](../README.md#packages-in-a-policy-file).
+
+Install scripts are only a risk if they run. `boomstack install` never runs them, for any package.
+
+## PyPI
+
+| File | Score | What is reported |
+|---|---|---|
+| `coverage`, `setuptools` | 0.66 | A `.pth` file, see [below](#why-harmless-packages-get-a-warning) |
+| `numpy` | 0.60 | A test with stored pickles, see [below](#installs-with-everything-they-add) |
+| `execnet` | 0.59 | It runs code that it receives, which is its purpose |
+| `uvloop` (no wheel for Windows, so its source distribution) | 0.69 | The build runs shell scripts that cannot be followed, and one file is too large to read |
+
+Code that uses secrets as soon as it is imported is a warning (`secrets.at_import`). `databricks-sdk`, `s3cmd`,
+`skypilot` and `wandb` get it, because they look for a login or collect the environment variables when they are
+loaded. That is what they are for, and it looks the same in a package that steals. So do `web3`, which names the
+folder of an Ethereum client, and the source distribution of `gradio`, for a test with the address that gives
+cloud machines their keys.
+
+Of the source distributions, these are blocked:
+
+| Source distribution | What is reported |
+|---|---|
+| `huggingface-hub`, `snowflake-connector-python` | The build reads the project's description, which tells people to install a tool with `curl ... \| sh`. The scanner cannot tell that nothing runs this text |
+| `future`, `gsutil`, `salt`, `twisted`, `litellm` | The build imports the package, or can, and with it code that uses the network and goes through all environment variables or names places with logins (`install_or_startup_sends_secrets`) |
+| `gevent`, `versioneer` | The build can reach a file that has an encoded text and runs strings as code (`build_runs_hidden_code`). For `versioneer` this is a packed copy of the tool itself |
+| `pycrypto` | Several signs that add up. Some of its code is for Python 2 and could only be searched for patterns |
+| `ansible` | More files than the scanner reads, and examples in the documentation with an address that collects what is sent to it (`net.capture_address`) |
 
 ## Installs with everything they add
+
+This part and the next are from 25 and 26 December 2026, with an earlier state of the checks.
 
 `install pip` scans every package that pip would add, and one Warn holds up the whole install. On
 26 December 2026, pip 26.3 was asked what each of the 200 most downloaded projects on PyPI adds to an empty
@@ -51,7 +100,7 @@ waive the signal (here `obf.base64_payload`) for that one version with an
 
 ## Why harmless packages get a warning
 
-None of these packages is known to be malicious. A warning here is either a false alarm or a true
+The table is about source distributions, unless it says otherwise. None of these packages is known to be malicious. A warning here is either a false alarm or a true
 statement about something harmless, and the scanner cannot tell which.
 
 | What is reported | Packages | What it is |
