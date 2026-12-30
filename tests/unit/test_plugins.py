@@ -145,13 +145,14 @@ def test_builtin_plugins_are_listed_in_order():
     assert [p.id for p in plugins] == [
         "install-hooks",
         "code-behaviour",
+        "secret-exfiltration",
         "manifest-integrity",
         "dependency-risk",
         "typosquat",
         "metadata-anomaly",
         "provenance",
     ]
-    assert [p.mandatory for p in plugins] == [True] * 4 + [False] * 3
+    assert [p.mandatory for p in plugins] == [True] * 5 + [False] * 3
 
 
 # install-hooks
@@ -235,6 +236,26 @@ def test_code_is_judged_by_capability_whatever_language_it_is_written_in(config)
     (finding,) = CodeBehaviourPlugin().analyse(replace(ctx, extraction=extraction))
     assert (finding.signal_id, finding.severity) == ("exec.child_process", Severity.MEDIUM)
     assert [e.location for e in finding.evidence] == ["demo/setup.py:3"]
+
+
+@pytest.mark.parametrize(
+    "capability",
+    [
+        Capability.SENSITIVE_PATH,
+        Capability.CREDENTIALS,
+        Capability.AUTOSTART,
+        Capability.AGENT_SETTINGS,
+    ],
+)
+def test_every_sensitive_place_is_one_signal(config, capability):
+    ctx = context(config)
+    named = Observation("text.x", "package/a.js", 3, "x", detail="X", capability=capability)
+    # The plugin for install scripts reports what their text shows.
+    in_script = replace(named, kind="script.sensitive_path", path="package/package.json")
+    extraction = replace(ctx.extraction, observations=(named, in_script))
+    (finding,) = CodeBehaviourPlugin().analyse(replace(ctx, extraction=extraction))
+    assert finding.signal_id == "fs.sensitive_path"
+    assert [e.location for e in finding.evidence] == ["package/a.js:3"]
 
 
 def python_findings(ctx, *observations):

@@ -75,7 +75,7 @@
         "label": "Plugins",
         "status": "ok",
         "duration_ms": 0,
-        "detail": "7 ran, 0 skipped, 0 failed; 13 findings"
+        "detail": "8 ran, 0 skipped, 0 failed; 14 findings"
       },
       {
         "id": "rules",
@@ -166,6 +166,15 @@
       },
       {
         "id": "code-behaviour",
+        "version": "0.1.0",
+        "mandatory": true,
+        "status": "finding",
+        "duration_ms": 0,
+        "error": null,
+        "sha256": null
+      },
+      {
+        "id": "secret-exfiltration",
         "version": "0.1.0",
         "mandatory": true,
         "status": "finding",
@@ -312,7 +321,7 @@
         "at_start": false,
         "counted": false,
         "suppressed_by": null,
-        "explanation": "The code names a credential or shell start-up file.",
+        "explanation": "The code names a place with credentials, a start-up file or the settings of an AI assistant.",
         "evidence": [
           {
             "kind": "file",
@@ -443,6 +452,35 @@
       },
       {
         "id": "f10",
+        "plugin_id": "secret-exfiltration",
+        "plugin_version": "0.1.0",
+        "signal_id": "secrets.credentials",
+        "family": "secrets",
+        "group": "capability",
+        "severity": "low",
+        "confidence": 1.0,
+        "weight": 0.1,
+        "contribution": 0.1,
+        "in_script": false,
+        "at_start": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "The code names a place where logins or keys are kept (npm), and can use the network.",
+        "evidence": [
+          {
+            "kind": "file",
+            "location": "package/index.js:10",
+            "excerpt": "const file = '.npmrc';"
+          },
+          {
+            "kind": "file",
+            "location": "package/index.js:2",
+            "excerpt": "const https = require('https');"
+          }
+        ]
+      },
+      {
+        "id": "f11",
         "plugin_id": "code-behaviour",
         "plugin_version": "0.1.0",
         "signal_id": "code.parse_errors",
@@ -466,7 +504,7 @@
         ]
       },
       {
-        "id": "f11",
+        "id": "f12",
         "plugin_id": "code-behaviour",
         "plugin_version": "0.1.0",
         "signal_id": "env.read",
@@ -490,7 +528,7 @@
         ]
       },
       {
-        "id": "f12",
+        "id": "f13",
         "plugin_id": "code-behaviour",
         "plugin_version": "0.1.0",
         "signal_id": "fs.access",
@@ -514,7 +552,7 @@
         ]
       },
       {
-        "id": "f13",
+        "id": "f14",
         "plugin_id": "code-behaviour",
         "plugin_version": "0.1.0",
         "signal_id": "obf.crypto_or_compression",
@@ -615,7 +653,7 @@
     "           features ok > plugins ok > rules ok > ml disabled > risk ok > policy ok >",
     "           install skipped > audit skipped",
     "",
-    "Findings: 13 (3 counted in the score)",
+    "Findings: 14 (3 counted in the score)",
     "  HIGH     obf.identifier_mangling  package/index.js:15",
     "           The code hides the names it uses, or has names that only obfuscators produce.",
     "           > const _0x3f2a = (code) => eval(code);",
@@ -626,7 +664,7 @@
     "           The code can start other programs.",
     "           > const cp = require('child_process');",
     "  LOW      fs.sensitive_path  package/index.js:10  [not counted]",
-    "           The code names a credential or shell start-up file.",
+    "           The code names a place with credentials, a start-up file or the settings of an AI assistant.",
     "           > const file = '.npmrc';",
     "  LOW      net.ip_literal  package/index.js:8  [not counted]",
     "           The code contains a public IP address.",
@@ -643,9 +681,10 @@
     "  LOW      os.fingerprint  package/index.js:7  [not counted]",
     "           The code asks what machine or user it runs on.",
     "           > const host = os.hostname();",
-    "  INFO     code.parse_errors  package/broken.js  [not counted]",
-    "           1 file(s) have syntax that the parser could not follow; they got a pattern search as well, which is less precise.",
-    "  ... and 3 more (use --json for all of them)",
+    "  LOW      secrets.credentials  package/index.js:10  [not counted]",
+    "           The code names a place where logins or keys are kept (npm), and can use the network.",
+    "           > const file = '.npmrc';",
+    "  ... and 4 more (use --json for all of them)",
     "",
     "Top reasons:",
     "  - rule encoded_eval_same_file: a file carries an encoded payload and runs strings as code: package/index.js",

@@ -50,12 +50,14 @@ from ..deadline import NO_DEADLINE, Deadline, OutOfTime
 from .attack_signs import SIGN_CAPABILITIES, attack_signs
 from .entry_points import commands
 from .js_ast import analyse_js, is_relative_specifier
+from .known_places import PLACE_CAPABILITIES, SECRET_VARIABLES, known_places
 from .module_loading import TYPES_CONDITION, ModuleLoading
 from .package_files import TYPESCRIPT_SUFFIXES, PackageFiles
 from .patterns import (
     DOWNLOAD_RE,
     EXEC_SINK_RE,
     base64_tokens,
+    lists_variables,
     public_ipv4_literals,
     sensitive_paths,
     url_hosts,
@@ -75,6 +77,7 @@ from .schema import (
     KIND_SCRIPT_SECRETS,
     KIND_SCRIPT_SENSITIVE_PATH,
     KIND_SCRIPT_URL,
+    Capability,
     Observation,
 )
 from .shell_words import (
@@ -129,9 +132,11 @@ _ENCODED_RE = re.compile(
 _SECRETS_RE = re.compile(
     r"\$\{?[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|AWS_)[A-Z0-9_]*|"
     r"%[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD)[A-Z0-9_]*%|\$env:[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD)|"
-    r"\bprintenv\b|\benv\s*(?:\||>)|\bset\s*\||\bget-childitem\s+env:",
+    r"\bprintenv\b|\benv\s*(?:\||>)|\bset\s*\||\bget-childitem\s+env:|[(`]\s*(?:env|set)\s*[)`]",
     re.IGNORECASE,
 )
+_VARIABLE_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]++")
+_COUNTED_BY_DETAIL = frozenset({Capability.SECRET_VARIABLE, *PLACE_CAPABILITIES.values()})
 
 _EXCERPT_CHARS = 200
 # Per kind and file: enough to show and count a behaviour. A script of 1 MB can hold more than a
@@ -339,23 +344,35 @@ def resolve_script_file(
     return files.resolve(files.inside(root, argument))
 
 
-def _classify(command: str) -> list[tuple[str, str]]:
-    """(kind, detail) pairs for one piece of shell text; detail is empty unless a value is found."""
-    found: list[tuple[str, str]] = []
+def _classify(command: str) -> list[tuple[str, str, Capability | None]]:
+    """What one piece of shell text shows: the kind, a detail and what it means.
+
+    The detail is empty unless a value is found. The meaning is only given where a plugin has to
+    connect this with what other code does.
+    """
+    found: list[tuple[str, str, Capability | None]] = []
     if DOWNLOAD_RE.search(command):
-        found.append((KIND_SCRIPT_NETWORK, ""))
+        found.append((KIND_SCRIPT_NETWORK, "", Capability.NETWORK))
         if EXEC_SINK_RE.search(command):
-            found.append((KIND_SCRIPT_REMOTE_EXEC, ""))
+            found.append((KIND_SCRIPT_REMOTE_EXEC, "", None))
     if _INLINE_RE.search(command):
-        found.append((KIND_SCRIPT_INLINE, ""))
+        found.append((KIND_SCRIPT_INLINE, "", None))
     if _ENCODED_RE.search(command) or base64_tokens(command):
-        found.append((KIND_SCRIPT_ENCODED, ""))
+        found.append((KIND_SCRIPT_ENCODED, "", None))
     if _SECRETS_RE.search(command):
-        found.append((KIND_SCRIPT_SECRETS, ""))
-    found.extend((KIND_SCRIPT_SENSITIVE_PATH, p) for p in sensitive_paths(command)[:1])
-    found.extend((KIND_SCRIPT_IP, a) for a in public_ipv4_literals(command)[:1])
-    found.extend((KIND_SCRIPT_URL, h) for h in url_hosts(command)[:1])
-    found.extend(dict(attack_signs(command)).items())  # each kind once
+        if lists_variables(command):
+            found.append((KIND_SCRIPT_SECRETS, "", Capability.ALL_VARIABLES))
+        names = SECRET_VARIABLES.keys() & _VARIABLE_NAME_RE.findall(command)
+        for name in sorted(names) or [""]:
+            found.append((KIND_SCRIPT_SECRETS, name, Capability.SECRET_VARIABLE))
+    path = Capability.SENSITIVE_PATH
+    found.extend((KIND_SCRIPT_SENSITIVE_PATH, p, path) for p in sensitive_paths(command)[:1])
+    for kind, what in known_places(command):
+        found.append((KIND_SCRIPT_SENSITIVE_PATH, what, PLACE_CAPABILITIES[kind]))
+    found.extend((KIND_SCRIPT_IP, a, None) for a in public_ipv4_literals(command)[:1])
+    found.extend((KIND_SCRIPT_URL, h, None) for h in url_hosts(command)[:1])
+    for kind, detail in dict(attack_signs(command)).items():  # each kind once
+        found.append((kind, detail, SIGN_CAPABILITIES[kind]))
     return found
 
 
@@ -436,7 +453,7 @@ class _Follower:
         self.root = root
         self.scripts = _Scripts(root, manifest, manifest_text, manifest_path)
         self.observations: list[Observation] = []
-        self._counts: Counter[tuple[str, str]] = Counter()
+        self._counts: Counter[tuple[str, str, str]] = Counter()
         self._added: set[tuple[str, str, int, str, str]] = set()
         self._followed: set[str] = set()
         self._reported: set[tuple[str, str, str]] = set()
@@ -471,22 +488,30 @@ class _Follower:
 
     # Recording
 
-    def add(self, kind: str, path: str, line: int, excerpt: str, detail: str) -> None:
+    def add(
+        self,
+        kind: str,
+        path: str,
+        line: int,
+        excerpt: str,
+        detail: str,
+        capability: Capability | None = None,
+    ) -> None:
         excerpt = excerpt.strip()[:_EXCERPT_CHARS]
         key = (kind, path, line, excerpt, detail)
-        if key in self._added or self._counts[kind, path] >= _MAX_OBSERVATIONS:
+        # Each place and variable counts by itself, or many of one could hide the one that matters.
+        counted = (kind, path, detail if capability in _COUNTED_BY_DETAIL else "")
+        if key in self._added or self._counts[counted] >= _MAX_OBSERVATIONS:
             return  # a file is read again when it is run in another folder
         self._added.add(key)
-        self._counts[kind, path] += 1
+        self._counts[counted] += 1
         self.observations.append(
-            Observation(
-                kind, path, line, excerpt, True, detail, capability=SIGN_CAPABILITIES.get(kind)
-            )
+            Observation(kind, path, line, excerpt, True, detail, capability=capability)
         )
 
     def report(self, kind: str, target: str, where: _Where) -> None:
         key = (kind, where.path, target)
-        if key not in self._reported and self._counts[kind, where.path] < _MAX_OBSERVATIONS:
+        if key not in self._reported and self._counts[kind, where.path, ""] < _MAX_OBSERVATIONS:
             self._reported.add(key)
             self.add(kind, where.path, where.line, where.excerpt, target)
 
@@ -758,8 +783,9 @@ class _Follower:
     def command(self, command: str, where: _Where, flavour: str) -> list[tuple[str, str]]:
         """Classify and follow one logical command line; return the here-documents it reads."""
         self.deadline.check()
-        for kind, detail in _classify(command):
-            self.add(kind, where.path, where.line, where.excerpt, detail or where.hook)
+        for kind, detail, capability in _classify(command):
+            detail = detail or where.hook
+            self.add(kind, where.path, where.line, where.excerpt, detail, capability)
         return self.follow(command, where, flavour)
 
     def follow(self, command: str, where: _Where, flavour: str) -> list[tuple[str, str]]:

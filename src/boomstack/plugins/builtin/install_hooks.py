@@ -149,7 +149,8 @@ _SIGNALS: dict[str, tuple[str, Severity, float, str]] = {
         "hooks.sensitive_path",
         Severity.HIGH,
         _PATTERN,
-        "An install script names a credential or shell start-up file.",
+        "An install script names a place with credentials, a start-up file or the settings of an "
+        "AI assistant.",
     ),
     KIND_SCRIPT_SECRETS: (
         "hooks.reads_secrets",

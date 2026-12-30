@@ -9,6 +9,7 @@ from .builtin.install_hooks import InstallHooksPlugin
 from .builtin.manifest_integrity import ManifestIntegrityPlugin
 from .builtin.metadata_anomaly import MetadataAnomalyPlugin
 from .builtin.provenance import ProvenancePlugin
+from .builtin.secret_exfiltration import SecretExfiltrationPlugin
 from .builtin.typosquat import TyposquatPlugin
 
 
@@ -16,6 +17,7 @@ def builtin_plugins() -> list[Plugin]:
     return [
         InstallHooksPlugin(),
         CodeBehaviourPlugin(),
+        SecretExfiltrationPlugin(),
         ManifestIntegrityPlugin(),
         DependencyRiskPlugin(),
         TyposquatPlugin(),

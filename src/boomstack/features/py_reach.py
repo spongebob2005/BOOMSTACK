@@ -7,6 +7,9 @@ A method also needs its class to be used, as ``get`` and ``run`` are the names o
 The answer leans towards more code: a name that only shows at run time stands for everything in the
 module or object it is looked up in. What it can miss are functions that code outside of the package
 finds and calls.
+
+For a library of some size that is nearly all of its code. So for loading a file there is a second
+answer, which leans to the other side and only follows what is plainly called.
 """
 
 from __future__ import annotations
@@ -52,6 +55,8 @@ _MADE_AT_ONCE = frozenset({"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag"})
 _CALLED_BY_PYTHON = frozenset(
     {"find_spec", "find_module", "load_module", "create_module", "exec_module", "write"}
 )
+# Starting an object of a class made from one of these calls its method "run".
+_CALLS_RUN = frozenset({"Thread", "Process", "Timer"})
 _PROPERTIES = frozenset({"property", "cached_property", "getter", "setter", "deleter"})
 # What code can do with a class without using it as such: call an object of it, which "()" in front
 # of its name stands for, or make another class of it. Each runs one method.
@@ -153,13 +158,17 @@ class Reach:
         Looked up from the name, because a file of a large package can load hundreds of others, and
         next to none of them have what one attribute is called.
         """
+        loaded, with_stars = self.loaded_by(number)
+        return chain(loaded.intersection(self._by_name.get(name, ())), with_stars)
+
+    def loaded_by(self, number: int) -> tuple[frozenset[int], tuple[int, ...]]:
+        """The files that this one loads, and those of them that take all names from others."""
         if number not in self._module_numbers:
             paths = self._sources[number].modules
             loaded = frozenset(n for path in paths for n in self._by_path.get(path, ()))
             with_stars = tuple(n for n in loaded if self._sources[n].takes_all)
             self._module_numbers[number] = loaded, with_stars
-        loaded, with_stars = self._module_numbers[number]
-        return chain(loaded.intersection(self._by_name.get(name, ())), with_stars)
+        return self._module_numbers[number]
 
     def _reached_by_stars(self, number: int) -> set[int] | None:
         found: set[int] = set()
@@ -206,7 +215,9 @@ class Reach:
     def run(self, starts: Iterable[Start], *, by_framework: bool = False) -> _Run:
         """The code that runs from ``starts``. With ``by_framework``, something outside of the
         package uses the classes it is given, and can call every method of them."""
-        run = _Run(self, by_framework)
+        return self._follow(_Run(self, by_framework), starts)
+
+    def _follow(self, run: _Run, starts: Iterable[Start]) -> _Run:
         for start in starts:
             for number in self._by_path.get(start.path, ()):
                 run.start(number, start)
@@ -216,6 +227,10 @@ class Reach:
     def on_import(self) -> _Run:
         """The code that runs if every file is loaded."""
         return self.run(Start(source.path) for source in self._sources)
+
+    def called_on_import(self) -> _Run:
+        """The part of it that is plainly called."""
+        return self._follow(_Calls(self), (Start(source.path) for source in self._sources))
 
 
 def _through(prefix: str, given: str) -> str:
@@ -435,7 +450,7 @@ class _Run:
         for name, blocks in found.methods.items():
             is_called = (
                 can_be_called
-                or name in self._attributes
+                or self._is_named(number, name)
                 or (name.startswith("__") and name.endswith("__") and name != "__call__")
                 or name in _CALLED_BY_PYTHON
             )
@@ -445,6 +460,11 @@ class _Run:
                 else:
                     self._methods.setdefault(name, []).append((number, block))
         self._use_bases(number, scope, found)
+
+    def _is_named(self, number: int, name: str) -> bool:
+        """Whether running code uses an attribute that can be this method of a class in the
+        file."""
+        return name in self._attributes
 
     def _is_from_elsewhere(self, number: int, found: Class) -> bool:
         """Whether code outside of the package can call the methods, as it made the base class."""
@@ -469,3 +489,42 @@ class _Run:
         """Each source of which something runs, with its blocks that do."""
         for number, blocks in self._blocks.items():
             yield self._sources[number], blocks
+
+
+class _Calls(_Run):
+    """Only what is called, and not what is just named, or given to a decorator or a class.
+
+    Code can call a function in many ways that this does not see. It is for findings that would be
+    wrong about too many libraries if every function counted that an import could call.
+    """
+
+    def __init__(self, reach: Reach) -> None:
+        super().__init__(reach, by_framework=False)
+        self._callers: dict[str, set[int]] = {}  # by attribute: the files that call it
+
+    def _go_through(self, number: int, block: int) -> None:
+        called = self._sources[number].analysis.outline.called_in(block)
+        self._names += [(number, block, name) for name in called]
+
+    def _attribute(self, number: int, name: str) -> None:
+        callers = self._callers.setdefault(name, set())
+        if number in callers:
+            return
+        callers.add(number)
+        waiting = self._methods.pop(name, [])
+        for method in waiting:
+            if self._knows(number, method[0]):
+                self._add(*method)
+            else:
+                self._methods.setdefault(name, []).append(method)
+        self._follow_in_modules(number, "", name)
+
+    def _knows(self, number: int, other: int) -> bool:
+        """Whether a file can have an object of a class in the other one."""
+        return number == other or other in self._reach.loaded_by(number)[0]
+
+    def _is_named(self, number: int, name: str) -> bool:
+        return any(self._knows(caller, number) for caller in self._callers.get(name, ()))
+
+    def _is_from_elsewhere(self, number: int, found: Class) -> bool:
+        return any(base[-1] in _CALLS_RUN for base in found.bases)

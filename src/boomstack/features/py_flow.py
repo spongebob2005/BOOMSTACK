@@ -6,8 +6,8 @@ once the whole file is read, ``sightings`` says which known names (``py_names``)
 
 The answer leans to one side: a name counts as everything it is bound to anywhere in the file,
 whatever the order, the function or the branch, and attributes count by name whatever the object.
-Not followed are values that pass through functions. If ``os`` is given to one, every
-``x.system`` in the file counts as os.system.
+Not followed are values that pass through functions, except the environment variables. If ``os`` is
+given to one, every ``x.system`` in the file counts as os.system.
 
 What a function gives is not known either, except that it came over the network: whatever is read
 from that did, too. So ``data = urlopen(address).read()`` can be told from other data where a later
@@ -31,6 +31,7 @@ from .py_names import (
     BUILTINS,
     CAPABILITIES,
     CODE_RUNNERS,
+    COMMON_PARTS,
     GETTERS,
     IMPORTERS,
     KNOWN,
@@ -41,6 +42,7 @@ from .py_names import (
     UNREPORTED_MODULES,
     known_name,
     members,
+    reaches_nobody,
     spellings,
 )
 from .schema import Capability
@@ -58,6 +60,8 @@ CALLED_EMPTY = "()"
 ITEM = "[]"
 # Something that was made from the part before it, and is only the same as to where it came from.
 MADE_FROM = "<-"
+# Something that has the part before it in it. Only followed for the environment variables.
+HOLDS = "{...}"
 _RESULTS = frozenset({CALLED, CALLED_EMPTY, ITEM, MADE_FROM})
 # In place of a name: an object that can be any module.
 ANY_MODULE = "*"
@@ -87,6 +91,7 @@ _FETCHED = _CONNECTION << 1
 _ORIGINS = _FETCHER | _CONNECTION | _FETCHED
 _NOT_NAMES = _UNKNOWN | _ORIGINS
 
+_VARIABLES = _BIT["os.environ"] | _BIT["os.environb"]
 _OS = _BIT["os"] | _BIT["posix"] | _BIT["nt"]
 _BUILTINS = _BIT["builtins"]
 _OBJECT = _BIT["builtins.object"]
@@ -106,6 +111,12 @@ _ON_NETWORK = {name for name, found in CAPABILITIES.items() if found is Capabili
 _GIVE_CONNECTION = sum(_BIT[name] for name in _ON_NETWORK & _CONNECTIONS)
 _FETCH = sum(_BIT[name] for name in _ON_NETWORK - _CONNECTIONS)
 _RECEIVES = frozenset({"recv", "recvfrom", "recvmsg", "recv_bytes", "makefile", "read", "readline"})
+# Loading a module of these does nothing yet, so what is taken out of one is followed as well.
+_MATTERS_WHEN_USED = sum(
+    _BIT[name]
+    for name, found in CAPABILITIES.items()
+    if found in (Capability.NETWORK, Capability.PROCESS)
+)
 _LOOSE_CAPABILITIES = frozenset(
     {Capability.PROCESS, Capability.ENVIRONMENT, Capability.SYSTEM_INFO}
 )
@@ -140,6 +151,8 @@ def _step(values: int, part: str) -> int:
     """What one attribute of ``values`` stands for."""
     if part == MADE_FROM:
         return _origin(values, part)
+    if part == HOLDS:
+        return values & _VARIABLES
     result = values & _UNKNOWN | _origin(values, part)
     if part == ITEM:
         # What is reported where it goes into a container is not reported again.
@@ -153,6 +166,10 @@ def _step(values: int, part: str) -> int:
     if part in _ATTRIBUTES:
         for value in _names(values):
             result |= _BIT.get(f"{value}.{part}", 0)
+    if (whole := values & _MATTERS_WHEN_USED) and not reaches_nobody(part):
+        for value in _names(whole):  # requests.get is as good as all of requests
+            if f"{value}.{part}" not in _BIT:
+                result |= _BIT[value]
     return result
 
 
@@ -250,6 +267,7 @@ class Use(Enum):
     CALLED_EMPTY = "called without arguments"
     BOUND = "bound"  # only given another name, which is followed
     ASKED = "asked"  # only compared, or asked about
+    DECLARED = "declared"  # the type of something, or what a class is made from
     KEY = "key"  # the last part is a string in brackets, which can also be the key of any data
 
 
@@ -275,6 +293,7 @@ class NameFlow:
     # over all that were taken out before it.
     _pending: OrderedDict[str, None] = field(default_factory=OrderedDict)
     _uses: dict[tuple[Chain, Use], dict[int, None]] = field(default_factory=dict)
+    _bases: dict[str, dict[Chain, None]] = field(default_factory=dict)  # by class
     _imported: dict[str, dict[int, None]] = field(default_factory=dict)
     _reported: dict[str, dict[int, None]] = field(default_factory=dict)
     # Every import with the rows it is on, to follow it to the other files of the package.
@@ -300,6 +319,40 @@ class NameFlow:
             if value[at] not in _RESULTS:
                 self._flow(value[at], name, value[at + 1 :])
         self._add(name, _fixed(value))
+
+    def hold(self, name: str, value: Chain) -> None:
+        """``name`` is ``value``, or something that has it in it."""
+        value = _plain(value)
+        for at in range(max(len(value) - MAX_PARTS, 0), len(value)):
+            if value[at] not in _RESULTS:
+                self._flow(value[at], name, (*value[at + 1 :], HOLDS))
+        self._add(name, _fixed(value) & _VARIABLES)
+
+    def make_class(self, name: str, base: Chain) -> None:
+        """``name`` is a class made from ``base``. This alone uses no network, but whatever uses
+        the class does if it is one for connections."""
+        self._bases.setdefault(name, {})[base] = None
+
+    def _network_classes(self, deadline: Deadline) -> dict[str, str]:
+        """The classes of this file that are made from one for connections, directly or through
+        others, each with a name from ``CAPABILITIES`` that says from which."""
+        found: dict[str, str] = {}
+        made_from: dict[str, list[str]] = {}
+        for name, bases in in_time(self._bases.items(), deadline):
+            for base in bases:
+                made_from.setdefault(base[0], []).append(name)
+                if name not in found and not _reaches_nobody(base):
+                    known = _ON_NETWORK.intersection(self._leads_to(base, Use.NAMED, 0))
+                    if known:
+                        found[name] = min(known)
+        pending = list(found)
+        while pending:
+            name = pending.pop()
+            for other in made_from.get(name, ()):
+                if other not in found:
+                    found[other] = found[name]
+                    pending.append(other)
+        return found
 
     def _flow(self, source: str, target: str, attributes: Chain) -> None:
         self._flows.setdefault(source, set()).add((target, attributes))
@@ -328,6 +381,10 @@ class NameFlow:
         self.spread(deadline)
         values = _FETCH | _GIVE_CONNECTION | _ORIGINS
         return any(found & values for found in self._values.values())
+
+    def is_environment(self, chain: Chain) -> bool:
+        """Whether it can be all environment variables, or something that holds them."""
+        return bool(self._stands_for(chain) & _VARIABLES)
 
     def is_fetched(self, chain: Chain) -> bool:
         """Whether it can be data that came over the network."""
@@ -407,7 +464,7 @@ class NameFlow:
             if name:
                 self._add(name, _BIT.get(".".join(parts), 0))
                 if known and known != ".".join(parts):  # from requests import get
-                    self._add(name, _origin(_BIT[known], parts[-1]))
+                    self._add(name, _step(_BIT[known], parts[-1]))
         if known := TELLING.get(module[-1]):
             self._import(known, row)
             if name:
@@ -426,6 +483,10 @@ class NameFlow:
         self.imports(module, row, level=level)
         self._all_foreign |= ".".join(module) not in KNOWN
         for parts in spellings(module):
+            if (known := known_name(parts)) and _BIT[known] & _MATTERS_WHEN_USED:
+                self.report(known, row)  # any name in the file can be from it
+                for name in COMMON_PARTS.get(known, ()):
+                    self._add(name, _BIT[known])
             shown = set()
             for name in members(".".join(parts)):
                 known = ".".join((*parts, name))
@@ -470,6 +531,7 @@ class NameFlow:
                 given_away |= self._stands_for(chain)
         if self._all_foreign:
             given_away |= _OS
+        classes = self._network_classes(deadline)
         leads: dict[tuple[int, Use], frozenset[str]] = {}
         shown: dict[str, set[int]] = {}
         done: set[str] = set()  # names of which enough rows are known
@@ -477,10 +539,14 @@ class NameFlow:
         for (chain, how), rows in in_time(self._uses.items(), deadline):
             # Thousands of variables can stand for the same hundreds of names.
             key = (self._stands_for(chain), how)
-            if len(chain) > 1:
+            if len(chain) > 1 or (known_names := leads.get(key)) is None:
                 known_names = frozenset(self._leads_to(chain, how, given_away))
-            elif (known_names := leads.get(key)) is None:
-                known_names = leads[key] = frozenset(self._leads_to(chain, how, given_away))
+                if how is Use.DECLARED or _reaches_nobody(chain):
+                    known_names -= _ON_NETWORK
+                if len(chain) == 1:
+                    leads[key] = known_names
+            if chain[0] in classes and how is not Use.DECLARED:
+                known_names |= {classes[chain[0]]}
             if not known_names:
                 continue
             few = list(islice(rows, _MAX_ROWS))
@@ -593,6 +659,15 @@ class NameFlow:
         rows = where.setdefault(what, {})
         if self.keeps_rows or len(rows) < _MAX_ROWS:
             rows[row] = None
+
+
+def _reaches_nobody(chain: Chain) -> bool:
+    """Whether it can only be an error, a constant or a value of a network module, or something in
+    one, as ``requests.codes.ok`` is."""
+    *others, last = chain
+    if reaches_nobody(last):
+        return bool(others)  # a single name can be given to anything
+    return len(others) > 1 and reaches_nobody(others[-1]) and last not in TELLING_PARTS
 
 
 def _to_show(rows: Mapping[int, None], block_of: Callable[[int], int]) -> dict[int, None]:

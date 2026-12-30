@@ -83,6 +83,25 @@ _FETCH_RE = re.compile(
     r"downloaddata|net\.webclient)\b|/dev/(?:tcp|udp)/",
     re.IGNORECASE,
 )
+# A command that sends something away. Release tools push to git and upload packages, so these are
+# left out.
+_SEND_RE = re.compile(
+    r"(?:^|[;&|(`'\"\n])[ \t]*+(?:sudo[ \t]++)?"
+    r"(?:(?:scp|rsync|nslookup|ncat|netcat)(?:\.exe)?(?=[ \t])|"
+    r"(?:nc|dig|ftp|sftp|tftp)[ \t]++[^\n;|&]{0,200}[.$@]|"
+    r"gh[ \t]++(?:api|gist|repo[ \t]++create)\b)"
+)
+# A command that shows all environment variables.
+_LISTS_VARIABLES_RE = re.compile(
+    r"(?:^|[;&|(`'\"\n]|\s-c\s|/c\s)[ \t]*+(?:env|printenv|(?P<set>set)|export[ \t]++-p)[ \t]*+"
+    r"(?:$|[|>;&)`'\"\n])"
+    r"|\b(?:get-childitem|gci|dir|ls)\s++env:"
+    # node -p "JSON.stringify(process.env)"
+    r"|\([ \t]*+(?:process\.env|os\.environ)[ \t]*+\)",
+    re.IGNORECASE,
+)
+# Microsoft's compiler gives its settings as variables. Build tools run this and list them.
+_COMPILER_SETTINGS_RE = re.compile(r"\b(?:vcvars|vsdevcmd|vsvars32)", re.IGNORECASE)
 # "pip install ." builds what is there already.
 _INSTALL_RE = re.compile(
     r"(?:\b(?:pip[0-9.]*|conda|mamba|npm|pipx)(?:\.exe)?|-m[ \t]++pip|\buv(?:[ \t]++pip)?)[ \t]++"
@@ -183,6 +202,18 @@ def download_commands(text: str) -> list[str]:
 
 def has_fetch_command(text: str) -> bool:
     return bool(_FETCH_RE.search(text))
+
+
+def has_send_command(text: str) -> bool:
+    return bool(_SEND_RE.search(text))
+
+
+def lists_variables(command: str) -> bool:
+    settings = _COMPILER_SETTINGS_RE.search(command)
+    return any(
+        not (settings and match["set"] and settings.end() <= match.start())
+        for match in _LISTS_VARIABLES_RE.finditer(command)
+    )
 
 
 def capture_addresses(text: str) -> list[str]:

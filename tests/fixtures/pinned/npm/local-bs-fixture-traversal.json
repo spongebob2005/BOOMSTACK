@@ -75,7 +75,7 @@
         "label": "Plugins",
         "status": "ok",
         "duration_ms": 0,
-        "detail": "5 ran, 2 skipped, 0 failed; 0 findings"
+        "detail": "6 ran, 2 skipped, 0 failed; 0 findings"
       },
       {
         "id": "rules",
@@ -166,6 +166,15 @@
       },
       {
         "id": "code-behaviour",
+        "version": "0.1.0",
+        "mandatory": true,
+        "status": "no_finding",
+        "duration_ms": 0,
+        "error": null,
+        "sha256": null
+      },
+      {
+        "id": "secret-exfiltration",
         "version": "0.1.0",
         "mandatory": true,
         "status": "no_finding",

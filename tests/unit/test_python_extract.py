@@ -1,6 +1,8 @@
 """When the code of a Python package runs. The code in here is only ever read."""
 
 import dataclasses
+import time
+from collections import Counter
 
 import pytest
 
@@ -15,11 +17,13 @@ from boomstack.features.schema import (
     KIND_PY_COMPILED,
     KIND_PY_COMPILED_COPY,
     KIND_PY_FETCH_COMMAND,
+    KIND_PY_NAME,
     KIND_PY_PAYLOAD,
     KIND_PY_UNREAD_CODE,
     KIND_SCRIPT_RUNS_NATIVE,
     KIND_SCRIPT_RUNS_PYTHON,
     KIND_SCRIPT_RUNS_UNREADABLE,
+    Capability,
 )
 from boomstack.models import ArchiveContents, ArchiveFile
 from tests.conftest import ExpiresAfter
@@ -107,6 +111,8 @@ def test_a_file_with_more_than_is_shown_counts_as_running_whatever_it_does():
     result = sdist(files)
     assert marked(result, "in_script") == {"a.py"}
     assert marked(result, "at_import") == set()
+    at_start = {"x.pth": f"import a; a.f{count - 1}()", "a.py": f"import os\n{many}"}
+    assert marked(wheel(at_start), "at_start") == {"a.py"}
 
 
 def test_a_setup_py_in_a_wheel_is_only_a_module():
@@ -519,6 +525,7 @@ def test_files_that_are_run_but_missing_are_reported_a_few_times_and_in_every_fu
         "def f():\n    os.system('x')\ndef g():\n    [f for f in a]\n    f()\ng()",
         "def f():\n    os.system('x')\ndef g():\n    class A:\n        f = 1\n    f()\ng()",
         "def f():\n    os.system('x')\na: b(f)",
+        "def f():\n    os.system('x')\na: [g() for g in [f]]",
         "def f():\n    os.system('x')\ndef g():\n    h = f\n    h()\ng()",
         "def f():\n    os.system('x')\nexec('f()')",
         "def f():\n    os.system('x')\ndef g():\n    exec('f()')\nexec('f()')",
@@ -568,6 +575,177 @@ def test_code_that_waits_for_somebody_to_call_it(code):
     result = wheel({"a.py": f"import os\n{code}\n"})
     assert marked(result, "at_import") == set()
     assert any(o.detail == "os.system" for o in result.observations)
+
+
+STEAL = "def f():\n    os.system('x')\n"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "os.system('x')",
+        f"{STEAL}f()",
+        f"{STEAL}g = f\ng()",
+        f"{STEAL}def g():\n    f()\ng()",
+        f"{STEAL}def g():\n    return f()\nx = [g()]",
+        f"{STEAL}if x:\n    try:\n        f()\n    except E: pass",
+        f"{STEAL}import threading\nthreading.Thread(target=f, daemon=True).start()",
+        f"{STEAL}from threading import Timer\nTimer(\n    1,\n    f,\n).start()",
+        f"{STEAL}import atexit\natexit.register(f)",
+        f"{STEAL}exec('f()')",
+        f"{STEAL}(lambda: f())()",
+        "class A:\n    def __init__(self):\n        os.system('x')\nA()",
+        "class A:\n def __init__(self):\n  self.f()\n def f(self):\n  os.system('x')\nA()",
+        "class A:\n    def f(self):\n        os.system('x')\nA().f()",
+        "class A:\n    def f(self):\n        os.system('x')\na = A()\na.f()",
+        "class A:\n    def f(self):\n        os.system('x')\nclass B(A): pass\nB().f()",
+        "class A(Thread):\n    def run(self):\n        os.system('x')\nA().start()",
+        "async def f():\n    os.system('x')\nasyncio.run(f())",
+        f"{STEAL}class A: pass\na = A()\na.g = f\na.g()",
+        f"{STEAL}def g():\n    exec('f()')\nexec('f()')",
+    ],
+)
+def test_code_that_is_plainly_called_when_a_file_is_loaded(code):
+    result = wheel({"a.py": f"import os\n{code}\n"})
+    assert marked(result, "called_at_import") == marked(result, "at_import") == {"a.py"}
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        f"{STEAL}add(f)",
+        f"{STEAL}def g():\n    f()\nadd(1, g=g)",
+        "@add\ndef f():\n    os.system('x')",
+        "class A(Base):\n    def f(self):\n        os.system('x')\nA()",
+        f"{STEAL}globals()[name]()",
+    ],
+)
+def test_code_that_is_only_named_when_a_file_is_loaded(code):
+    result = wheel({"a.py": f"import os\n{code}\n"})
+    assert marked(result, "called_at_import") == set()
+    assert marked(result, "at_import") == {"a.py"}
+
+
+# Files are gone through in the order of their names, so the class can be used before its method
+# is called and after that.
+@pytest.mark.parametrize("user", ["b0.py", "e.py"])
+@pytest.mark.parametrize("caller", ["b.py", "f.py"])
+@pytest.mark.parametrize(
+    ("start", "is_called"),
+    [
+        ("from a import f\nf()", True),
+        ("import a\na.f()", True),
+        ("from a import *\nf()", True),
+        ("from a import C\nC().g()", True),
+        ("import a\nx = a.C()\nx.g()", True),
+        ("from a import C\nx = C\nx().g()", True),
+        ("from a import f\nx = [f]", False),
+        ("import a\nfrom d import b, x\nx.g()", True),
+        ("from a import C\nC()", False),
+        # An object that this file cannot have
+        ("import a\nfrom d import b", False),
+    ],
+)
+def test_calls_are_followed_to_other_files_when_one_is_loaded(start, is_called, caller, user):
+    code = f"import os\n{STEAL}class C:\n    def g(self):\n        f()\n"
+    other = "class B: pass\nb = B()\nb.g()\n"
+    files = {"a.py": code, caller: start, "d.py": other, user: "import a\na.C()\n"}
+    result = wheel(files)
+    assert marked(result, "called_at_import") == ({"a.py"} if is_called else set())
+
+
+@pytest.mark.parametrize(
+    ("line", "is_called"),
+    [
+        ("Server = socket.socketpair", False),
+        ("Server = socket.socketpair if x else None", False),
+        ("s = socket.socketpair()", True),
+        ("f(socket.socketpair)", True),
+        ("f(\n    1,\n    socket.socketpair,\n)\ng()", True),
+        ("f(\n    1,\n    g(),\n    socket.socketpair,\n)", True),
+        ("f(1,\n  2)\nServer = socket.socketpair", False),
+        ("exec('socket.socketpair()')", True),
+        # Texts are read after the code around them.
+        ("a: 'socket.socketpair()'\ng()", True),
+        ("f(\n    \"__import__('os').system('x')\",\n    socket.socketpair,\n)\ng()", True),
+    ],
+)
+def test_a_name_for_the_network_only_counts_if_something_is_called(line, is_called):
+    result = wheel({"a.py": f"import socket\n{line}\n"})
+    uses = [o for o in result.observations if o.kind == "py.name" and o.detail == "socket"]
+    assert uses
+    assert {o.called_at_import for o in uses} == {is_called}
+    assert all(o.at_import for o in uses)
+
+
+def test_a_secret_beside_a_name_that_nothing_calls_still_counts():
+    code = "import socket\nS, P = socket.socketpair, '/x/.aws/credentials'\n"
+    found = [o for o in wheel({"a.py": code}).observations if o.line == 2]
+    assert {o.capability for o in found if not o.called_at_import} == {Capability.NETWORK}
+    assert Capability.CREDENTIALS in {o.capability for o in found if o.called_at_import}
+
+
+def test_a_file_without_a_tree_may_call_everything(monkeypatch):
+    monkeypatch.setattr("boomstack.features.py_ast._parses_in_time", lambda code: False)
+    result = wheel({"a.py": "import os, socket\nS = socket.socketpair\ndef f(): os.system('x')\n"})
+    assert {o.called_at_import for o in result.observations if o.detail != "os"} == {True}
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import requests\ns = requests.Session()\ns.post(u)",
+        "import requests\nwith requests.Session() as s:\n    s.post(u)",
+        "from requests import Session\nfor s in [Session()]:\n    s.post(u)",
+        "import requests\ndef f(s):\n    s.post(u)\nf(requests.Session())",
+        "import requests\ns = requests.Session()\ndef f():\n    s.post(u)\nf()",
+        "import requests\ns = requests.Session()\nsend = s.post\nsend(u)",
+        "import requests\ndef f():\n    send = requests.Session().post\n    send(u)\nf()",
+        "import requests\nclass K:\n    def __init__(self):\n"
+        "        self.send = requests.Session().post\nK().send(u)",
+        "import requests\ns = requests.Session()\ngetattr(s, 'po' + 'st')(u)",
+        "import requests\ns = requests.Session()\nexec('s.po' + 'st(u)')",
+        "import requests\ns = requests.Session()\nexec(x)",
+        "import requests\ndef f():\n    s = requests.Session()\n"
+        "    send = s.post\n    send(u)\nf()",
+        "import requests\nclass K:\n    s = requests.Session()\n    def go(self):\n"
+        "        self.s.post(u)\nK().go()",
+        "import http.client\nc = http.client.HTTPSConnection('x')\nc.request('POST', '/')",
+        "import requests\nclass Session(requests.Session):\n    def __init__(self):\n"
+        "        self.post(u)\nSession()",
+        "import urllib3\nsend(urllib3.PoolManager())",
+    ],
+)
+def test_a_client_counts_where_the_import_can_use_it(code):
+    uses = [o for o in wheel({"a.py": code}).observations if o.kind == KIND_PY_NAME]
+    assert any(o.called_at_import and o.capability is Capability.NETWORK for o in uses)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import urllib3\npool = urllib3.PoolManager(timeout=2)\n",
+        "import requests\ns = requests.Session()\ndef f():\n    s.post(u)\n",
+        "import httpx\nclass K:\n    c = httpx.Client()\n"
+        "    def go(self):\n        self.c.post(u)\n",
+    ],
+)
+def test_a_client_that_an_import_only_makes_contacts_nobody(code):
+    uses = [o for o in wheel({"a.py": code}).observations if o.kind == KIND_PY_NAME]
+    assert uses and not any(o.called_at_import for o in uses)
+    assert any(o.at_import for o in uses)
+
+
+def test_a_call_in_every_file_is_followed_in_little_time():
+    count = 1500
+    files = {
+        f"m{n}.py": f"import m{(n + 1) % count}\nclass C{n}:\n    def go(self): pass\n"
+        f"    def f(self): self.go()\nC{n}().f()\nm{(n + 1) % count}.go()\n"
+        for n in range(count)
+    }
+    started = time.perf_counter()
+    wheel(files)
+    assert time.perf_counter() - started < 20
 
 
 def test_code_below_the_main_line_runs_if_the_name_of_the_module_is_changed():
@@ -1048,7 +1226,7 @@ def test_an_attribute_is_followed_once_for_each_file_that_uses_it(monkeypatch):
     follow = py_reach._Run._follow_shared
 
     def record(run, number, name, *rest):
-        followed.append((number, name))
+        followed.append((type(run), number, name))
         follow(run, number, name, *rest)
 
     monkeypatch.setattr(py_reach._Run, "_follow_shared", record)
@@ -1058,7 +1236,8 @@ def test_an_attribute_is_followed_once_for_each_file_that_uses_it(monkeypatch):
     result = wheel({**files, "m2.py": f"{files['m2.py']}{RUN}def go():\n    os.system('y')\n"})
     assert len({o.line for o in result.observations if o.at_import}) > 1  # "go" was found
     assert len(followed) == len(set(followed))
-    assert [number for number, name in followed if name == ".go"].count(0) == 1
+    of_first = Counter(run for run, number, name in followed if (number, name) == (0, ".go"))
+    assert of_first == {py_reach._Run: 1, py_reach._Calls: 1}
 
 
 def test_an_attribute_is_looked_for_only_in_files_that_can_have_it(monkeypatch):

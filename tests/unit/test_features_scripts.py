@@ -317,6 +317,21 @@ def test_a_script_of_many_commands_gives_a_limited_number_of_observations():
     assert counts[KIND_SCRIPT_SECRETS] == 1
 
 
+def test_many_commands_for_one_secret_do_not_hide_another():
+    script = "cat ~/.netrc\necho $NPM_TOKEN\n" * 200 + "cat ~/.pypirc\necho $VAULT_TOKEN\n"
+    observations = analyse_scripts(
+        {"scripts": {"install": "sh a.sh"}},
+        "{}",
+        "package/package.json",
+        "package",
+        {"package/a.sh": script},
+        False,
+    )
+    counts = Counter(o.detail for o in observations)
+    assert counts["netrc"] == counts["NPM_TOKEN"] == 100
+    assert counts["PyPI"] == counts["VAULT_TOKEN"] == 1
+
+
 # Options of node decide which code runs. Every command here was run with Node.
 
 LOADED = {

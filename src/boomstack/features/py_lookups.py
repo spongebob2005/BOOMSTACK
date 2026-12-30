@@ -14,7 +14,8 @@ only to be hard to follow, and is reported for that.
 from __future__ import annotations
 
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -25,6 +26,7 @@ from tree_sitter import Node
 from ..deadline import Deadline
 from .attack_signs import SIGN_CAPABILITIES, attack_signs
 from .encoded import binary_payload, encoded_payload
+from .known_places import PLACE_CAPABILITIES, SECRET_VARIABLES, known_places
 from .other_builds import (
     awaits_script,
     given_to_shell,
@@ -36,7 +38,9 @@ from .other_builds import (
 from .patterns import (
     download_commands,
     has_fetch_command,
+    has_send_command,
     installs_packages,
+    lists_variables,
     public_ipv4_literals,
     sensitive_paths,
     startup_name,
@@ -84,6 +88,7 @@ from .py_strings import (
     telling_words,
 )
 from .schema import (
+    KIND_ALL_VARIABLES,
     KIND_PY_DYNAMIC_CODE,
     KIND_PY_FETCH_COMMAND,
     KIND_PY_HIDDEN_NAME,
@@ -93,6 +98,7 @@ from .schema import (
     KIND_PY_REMOTE_COMMAND,
     KIND_PY_SENSITIVE_PATH,
     KIND_PY_STARTUP_NAME,
+    KIND_SECRET_VARIABLE,
     Capability,
 )
 from .shifted import hides_shifted_code
@@ -145,7 +151,16 @@ _WORDS_OF_OPTIONS = frozenset({"pipefail"})  # that do not start with "-"
 # For all commands of a file together. Only text that is used again and again needs more.
 _MAX_COMMAND_CHARS = 20_000_000
 _WORD_RE = re.compile(r"[^\s;&|()<>'\"`]+")
-
+# What can be, or give, an object that something else in the file made.
+_NAMES_OBJECT = frozenset({"identifier", "attribute", "call"})
+_READS_VARIABLE = frozenset({"os.getenv", "os.getenvb"})
+_COPIES = frozenset({"dict", "copy", "deepcopy", "OrderedDict"})
+# What makes text of all that it is given, or sends it, and what goes through all of it.
+_GATHERS = frozenset(
+    {"dumps", "dump", "str", "repr", "urlencode", "b64encode", "post", "put", "patch", "request"}
+    | {"Request", "urlopen", "send", "sendall", "sendto"}
+)
+_GOES_THROUGH = frozenset({"items", "values"})
 Report = Callable[[str, int, str, Capability], None]
 UseName = Callable[[Chain, int], None]
 Sign = tuple[str, str, Capability]  # kind, detail and what it says about the code
@@ -159,6 +174,7 @@ class _Command(NamedTuple):
     gets_something: bool = False  # from elsewhere
     tools: frozenset[str] = frozenset()  # that build something
     is_given: bool = False  # whether a shell or the like gets the words that come next
+    lists_variables: bool = False
 
 
 @dataclass(slots=True)
@@ -217,9 +233,76 @@ class _Arguments:
         return self.positional[parameter] if parameter < len(self.positional) else None
 
 
+def _argument(function: str, which: int | str) -> str:
+    """A name for what ``function`` is given. No name in a file has spaces."""
+    return f"argument {which} of {function}"
+
+
+def _result(function: str) -> str:
+    return f"result of {function}"
+
+
 def name_of(node: Node) -> str:
     """A name for an expression that has none in the code."""
     return f"#{node.id}"
+
+
+def positions(code: PythonCode, function: Node) -> dict[str, int | None]:
+    """Where each parameter is, None if it takes any number of arguments."""
+    parameters = function.child_by_field_name("parameters")
+    found: dict[str, int | None] = {}
+    for at, node in enumerate(operands_of(parameters) if parameters is not None else ()):
+        takes_more = node.type
+        while node is not None and node.type != "identifier":
+            takes_more = node.type
+            node = node.child_by_field_name("name") or next(iter(node.named_children), None)
+        if node is not None:
+            takes_more = takes_more in ("list_splat_pattern", "dictionary_splat_pattern")
+            found[code.name(node)] = None if takes_more else at
+    return found
+
+
+class _Parameters:
+    """Tells the parameters of functions apart. For ``NameFlow``, a name is the same everywhere."""
+
+    def __init__(self) -> None:
+        self._functions: defaultdict[tuple[int, str], list[tuple[int, int, str]]] = defaultdict(
+            list
+        )
+        # For each of these functions, the one around it that has the same parameter.
+        self._around: dict[tuple[int, str], list[int]] = {}
+
+    def add(self, code: PythonCode, name: str, function: Node) -> str:
+        """The name of its own that the parameter gets."""
+        known_as = f"{name} of {function.id}"
+        place = (function.start_byte, function.end_byte, known_as)
+        self._functions[id(code), name].append(place)
+        return known_as
+
+    def has(self, code: PythonCode, name: str) -> bool:
+        return (id(code), name) in self._functions
+
+    def sort(self, deadline: Deadline) -> None:
+        for key, functions in in_time(self._functions.items(), deadline):
+            functions.sort()
+            around, inside = [], []
+            for at, (start, _, _) in enumerate(functions):
+                while inside and functions[inside[-1]][1] <= start:
+                    inside.pop()
+                around.append(inside[-1] if inside else -1)
+                inside.append(at)
+            self._around[key] = around
+
+    def find(self, code: PythonCode, name: str, position: int) -> str:
+        """The name of the parameter that ``name`` is at this place, or ""."""
+        key = (id(code), name)
+        if key not in self._around:
+            return ""
+        functions, around = self._functions[key], self._around[key]
+        at = bisect_right(functions, position, key=lambda function: function[0]) - 1
+        while at >= 0 and functions[at][1] <= position:
+            at = around[at]
+        return functions[at][2] if at >= 0 else ""
 
 
 class Lookups:
@@ -280,6 +363,11 @@ class Lookups:
         # Calls that give back what they are given, or its dictionary, with the row.
         self.passed_on: list[tuple[str, Chain, int]] = []
         self._made: list[_Made] = []
+        self._collected: list[_Made] = []  # dictionaries with a name, and each part of them
+        self._gone_through: list[_Part] = []  # by a loop
+        self._parameters = _Parameters()
+        self._functions: set[str] = set()  # that have parameters or give back something
+        self._takes_more: set[str] = set()  # those with ``*rest`` or ``**rest``
         self._parts: dict[str, list[_Part]] = {}  # of commands, by the name they are given to
 
     # What the walk tells
@@ -306,6 +394,52 @@ class Lookups:
         """``name`` is something that is given ``value`` and more, or a function that returns it."""
         if value is not None:
             self._made.append((name, code, value))
+
+    def collected(self, name: str, code: PythonCode, value: Node, is_added: bool = False) -> None:
+        """``name = {**value, "x": value}`` or ``name = dict(value, x=value)``
+
+        ``is_added`` is for ``name |= value``, which does not give ``name`` to ``value``.
+        """
+        pending = [(value, is_added)]
+        while pending:
+            value, is_part = pending.pop()
+            if value.type == "binary_operator":
+                if value.child_by_field_name("operator").type == "|":
+                    pending += [(part, True) for part in value.named_children]
+                continue
+            if is_part and value.type in _NAMES_OBJECT:
+                self._collected.append((name, code, value))
+            parts = value.named_children if value.type == "dictionary" else []
+            if value.type == "call" and code.text(value.child_by_field_name("function")) == "dict":
+                parts = value.child_by_field_name("arguments").named_children
+            for part in parts:
+                if part.type in ("pair", "keyword_argument"):
+                    part = part.child_by_field_name("value")
+                if part.type in _NAMES_OBJECT or part.type == "dictionary_splat":
+                    self._collected.append((name, code, part))
+
+    def defined(self, name: str, code: PythonCode, function: Node) -> None:
+        """``function`` can be called by ``name``. For a class, it is its ``__init__``."""
+        self._functions.add(name)
+        parameters = positions(code, function)
+        # The first argument of a method is not among those of a call.
+        first = 1 if next(iter(parameters), "") in ("self", "cls") else 0
+        for parameter, at in parameters.items():
+            known_as = self._parameters.add(code, parameter, function)
+            self.names.hold(known_as, (_argument(name, parameter),))
+            self.names.hold(known_as, (_argument(name, "any" if at is None else at - first),))
+            if at is None:
+                self._takes_more.add(name)
+
+    def is_parameter(self, code: PythonCode, name: str) -> bool:
+        return self._parameters.has(code, name)
+
+    def gives_back(self, function: str, code: PythonCode, value: Node) -> None:
+        self._functions.add(function)
+        self.collected(_result(function), code, value, is_added=True)
+
+    def gone_through(self, code: PythonCode, value: Node) -> None:
+        self._gone_through.append((code, value))
 
     def text(self, text: str, row: int, is_code: bool = True) -> None:
         """Text in the file that something may run as code."""
@@ -334,7 +468,10 @@ class Lookups:
                 self._hidden(self._last_row, "nested lookups")
             self._check_built(self._deadline)
             self._find_fetched_code(self._deadline)
-            self.paths.close()
+            self._find_gathered(self._deadline)
+            for code, node, path in in_time(self.paths.close(), self._deadline):
+                for kind, what, capability in places_in_text(path):
+                    self._report(kind, code.row_of(node), what, capability)
         finally:
             for report in self._open.values():
                 report()
@@ -662,6 +799,102 @@ class Lookups:
         if is_namespace and looked_in[-1] != "modules":
             self._leave_to_package(site, looked_in, is_open)
 
+    # Environment variables
+
+    def _find_gathered(self, deadline: Deadline) -> None:
+        """Calls that are given all environment variables, or go through all of them."""
+        self._find_holders(deadline)
+        for chain, sites in in_time(self._calls.items(), deadline):
+            name = chain[-1]
+            if name in _GOES_THROUGH and chain[1:]:
+                for site in in_time(sites, deadline):
+                    if self._is_any_environment(self._meanings(site.code, site.node, chain[:-1])):
+                        self._report_gathered(site, name)
+            elif name in _GATHERS:
+                for site in in_time(sites, deadline):
+                    given = site.node.child_by_field_name("arguments")
+                    if self._is_any_environment(self._parts_of(site.code, given)):
+                        self._report_gathered(site, name)
+        for code, node in in_time(self._built, deadline):  # f"{os.environ}"
+            parts = [c for c in node.named_children if c.type == "interpolation"]
+            if any(self._is_any_environment(self._parts_of(code, part)) for part in parts):
+                self._report(KIND_ALL_VARIABLES, code.row_of(node), "str", Capability.ALL_VARIABLES)
+        rows = [
+            code.row_of(node)
+            for code, node in in_time(self._gone_through, deadline)
+            if self._is_environment(self._chain_of(code, _without_keys(code, node)))
+        ]
+        # A loop over the names has to read each of the variables as well. In a function that is
+        # given them, it mostly makes a copy.
+        for row in rows if rows and self._looks_up_variables() else ():
+            self._report(KIND_ALL_VARIABLES, row, "for", Capability.ALL_VARIABLES)
+
+    def _find_holders(self, deadline: Deadline) -> None:
+        """Lets each name that is given all variables, or something with them, stand for them."""
+        self._parameters.sort(deadline)
+        for name, code, node in in_time(self._collected, deadline):
+            self._hold(name, self._parts_of(code, node))
+        for chain, sites in in_time(self._calls.items(), deadline):
+            of, function = chain[:-1], chain[-1]
+            for site in in_time(sites, deadline):
+                if function == "copy" and of:
+                    self._hold(site.result, self._meanings(site.code, site.node, of))
+                elif function == "update" and of:  # data.update(os.environ)
+                    given = site.node.child_by_field_name("arguments")
+                    self._hold(of[-1], self._parts_of(site.code, given))
+                if function in _COPIES:  # dict(environment)
+                    given = site.node.child_by_field_name("arguments")
+                    self._hold(site.result, self._parts_of(site.code, given))
+                if function in self._functions:
+                    self._hold(site.result, [(_result(function),)])
+                    given = _Arguments.of(site)
+                    for which, node in (*enumerate(given.positional), *given.named.items()):
+                        name = _argument(function, which)
+                        self._hold(name, self._parts_of(site.code, node))
+                if function in self._takes_more:
+                    given = site.node.child_by_field_name("arguments")
+                    self._hold(_argument(function, "any"), self._parts_of(site.code, given))
+        self.names.spread(deadline)
+
+    def _hold(self, name: str, chains: Iterable[Chain]) -> None:
+        for chain in chains:
+            self.names.hold(name, chain)
+
+    def _parts_of(self, code: PythonCode, node: Node | None) -> Iterator[Chain]:
+        """What a value is made of, parameters also under a name of their own."""
+        for chain in self._chains_in(code, node):
+            yield from self._meanings(code, node, chain)
+
+    def _meanings(self, code: PythonCode, node: Node, chain: Chain) -> Iterator[Chain]:
+        yield chain
+        if parameter := self._parameters.find(code, chain[0], node.start_byte):
+            yield (parameter, *chain[1:])
+
+    def _looks_up_variables(self) -> bool:
+        """Whether the file reads a variable by a name that changes."""
+        for site in self._keys:
+            key = site.node.child_by_field_name("subscript")
+            base = site.node.child_by_field_name("value")
+            if key.type != "string" and self._is_environment(self._chain_of(site.code, base)):
+                return True
+        for chain, sites in self._calls.items():
+            is_read = chain[-1] in ("get", "pop") and self._is_environment(chain[:-1])
+            if is_read or not _READS_VARIABLE.isdisjoint(self.names.stands_for(chain)):
+                first = (_Arguments.of(site).get(0) for site in sites)
+                if any(node is not None and node.type != "string" for node in first):
+                    return True
+        return False
+
+    def _is_environment(self, chain: Chain) -> bool:
+        # Nothing is left of the chain of ``items()`` without its last part.
+        return bool(chain) and self.names.is_environment(chain)
+
+    def _is_any_environment(self, chains: Iterable[Chain]) -> bool:
+        return any(map(self._is_environment, chains))
+
+    def _report_gathered(self, site: _Site, name: str) -> None:
+        self._report(KIND_ALL_VARIABLES, site.row, name, Capability.ALL_VARIABLES)
+
     # Code from the network
 
     def _find_fetched_code(self, deadline: Deadline) -> None:
@@ -732,6 +965,8 @@ class Lookups:
             command = self._read_words([(site.code, node) for node in nodes if node])
             if command.gets_something:
                 self._report(KIND_PY_FETCH_COMMAND, site.row, "", Capability.NETWORK)
+            if command.lists_variables:
+                self._report(KIND_ALL_VARIABLES, site.row, "env", Capability.ALL_VARIABLES)
             for tool in command.tools:
                 self.build_tools.setdefault(tool, set()).add(site.row)
 
@@ -779,15 +1014,15 @@ class Lookups:
             if name and depth < _MAX_DEPTH_OF_NAMES:  # what was added to it later comes last
                 found.append(self._read_name(name, is_start, is_given, depth + 1))
                 is_given = found[-1].is_given
-        if is_first or len(words) > 1:
-            together = " ".join(words)
-            if self._has_room(together):
-                self._add_scripts(together, is_first)
-                found.append(self._read_text(together))
+        together = " ".join(words)
+        if (is_first or len(words) > 1) and self._has_room(together):
+            self._add_scripts(together, is_first)
+            found.append(self._read_text(together))
         return _Command(
             any(command.gets_something for command in found),
             frozenset().union(*(command.tools for command in found)),
             is_given,
+            is_first and lists_variables(together),
         )
 
     def _read_name(self, name: str, is_first: bool, is_given: bool, depth: int) -> _Command:
@@ -884,10 +1119,10 @@ class Lookups:
             if any(map(self.names.is_fetched, chains)):
                 self._report(KIND_PY_REMOTE_CODE, site.row, function, Capability.REMOTE_CODE)
 
-    def _chains_in(self, code: PythonCode, node: Node) -> list[Chain]:
+    def _chains_in(self, code: PythonCode, node: Node | None) -> list[Chain]:
         """The names and calls that a value is made of."""
         chains = []
-        pending = [node]
+        pending = [node] if node is not None else []
         while pending:
             node = pending.pop()
             if node.type in ("identifier", "attribute", "call", "subscript"):
@@ -1017,8 +1252,16 @@ def _commands_in(code: PythonCode, given: _Arguments) -> list[Node]:
     return commands
 
 
+def places_in_text(text: str) -> Iterator[Sign]:
+    for kind, what in known_places(text):
+        yield kind, what, PLACE_CAPABILITIES[kind]
+
+
 def signs_in_text(text: str) -> Iterator[Sign]:
     """What a text shows whatever it is used for."""
+    yield from places_in_text(text)
+    if text in SECRET_VARIABLES:
+        yield KIND_SECRET_VARIABLE, text, Capability.SECRET_VARIABLE
     for address in public_ipv4_literals(text):
         yield KIND_PY_IP, address, Capability.IP_LITERAL
     for path in sensitive_paths(text):
@@ -1029,8 +1272,23 @@ def signs_in_text(text: str) -> Iterator[Sign]:
         yield kind, detail, SIGN_CAPABILITIES[kind]
     if download_commands(text):
         yield KIND_PY_REMOTE_COMMAND, "", Capability.REMOTE_COMMAND
-    if has_fetch_command(text):
+    if has_fetch_command(text) or has_send_command(text):
         yield KIND_PY_FETCH_COMMAND, "", Capability.NETWORK
+
+
+def _without_keys(code: PythonCode, node: Node) -> Node:
+    """``d`` in ``d.keys()``, ``sorted(d)`` and the like."""
+    while node.type == "call" and (function := node.child_by_field_name("function")) is not None:
+        if function.type == "attribute":
+            inner = function.child_by_field_name("object")
+            is_known = code.name(function.child_by_field_name("attribute")) == "keys"
+        else:
+            inner = next(iter(operands_of(node.child_by_field_name("arguments"))), None)
+            is_known = code.text(function) in ("sorted", "list", "tuple", "set")
+        if inner is None or not is_known:
+            break
+        node = inner
+    return node
 
 
 def _absolute(name: str, package: str) -> str:

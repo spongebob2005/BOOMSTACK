@@ -20,6 +20,7 @@ from boomstack.features.schema import (
     KIND_ENV,
     KIND_EVAL,
     KIND_MODULE,
+    KIND_NETWORK_CALL,
     KIND_SCRIPT_REMOTE_EXEC,
     KIND_SCRIPT_RUNS_EXTERNAL,
     KIND_SCRIPT_RUNS_JS,
@@ -362,11 +363,12 @@ def test_install_code_that_loads_an_unread_file_is_reported(config):
 @pytest.mark.parametrize("use_tree", [True, False])
 def test_the_file_wide_cap_never_hides_a_new_capability(use_tree):
     filler = "".join(f"require('m{i}');\n" for i in range(MAX_OBSERVATIONS_PER_FILE + 20))
-    source = filler + "require('child_process');\nprocess.env.X;\n"
+    more = "require('ky');\nconst { runInThisContext: run } = require('vm');\nrun(x);\n"
+    source = filler + "require('child_process');\nprocess.env.X;\n" + more
     result = analyse_js("package/a.js", source, use_tree=use_tree)
     found = {(o.kind, o.detail) for o in result.observations}
-    assert (KIND_MODULE, "child_process") in found
-    assert KIND_ENV in {kind for kind, _ in found}
+    assert {(KIND_MODULE, "child_process"), (KIND_NETWORK_CALL, "ky")} <= found
+    assert {KIND_ENV, KIND_DYNAMIC_FUNCTION} <= {kind for kind, _ in found}
 
 
 @pytest.mark.parametrize("use_tree", [True, False])

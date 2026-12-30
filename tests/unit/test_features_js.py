@@ -104,7 +104,11 @@ def test_each_observation_fires(source, kind):
         ("s = '\\x63\\x6f\\x6e\\x73';", Capability.ESCAPED_TEXT),
         (f"p = '{PAYLOAD}';", Capability.ENCODED_PAYLOAD),
         ("h = '192.0.2.1';", Capability.IP_LITERAL),
-        ("p = '/home/u/.ssh/id_rsa';", Capability.SENSITIVE_PATH),
+        ("p = '/etc/hosts';", Capability.SENSITIVE_PATH),
+        ("p = '/home/u/.kube/config';", Capability.CREDENTIALS),
+        ("p = '/home/u/.config/fish/config.fish';", Capability.AUTOSTART),
+        ("p = '/home/u/.cursorrules';", Capability.AGENT_SETTINGS),
+        ("fetch(u);", Capability.NETWORK),
         # Seen and used as features, but nothing a plugin judges.
         ("require('left-pad');", None),
         ("Buffer.from(x, 'hex');", None),
