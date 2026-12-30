@@ -127,7 +127,9 @@ _SECRET_FIELD_RE = re.compile(
 _NOT_A_SECRET_RE = re.compile(
     r"x+|\*+|\.+|-+|(?:your|my|the|some|example|sample|dummy|test)[_-].*|changeme|change_me|"
     r"password|passwd|secret|token|none|null|true|false|undefined|required|optional|redacted|"
-    r"string|(?:process|os|import)\..*|env\..*|%.*%|\[.*\]|<.*>|https?:.*",
+    r"string|(?:process|os|import)\..*|env\..*|%.*%|"
+    # Words in brackets stand for a value. Anything else in brackets can be one.
+    r"\[[a-z][a-z _-]*\]|<[a-z][a-z _-]*>",
     re.IGNORECASE,
 )
 
@@ -283,6 +285,8 @@ def _private_keys(text: str) -> Iterator[Match]:
 def _looks_chosen(value: str) -> bool:
     """True if a word of a sentence is more likely a password than a word."""
     if _ALGORITHM_RE.fullmatch(value) or not re.search(r"[A-Za-z]", value):
+        return False
+    if re.match(r"https?:", value, re.IGNORECASE):  # "Reset your password https://..."
         return False
     if re.search(r"[A-Za-z0-9][@#$%^&*!][A-Za-z0-9]", value):
         return True

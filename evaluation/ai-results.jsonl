@@ -3010,7 +3010,7 @@
 {"id": "8580899864174e55", "file": "nemotron-test", "kinds": ["personal.email"], "values": {"first_name": [0, 0, 1], "last_name": [0, 0, 1], "biometric_identifier": [0, 0, 1], "Email address": [1, 0, 0]}}
 {"id": "b7f433a8e51e4d37", "file": "nemotron-test", "kinds": ["personal.email"], "values": {"Email address": [1, 0, 0], "health_plan_beneficiary_number": [0, 0, 1], "cvv": [0, 0, 1]}}
 {"id": "10ab1f56cae14651", "file": "nemotron-test", "kinds": [], "values": {"vehicle_identifier": [0, 0, 1], "license_plate": [0, 0, 1]}}
-{"id": "2267986cbd8a490e", "file": "nemotron-test", "kinds": ["personal.email"], "values": {"first_name": [0, 0, 1], "user_name": [0, 0, 1], "unique_id": [0, 0, 1], "Password": [0, 0, 1], "Email address": [2, 0, 0]}}
+{"id": "2267986cbd8a490e", "file": "nemotron-test", "kinds": ["personal.email", "secret.password"], "values": {"first_name": [0, 0, 1], "user_name": [0, 0, 1], "unique_id": [1, 0, 0], "Password": [0, 0, 1], "Email address": [2, 0, 0]}}
 {"id": "850d79369d9f401a", "file": "nemotron-test", "kinds": [], "values": {"age": [0, 0, 1], "race_ethnicity": [0, 0, 1], "health_plan_beneficiary_number": [0, 0, 1]}}
 {"id": "1f1a5255393846d1", "file": "nemotron-test", "kinds": ["personal.phone"], "values": {"first_name": [0, 0, 1], "last_name": [0, 0, 1], "street_address": [0, 0, 1], "Phone number": [1, 0, 0], "account_number": [0, 0, 1]}}
 {"id": "dd912ff7c85d4bea", "file": "nemotron-test", "kinds": [], "values": {"mac_address": [0, 0, 3]}}

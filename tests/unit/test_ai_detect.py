@@ -17,6 +17,8 @@ from boomstack.shadow_ai.detect import (
 )
 from tests.fixtures.ai_calls import HARMLESS, PRIVATE_KEY, SENSITIVE
 
+# An address that lets anybody who has it post messages. Made up.
+HOOK = "https://hooks.chat.example/services/T0000/B0000/fakeFAKE1234"
 KNOWN_GAPS = {"name-and-address", "spelled-email", "plain-word-password"}
 
 
@@ -83,8 +85,9 @@ def test_values_named_by_the_words_or_the_layout_around_them(text, value):
         "Hash the password with bcrypt or password SHA256 and password base64",
         "$password = $_POST['password']; if ($password != $row2['password']) {}",
         "input LoginInput { email: String! password: String! }",
-        "password: https://docs.example/Reset1",
+        "Reset your password https://docs.example/Reset1",
         'const apiKey = "[PASSWORD]"; const password = "<PASSWORD>"',
+        'password = "<your new password>"',
         "api_key = config.get_api_key_from_settings_v2(name)",
         "My PIN code is 411038, Pune",  # an Indian postal code
         "Connect pin 13 to GND and pin 2 to 5V",
@@ -99,6 +102,21 @@ def test_values_named_by_the_words_or_the_layout_around_them(text, value):
 )
 def test_what_only_looks_like_a_named_value(text):
     assert values(text) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        (f"WEBHOOK_SECRET={HOOK}", HOOK),
+        (f'secret = "{HOOK}"', HOOK),
+        (f"token: {HOOK}", HOOK),
+        ('password = "[k9#Lantern]"', "[k9#Lantern]"),
+        ('password = "<k9Lantern7>"', "<k9Lantern7>"),
+    ],
+)
+def test_a_secret_can_be_an_address_or_stand_in_brackets(text, value):
+    assert values(text) == [value]
+    assert is_secret_field("secret", value)
 
 
 @pytest.mark.parametrize("sample", HARMLESS, ids=lambda s: s.id)
