@@ -139,6 +139,35 @@ def test_a_threat_is_guarded_and_its_answer_cleaned(gateway, fake, audit_log):
     assert logged(audit_log, 2)[1]["removed"] == {"answer.command": 1}
 
 
+def test_the_log_says_which_app_called_and_how_much_was_used(gateway, fake, audit_log):
+    fake.answer = {**openai_answer("Hello"), "usage": {"prompt_tokens": 7, "completion_tokens": 2}}
+    named = {"X-Boomstack-App": "invoice-bot", "User-Agent": "OpenAI/Python 2.8.1"}
+    request(gateway, "/oa/v1/chat/completions", chat("hi"), named)
+    assert "x-boomstack-app" not in fake.calls[0]["headers"]
+    call, answer = logged(audit_log, 2)
+    assert (call["app"], call["bytes"]) == ("invoice-bot", len(json.dumps(chat("hi"))))
+    assert answer["tokens"] == {"input": 7, "output": 2}
+
+
+@pytest.mark.parametrize(
+    ("given", "user_agent", "app"),
+    [
+        (None, "OpenAI/Python 2.8.1", "OpenAI/Python"),
+        (None, "python-requests/2.34.2", "python-requests"),
+        (None, "curl/8.17.0", "curl"),
+        (None, None, None),
+        (None, "(unknown)", None),
+        ("Invoice bot", "curl/8.17.0", "Invoice bot"),
+        ("a\x1b[31m", "curl/8.17.0", None),
+        ("x" * 61, None, None),
+        (OPENAI_KEY, None, None),
+        (None, OPENAI_KEY, None),
+    ],
+)
+def test_the_name_of_an_app(given, user_agent, app):
+    assert events.app_name(given, user_agent) == app
+
+
 def test_a_stream_is_restored_as_it_arrives(gateway, fake):
     fake.pieces = [
         b'data: {"choices":[{"index":0,"delta":{"content":"To [EMA"}}]}\n\nda',
