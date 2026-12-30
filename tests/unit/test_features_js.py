@@ -55,6 +55,21 @@ def test_module_loading_forms(use_tree):
     assert {"https", "axios", "child_process", "@scope/pkg"} <= modules(source, use_tree)
 
 
+@pytest.mark.parametrize("use_tree", [True, False])
+@pytest.mark.parametrize(
+    ("name", "is_mangled"),
+    [
+        ("_0x71n", False),  # the number 0x71n in libraries for cryptography
+        ("_0x71", True),
+        ("_0x4f2ab1", True),
+        ("_0x71na", True),
+        ("_0x71nn", True),
+    ],
+)
+def test_a_constant_named_after_its_value_is_not_mangled(name, is_mangled, use_tree):
+    assert (KIND_MANGLED in kinds(f"const {name} = 1;", use_tree)) is is_mangled
+
+
 def test_comments_and_strings_are_not_code():
     source = (
         "// require('child_process'); eval(x)\n"

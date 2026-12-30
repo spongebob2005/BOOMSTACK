@@ -124,6 +124,20 @@ _INLINE_RE = re.compile(
     r"\b(?:python[0-9.]*|perl|ruby)\s+-[ce]\b",
     re.IGNORECASE,
 )
+# "node -e "require('./x')"" is another way to write "node ./x.js", often with a "try" so that a
+# failure does not stop the installation. It hides nothing: the file is followed like any other.
+_LOADS_A_FILE = r"require\({0}\.{{1,2}}/[\w./-]++{0}\)\s*+;?+\s*+"
+_LOADS_A_FILE_RE = re.compile(
+    r"\bnode(?:\.exe)?\s++(?:-e|--eval)\s++(?:"
+    + "|".join(
+        rf"{outer}\s*+(?:{load}|try\s*+\{{\s*+{load}\}}\s*+catch\s*+(?:\(\w++\)\s*+)?+\{{\s*+\}}\s*+){outer}"
+        for outer, load in (
+            ('"', _LOADS_A_FILE.format("'")),
+            ("'", _LOADS_A_FILE.format('"')),
+        )
+    )
+    + r")(?=\s|[;&|)]|$)"
+)
 _ENCODED_RE = re.compile(
     r"\bbase64\s+(?:-d|-D|--decode)\b|\bfrombase64string\b|\batob\s*\(|(?:\\x[0-9a-f]{2}){4}|"
     r"-(?:e|enc|encodedcommand)\s+[A-Za-z0-9+/=]{20}",
@@ -355,7 +369,7 @@ def _classify(command: str) -> list[tuple[str, str, Capability | None]]:
         found.append((KIND_SCRIPT_NETWORK, "", Capability.NETWORK))
         if EXEC_SINK_RE.search(command):
             found.append((KIND_SCRIPT_REMOTE_EXEC, "", None))
-    if _INLINE_RE.search(command):
+    if _INLINE_RE.search(_LOADS_A_FILE_RE.sub("node ", command)):
         found.append((KIND_SCRIPT_INLINE, "", None))
     if _ENCODED_RE.search(command) or base64_tokens(command):
         found.append((KIND_SCRIPT_ENCODED, "", None))

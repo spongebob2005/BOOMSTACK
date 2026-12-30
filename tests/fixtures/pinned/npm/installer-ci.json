@@ -75,7 +75,7 @@
         "label": "Plugins",
         "status": "ok",
         "duration_ms": 0,
-        "detail": "8 ran, 0 skipped, 0 failed; 27 findings"
+        "detail": "8 ran, 0 skipped, 0 failed; 26 findings"
       },
       {
         "id": "rules",
@@ -149,7 +149,7 @@
         "useEncryptAndEncode": true,
         "hasImplicitInstallScript": false,
         "scriptRemoteExec": true,
-        "scriptInlineNode": true,
+        "scriptInlineNode": false,
         "scriptReadsSecrets": true,
         "useDynamicFunction": true
       }
@@ -483,30 +483,6 @@
         "id": "f11",
         "plugin_id": "install-hooks",
         "plugin_version": "0.1.0",
-        "signal_id": "hooks.inline_eval",
-        "family": "hooks",
-        "group": "hooks",
-        "severity": "high",
-        "confidence": 0.9,
-        "weight": 0.55,
-        "contribution": 0.495,
-        "in_script": true,
-        "at_start": false,
-        "counted": false,
-        "suppressed_by": null,
-        "explanation": "An install script runs inline code (node -e, eval).",
-        "evidence": [
-          {
-            "kind": "manifest_field",
-            "location": "package/package.json:5",
-            "excerpt": "node setup.js && sh build.sh && node -e \"require('./setup.js')\""
-          }
-        ]
-      },
-      {
-        "id": "f12",
-        "plugin_id": "install-hooks",
-        "plugin_version": "0.1.0",
         "signal_id": "hooks.network_fetch",
         "family": "hooks",
         "group": "hooks",
@@ -528,7 +504,7 @@
         ]
       },
       {
-        "id": "f13",
+        "id": "f12",
         "plugin_id": "install-hooks",
         "plugin_version": "0.1.0",
         "signal_id": "hooks.reads_secrets",
@@ -552,7 +528,7 @@
         ]
       },
       {
-        "id": "f14",
+        "id": "f13",
         "plugin_id": "install-hooks",
         "plugin_version": "0.1.0",
         "signal_id": "hooks.sensitive_path",
@@ -576,7 +552,7 @@
         ]
       },
       {
-        "id": "f15",
+        "id": "f14",
         "plugin_id": "code-behaviour",
         "plugin_version": "0.1.0",
         "signal_id": "exec.child_process",
@@ -600,7 +576,7 @@
         ]
       },
       {
-        "id": "f16",
+        "id": "f15",
         "plugin_id": "install-hooks",
         "plugin_version": "0.1.0",
         "signal_id": "hooks.runs_js",
@@ -629,7 +605,7 @@
         ]
       },
       {
-        "id": "f17",
+        "id": "f16",
         "plugin_id": "install-hooks",
         "plugin_version": "0.1.0",
         "signal_id": "hooks.runs_script",
@@ -653,7 +629,7 @@
         ]
       },
       {
-        "id": "f18",
+        "id": "f17",
         "plugin_id": "code-behaviour",
         "plugin_version": "0.1.0",
         "signal_id": "net.outbound",
@@ -677,7 +653,7 @@
         ]
       },
       {
-        "id": "f19",
+        "id": "f18",
         "plugin_id": "code-behaviour",
         "plugin_version": "0.1.0",
         "signal_id": "obf.byte_string",
@@ -701,7 +677,7 @@
         ]
       },
       {
-        "id": "f20",
+        "id": "f19",
         "plugin_id": "install-hooks",
         "plugin_version": "0.1.0",
         "signal_id": "hooks.ip_literal",
@@ -725,7 +701,7 @@
         ]
       },
       {
-        "id": "f21",
+        "id": "f20",
         "plugin_id": "install-hooks",
         "plugin_version": "0.1.0",
         "signal_id": "hooks.runs_external",
@@ -749,7 +725,7 @@
         ]
       },
       {
-        "id": "f22",
+        "id": "f21",
         "plugin_id": "code-behaviour",
         "plugin_version": "0.1.0",
         "signal_id": "env.read",
@@ -773,7 +749,7 @@
         ]
       },
       {
-        "id": "f23",
+        "id": "f22",
         "plugin_id": "install-hooks",
         "plugin_version": "0.1.0",
         "signal_id": "hooks.present",
@@ -807,7 +783,7 @@
         ]
       },
       {
-        "id": "f24",
+        "id": "f23",
         "plugin_id": "code-behaviour",
         "plugin_version": "0.1.0",
         "signal_id": "obf.crypto_or_compression",
@@ -831,7 +807,7 @@
         ]
       },
       {
-        "id": "f25",
+        "id": "f24",
         "plugin_id": "code-behaviour",
         "plugin_version": "0.1.0",
         "signal_id": "os.fingerprint",
@@ -855,7 +831,7 @@
         ]
       },
       {
-        "id": "f26",
+        "id": "f25",
         "plugin_id": "code-behaviour",
         "plugin_version": "0.1.0",
         "signal_id": "code.parse_errors",
@@ -879,7 +855,7 @@
         ]
       },
       {
-        "id": "f27",
+        "id": "f26",
         "plugin_id": "code-behaviour",
         "plugin_version": "0.1.0",
         "signal_id": "fs.access",
@@ -1000,7 +976,7 @@
     "           features ok > plugins ok > rules ok > ml disabled > risk ok > policy ok >",
     "           install skipped > audit skipped",
     "",
-    "Findings: 27 (4 counted in the score)",
+    "Findings: 26 (4 counted in the score)",
     "  CRITICAL obf.identifier_mangling  package/setup.js:15  [runs at install]",
     "           The code hides the names it uses, or has names that only obfuscators produce. It runs at install time.",
     "           > const _0x3f2a = (code) => eval(code);",
@@ -1031,7 +1007,7 @@
     "  HIGH     hooks.encoded_payload  package/package.json:7  [runs at install; not counted]",
     "           An install script decodes or carries an encoded payload.",
     "           > node payload.dat; node /opt/tool.js; echo aGk= | base64 -d",
-    "  ... and 17 more (use --json for all of them)",
+    "  ... and 16 more (use --json for all of them)",
     "",
     "Top reasons:",
     "  - rule install_hook_remote_exec: an install script downloads code and runs it",

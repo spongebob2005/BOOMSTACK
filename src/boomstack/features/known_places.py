@@ -31,7 +31,7 @@ _HISTORY = "the history of commands"
 _BROWSER = "a browser"
 _WALLET = "a crypto wallet"
 _METADATA = "the metadata service of a cloud"
-_KEYCHAIN = "the keychain of the system"
+KEYCHAIN = "the keychain of the system"
 
 # Names that begin with a dot: what may follow, in lower case, with the kind and what it is.
 _AFTER_END = r"(?![\w-])"
@@ -168,7 +168,7 @@ _WORDS: Mapping[str, tuple[str, str]] = {
     "telegram desktop/tdata": (KIND_CREDENTIALS, "Telegram"),
     **dict.fromkeys(
         ("library/keychains", "login.keychain", "microsoft/credentials", "microsoft/protect"),
-        (KIND_CREDENTIALS, _KEYCHAIN),
+        (KIND_CREDENTIALS, KEYCHAIN),
     ),
     "consolehost_history": (KIND_CREDENTIALS, _HISTORY),
     # An address of a cloud that gives its machines their keys
@@ -186,10 +186,10 @@ _WORDS: Mapping[str, tuple[str, str]] = {
     "kubectl get secret": (KIND_CREDENTIALS, "Kubernetes"),
     **dict.fromkeys(
         ("find-generic-password", "find-internet-password", "dump-keychain"),
-        (KIND_CREDENTIALS, _KEYCHAIN),
+        (KIND_CREDENTIALS, KEYCHAIN),
     ),
-    "secret-tool lookup": (KIND_CREDENTIALS, _KEYCHAIN),
-    "secret-tool search": (KIND_CREDENTIALS, _KEYCHAIN),
+    "secret-tool lookup": (KIND_CREDENTIALS, KEYCHAIN),
+    "secret-tool search": (KIND_CREDENTIALS, KEYCHAIN),
     # Programs that search a disk for secrets
     "trufflehog": (KIND_CREDENTIALS, "a search for secrets"),
     # What runs by itself

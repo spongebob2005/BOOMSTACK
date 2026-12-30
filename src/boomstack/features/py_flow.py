@@ -39,6 +39,7 @@ from .py_names import (
     MAX_PARTS,
     ONLY_IF_CALLED,
     TELLING,
+    TEXT_HELPERS,
     UNREPORTED_MODULES,
     known_name,
     members,
@@ -180,6 +181,8 @@ def _origin(values: int, part: str) -> int:
         origin |= _FETCHER
     if values & _GIVE_CONNECTION:
         origin |= _CONNECTION
+    if part in TEXT_HELPERS:
+        origin &= ~_FETCHER
     if origin & _FETCHER and part in (CALLED, CALLED_EMPTY):
         origin |= _FETCHED
     if origin & _CONNECTION and part in _RECEIVES:

@@ -1156,7 +1156,9 @@ class Lookups:
         text = constant.text.strip()
         if len(text) <= _MAX_NAME_CHARS:
             words = text.lower().replace(":", ".").split(".")
-            if TELLING_WORDS.issuperset(words) and constant.hidden_words():
+            # "abc" is the name of a module, but on its own it is what tests encode and decode.
+            is_name = words != ["abc"] and TELLING_WORDS.issuperset(words)
+            if is_name and constant.hidden_words():
                 yield KIND_PY_HIDDEN_NAME, text[:_DETAIL_CHARS], Capability.MANGLED_NAMES
         if (
             isinstance(constant.value, bytes)

@@ -24,7 +24,9 @@ parallel_scans = 4
 # Network
 connect_timeout_s = 5
 read_timeout_s = 30         # the longest wait for the next bytes, not for the whole answer
-max_packument_mb = 64       # vite's full packument was 39 MB and next's 32 MB in Dec 2026
+# The index entry of a package, with all of its versions. renovate had 79 MB and @prisma/client 69 MB in
+# Dec 2026; reading the latter took 1 s and 350 MB of memory.
+max_packument_mb = 128
 # One download, held in memory. The wheel of torch for Windows had 126 MB in Dec 2026; those for
 # Linux with GPU libraries, up to 860 MB, stay out of reach.
 max_tarball_mb = 200

@@ -265,14 +265,19 @@ _VALUES = (
     "Request PreparedRequest Response BaseAdapter HTTPResponse BaseHTTPResponse "
     "HTTPMessage HTTPHeaderDict RequestField Timeout ClientTimeout Retry "
     "exceptions codes responses parse_url make_headers disable_warnings util "
-    "url2pathname pathname2url quote unquote urlencode urlparse urljoin urlsplit "
     "getproxies proxy_bypass parse_http_list "
     "SSHConfig PKey RSAKey ECDSAKey Ed25519Key AutoAddPolicy "
     "PIPE STDOUT DEVNULL TimeoutExpired CompletedProcess list2cmdline STARTUPINFO "
     "Structure Union POINTER byref sizeof addressof create_string_buffer "
     "__version__ __doc__ __name__ __file__ __module__"
 )
-_REACHES_NOBODY = frozenset(_VALUES.split())
+# Of these, the ones that only take a text apart or put one together. What they give is not from
+# the network, although a library for the network has them.
+TEXT_HELPERS = frozenset(
+    {"url2pathname", "pathname2url", "quote", "unquote", "urlencode", "urlparse", "urljoin"}
+    | {"urlsplit", "compat_shell_split"}
+)
+_REACHES_NOBODY = frozenset(_VALUES.split()) | TEXT_HELPERS
 _REACHES_NOBODY_RE = re.compile(
     r"\w+(?:Error|Exception|Warning)|c_[a-z0-9_]+"
     # AF_INET is a constant, and SMTP_SSL a class for connections.

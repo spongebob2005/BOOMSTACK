@@ -45,7 +45,7 @@ from tree_sitter import Language, Node
 
 from ..deadline import NO_DEADLINE, Deadline, OutOfTime
 from .attack_signs import SIGN_CAPABILITIES, attack_signs
-from .known_places import PLACE_CAPABILITIES, SECRET_VARIABLES, known_places
+from .known_places import KEYCHAIN, PLACE_CAPABILITIES, SECRET_VARIABLES, known_places
 from .patterns import (
     download_commands,
     has_fetch_command,
@@ -65,6 +65,7 @@ from .schema import (
     KIND_BASE64_STRING,
     KIND_BUFFER,
     KIND_BYTE_STRING,
+    KIND_CREDENTIALS,
     KIND_DYNAMIC_FUNCTION,
     KIND_DYNAMIC_NAME,
     KIND_ENV,
@@ -140,6 +141,17 @@ _MORE_NETWORK_MODULES = frozenset(
 _STARTS_PROGRAM = frozenset({"exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync"})
 _STARTS_IN_BUN = _STARTS_PROGRAM | {"$"}  # $`command` is a shell
 _SOCKET_MODULES = frozenset({"net", "tls"})
+_OUTPUTS = ("stdout", "stderr")
+# Code that can make the "output" of an object something else than that of a program on this
+# computer: it is given a value, or a program is named that passes on what another computer sends.
+_OTHER_OUTPUT_RE = re.compile(
+    rb"""\bstd(?:out|err)(?:["'`]\s*+\]?+)?+\s*+(?:=(?![=>])|:\s*+(?:\w|\$(?!\{)))"""
+    rb"""|["'`/\\](?:nc|ncat|netcat|socat|telnet|openssl|curl|wget|ssh)(?:\.exe)?["'`\s]"""
+)
+_MAX_STATEMENTS_BACK = 5  # looked at for the constant that a call uses
+# Libraries for cryptography name a constant after its value, as in "_0x71n = BigInt(0x71)". Tools
+# that hide names write nothing but hexadecimal digits after the "_0x".
+_BIG_NUMBER_RE = re.compile(r"_0x[0-9a-fA-F]++n")
 _SHELL_RE = re.compile(
     r"(?:/(?:usr/)?bin/)?(?:ba|z|da)?sh|(?:cmd|powershell)(?:\.exe)?", re.IGNORECASE
 )
@@ -1062,6 +1074,7 @@ def _analyse_tree(
         for name in names:
             if name == "secrets":  # the passwords that the system keeps
                 add(KIND_SENSITIVE_PATH, node, "Bun.secrets")
+                add(KIND_CREDENTIALS, node, KEYCHAIN)
             elif name == "env":
                 add(KIND_ENV, node)
                 environment.is_read = True
@@ -1081,6 +1094,7 @@ def _analyse_tree(
 
     names = _OtherNames(source)
     environment = _Environment(source, for_bun)
+    other_output = _OTHER_OUTPUT_RE.search(source) is not None
     has_jsx = False
     # Each node comes with the nodes around it: to look up a parent takes longer the deeper it is.
     stack = [root]
@@ -1112,7 +1126,7 @@ def _analyse_tree(
             elif name == "fetch":
                 if _is_called(node, around) or _is_handed_on(source, node, around):
                     add(KIND_NETWORK_CALL, node, name)
-            elif name.startswith("_0x"):
+            elif name.startswith("_0x") and not _BIG_NUMBER_RE.fullmatch(name):
                 add(KIND_MANGLED, node, name[:40])
             if for_bun and name == "Bun":
                 add_bun(_bun_names(source, node, around), node)
@@ -1121,6 +1135,13 @@ def _analyse_tree(
             starts_program = _STARTS_IN_BUN if for_bun else _STARTS_PROGRAM
             _check_what_runs(source, node, add, add_with, starts_program)
             called = _member_name(source, _callee(node))
+            gives_input = (
+                called == "pipe" and _member_name(source, _first_argument(node)) == "stdin"
+            )
+            if gives_input and (
+                other_output or not _is_output(source, _object_of(_callee(node)), around)
+            ):
+                add(KIND_SOCKET_SHELL, node)
             add_places(node, around, called)
         elif kind in ("import_statement", "export_statement"):
             name = _loaded_name(source, node)
@@ -2119,8 +2140,36 @@ def _check_what_runs(source: bytes, node: Node, add, add_with, starts_program: S
             add(KIND_REMOTE_COMMAND, node, name)
         if any(map(lists_variables, texts)):
             add_with(name, node, _FORKS, KIND_ALL_VARIABLES)
-    elif name == "pipe" and _member_name(source, _first_argument(node)) == "stdin":
-        add(KIND_SOCKET_SHELL, node)
+
+
+def _is_output(source: bytes, node: Node | None, around: _Around) -> bool:
+    """Whether it is the output of a program, as in ``a.stdout.pipe(b.stdin)``.
+
+    That is what a shell does for "a | b". The output can also have a name, if a constant right
+    before the call gives it that.
+    """
+    node = _unwrap(node)
+    if node is not None and node.type == "identifier":
+        node = _constant_before(source, _name(source, node), around)
+    return _member_name(source, node) in _OUTPUTS and _object_of(node) is not None
+
+
+def _constant_before(source: bytes, name: str, around: _Around) -> Node | None:
+    """The value of a constant from one of the last few statements of the same block."""
+    statement = None
+    while around is not None and around[0].type not in ("statement_block", "program"):
+        statement, around = around
+    for _ in range(_MAX_STATEMENTS_BACK):
+        statement = statement.prev_named_sibling if statement is not None else None
+        if statement is None:
+            return None
+        if statement.type != "lexical_declaration" or statement.child(0).type != "const":
+            continue
+        for declared in statement.named_children[:_MAX_STATEMENTS_BACK]:
+            given = declared.child_by_field_name("name")
+            if given is not None and _name(source, given) == name:
+                return _unwrap(declared.child_by_field_name("value"))
+    return None
 
 
 def _check_arguments(source: bytes, call: Node, add, add_module) -> None:
@@ -2221,7 +2270,7 @@ _REGEX_CHECKS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     (KIND_BUFFER, re.compile(r"\bBuffer\s*\.\s*from\s*\(|\bnew\s+Buffer\s*\(")),
-    (KIND_MANGLED, re.compile(r"\b_0x[0-9a-fA-F]+")),
+    (KIND_MANGLED, re.compile(r"\b_0x(?![0-9a-fA-F]++n\b)[0-9a-fA-F]")),
     (KIND_OS_CALL, re.compile(r"\bos\s*\.\s*[A-Za-z_]\w*\s*\(")),
 )
 
@@ -2326,6 +2375,7 @@ _BUN_CHECKS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
         re.compile(rf"{_OF_BUN}(?:connect|listen|redis|RedisClient|sql|SQL|postgres)\b"),
     ),
     (KIND_SENSITIVE_PATH, "Bun.secrets", re.compile(rf"{_OF_BUN}secrets\b")),
+    (KIND_CREDENTIALS, KEYCHAIN, re.compile(rf"{_OF_BUN}secrets\b")),
     (KIND_ENV, "", re.compile(rf"(?:{_OF_BUN}|\bimport\s*+\.\s*+meta\s*+\.\s*+)env\b")),
     (KIND_DYNAMIC_FUNCTION, "", re.compile(rf"{_OF_BUN}plugin\b|\bShadowRealm\b")),
 )

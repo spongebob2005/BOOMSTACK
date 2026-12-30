@@ -90,6 +90,11 @@ def last_line(source):
         f"{GET}from subprocess import call as c\nc(r.text, shell=True)",
         f"{GET}from subprocess import *\nrun(r.text, shell=True)",
         f"{GET}import subprocess\nf = subprocess.run\nf(r.text, shell=True)",
+        # A helper for texts gives what it is given, and its name can stand for something else.
+        f"{GET}from requests.compat import unquote\nexec(unquote(r.text))",
+        f"{GET}exec(r.quote)",
+        "import requests\nrequests.quote = requests.get\nexec(requests.quote('u').text)",
+        "from requests import get as quote\nexec(quote('u').text)",
     ],
 )
 def test_code_from_the_network_is_found_where_it_runs(source):
@@ -116,6 +121,15 @@ def test_code_from_the_network_is_found_where_it_runs(source):
         f"{GET}import subprocess\nsubprocess.run(['git', 'tag', r.json()['v']])",
         f"{GET}import subprocess\nx = unpack(r.content)\nsubprocess.run([x, '--version'])",
         f"{GET}import webbrowser\nwebbrowser.open(r.json()['v'])",
+        # A library for the network also has helpers that reach nobody.
+        (
+            "import subprocess\nfrom botocore.compat import compat_shell_split\n"
+            "subprocess.run(compat_shell_split(command))"
+        ),
+        (
+            "import subprocess\nfrom requests.compat import quote\n"
+            "subprocess.run('git log ' + quote(name), shell=True)"
+        ),
         f"{GET}import subprocess\nsubprocess.run()\nexec()",
         # Names are not told apart by function, so what a class is made from says too little.
         (

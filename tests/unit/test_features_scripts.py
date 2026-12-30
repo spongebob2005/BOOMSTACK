@@ -87,6 +87,51 @@ def test_near_misses_are_not_dangerous(command):
     assert KIND_HOOK in found
 
 
+# Many packages load their install script like this, so that a failure of it does not matter.
+@pytest.mark.parametrize(
+    "command",
+    [
+        "node -e \"require('./x')\"",
+        "node -e \"try{require('./x')}catch(e){}\"",
+        "node --eval 'try { require(\"./x.js\"); } catch { }' || exit 0",
+        "node.exe -e \"require('./x');\" && echo done",
+    ],
+)
+def test_inline_code_that_only_loads_a_file_is_not_hidden(command):
+    manifest = {"scripts": {"postinstall": command}}
+    files = {"package/x.js": "require('child_process')"}
+    found = analyse_scripts(manifest, "", "package/package.json", "package", files, False)
+    kinds_found = {o.kind for o in found}
+    assert KIND_SCRIPT_INLINE not in kinds_found
+    assert KIND_SCRIPT_RUNS_JS in kinds_found
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "node -e \"require('x')\"",
+        "node -e \"require('./x'); run()\"",
+        "node -e \"require('./x')(1)\"",
+        "node -e \"try{require('./x')}catch(e){run()}\"",
+        "node -e \"require('./x')\"';run()'",
+        "node -e \"require('./x')\"$MORE",
+        'node -e "require(\'./x\')" -e "run()"',
+        'node -e "require(\'./x\')" -p "run()"',
+        'node -e "require(\'./x\')" && node -e "run()"',
+        "node -e \"require('./$NAME')\"",
+        "node -e \"require('./`name`')\"",
+        "node -p \"require('./x')\"",
+    ],
+)
+def test_other_inline_code_is_reported(command):
+    assert KIND_SCRIPT_INLINE in kinds({"postinstall": command})
+
+
+def test_a_file_that_inline_code_loads_and_that_is_missing_is_reported():
+    found = kinds({"postinstall": "node -e \"try{require('./gone')}catch(e){}\""})
+    assert KIND_SCRIPT_RUNS_EXTERNAL in found
+
+
 def test_url_alone_is_recorded_but_is_not_a_download():
     found = kinds({"postinstall": "echo https://example.test"})
     assert KIND_SCRIPT_URL in found
