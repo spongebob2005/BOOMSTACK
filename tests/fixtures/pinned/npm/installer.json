@@ -494,7 +494,7 @@
         "at_start": false,
         "counted": false,
         "suppressed_by": null,
-        "explanation": "An install script uses a download tool.",
+        "explanation": "An install script uses a tool that downloads or sends something.",
         "evidence": [
           {
             "kind": "manifest_field",

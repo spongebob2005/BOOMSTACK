@@ -3,7 +3,7 @@
   "generated_at": "2026-12-09T12:00:00.000Z",
   "tool": {
     "name": "boomstack",
-    "version": "0.2.0"
+    "version": "0.3.0"
   },
   "command": "scan",
   "mode": "developer",
@@ -315,7 +315,7 @@
       "at_start": false,
       "counted": false,
       "suppressed_by": null,
-      "explanation": "An install script uses a download tool.",
+      "explanation": "An install script uses a tool that downloads or sends something.",
       "evidence": [
         {
           "kind": "manifest_field",

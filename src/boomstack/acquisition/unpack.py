@@ -6,7 +6,7 @@ from ..config import Limits
 from ..deadline import NO_DEADLINE, Deadline
 from ..models import ArchiveContents, PluginFinding, Severity
 from ..untrusted import parse_json
-from .archive import Layout, finding, take_inventory
+from .archive import TEXT_EXTENSIONS, Layout, finding, take_inventory
 from .tar_entries import TarEntries
 
 
@@ -32,6 +32,7 @@ _NPM_TARBALL = Layout(
     format="gzipped tar archive",
     normalise=normalise_name,
     is_manifest=_is_root_manifest,
+    text=TEXT_EXTENSIONS | {".gyp", ".gypi"},  # node-gyp runs the commands in these
     kept=frozenset({".ts", ".tsx", ".mts", ".cts", ".jsx"}),  # Bun runs them, and Node does not
 )
 

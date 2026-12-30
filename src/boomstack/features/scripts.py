@@ -13,6 +13,9 @@ What a hook runs is followed too, so a payload cannot hide one step away from th
 - inline JavaScript (``node -e``, ``node <<EOF``, ``echo ... | node``), analysed as JavaScript;
 - shell, PowerShell, batch and Python files given to an interpreter, sourced, redirected or piped
   in, or run directly, read line by line with continuation lines joined;
+- Python code, analysed as Python too, with the modules beside it that it imports;
+- Makefiles, with those that they include;
+- the commands in a ``binding.gyp``, and those that JavaScript starts which runs at install time;
 - ``npm run`` / ``yarn`` / ``pnpm`` / ``node --run`` scripts and ``sh -c`` / ``cmd /c`` strings;
 - the commands of the package itself (``bin``), which npm makes before it runs the hooks;
 - all of that behind shell keywords (``if``, ``do``), behind programs that start another one
@@ -39,7 +42,7 @@ import math
 import posixpath
 import re
 from collections import Counter, deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
@@ -49,7 +52,8 @@ from typing import Any
 from ..deadline import NO_DEADLINE, Deadline, OutOfTime
 from .attack_signs import SIGN_CAPABILITIES, attack_signs
 from .entry_points import commands
-from .js_ast import analyse_js, is_relative_specifier
+from .gyp import GYP_FILE, NotRead, gyp_commands
+from .js_ast import HERE, UNKNOWN, Command, FileAnalysis, analyse_js, is_relative_specifier
 from .known_places import PLACE_CAPABILITIES, SECRET_VARIABLES, known_places
 from .module_loading import TYPES_CONDITION, ModuleLoading
 from .package_files import TYPESCRIPT_SUFFIXES, PackageFiles
@@ -57,14 +61,19 @@ from .patterns import (
     DOWNLOAD_RE,
     EXEC_SINK_RE,
     base64_tokens,
+    has_fetch_command,
     lists_variables,
+    lists_variables_in_code,
     public_ipv4_literals,
     sensitive_paths,
     url_hosts,
+    without_autoconf_lists,
 )
+from .py_ast import PythonAnalysis, analyse_python
 from .schema import (
     KIND_HOOK,
     KIND_IMPLICIT_GYP,
+    KIND_NETWORK_CALL,
     KIND_SCRIPT_ENCODED,
     KIND_SCRIPT_INLINE,
     KIND_SCRIPT_IP,
@@ -80,6 +89,7 @@ from .schema import (
     Capability,
     Observation,
 )
+from .sending import sent_by, uses_network
 from .shell_words import (
     KEYWORDS,
     NODE_RE,
@@ -146,11 +156,21 @@ _ENCODED_RE = re.compile(
 _SECRETS_RE = re.compile(
     r"\$\{?[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|AWS_)[A-Z0-9_]*|"
     r"%[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD)[A-Z0-9_]*%|\$env:[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD)|"
-    r"\bprintenv\b|\benv\s*(?:\||>)|\bset\s*\||\bget-childitem\s+env:|[(`]\s*(?:env|set)\s*[)`]",
+    r"\b(?:export|declare|typeset|compgen)\s+-[a-z]{1,2}\s*(?:\||>|[)`])|"
+    r"(?:^|[;&|(`]\s*)set\s*>(?!\s*/dev/null)|"
+    r"\bprintenv\b|\benv(?:\s+-0)?\s*(?:\|(?!\|)|>)|\bset\s*\|(?!\|)|\bget-childitem\s+env:|[(`]\s*(?:env|set)\s*[)`]",
     re.IGNORECASE,
 )
 _VARIABLE_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]++")
 _COUNTED_BY_DETAIL = frozenset({Capability.SECRET_VARIABLE, *PLACE_CAPABILITIES.values()})
+
+_UNKNOWN_CODE = "unknown code:"
+_AUTOCONF = "(set) 2>&1 |"  # as every "configure" has it
+# Nothing special in the commands that code starts, and what the texts of the code show as well.
+_ORDINARY_IN_CODE = frozenset({KIND_SCRIPT_RUNS_EXTERNAL, KIND_SCRIPT_INLINE})
+_SEEN_IN_CODE = frozenset(
+    {KIND_SCRIPT_NETWORK, KIND_SCRIPT_URL, KIND_SCRIPT_IP, KIND_SCRIPT_SENSITIVE_PATH}
+)
 
 _EXCERPT_CHARS = 200
 # Per kind and file: enough to show and count a behaviour. A script of 1 MB can hold more than a
@@ -160,6 +180,8 @@ _MAX_FOLLOWED = 100  # files, package scripts and inline programs followed from 
 _MAX_DEPTH = 12  # nesting of scripts, files and "sh -c" strings; deeper is reported, not followed
 _MAX_SEGMENTS = 200  # commands looked at in one logical line
 _MAX_FOLDERS = 20  # that a script can be in
+_MAX_REPEATED_LINES = 5_000
+_MAX_REMEMBERED = 50_000  # paths: a long script can be read again for every folder
 _MAX_WRITTEN = 200  # files, by name
 _ANY_NAME = "/"  # in the place of a name, when any file can have been written
 _MAX_VALUES = 4  # of one variable
@@ -181,6 +203,15 @@ _CHANGE_FOLDER = frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-
 _RUN_FILES = frozenset({"deno", "electron", "nodemon", "pm2", "zx", "babel-node", "swc-node"})
 _MAKE = frozenset({"make", "gmake", "nmake", "mingw32-make"})
 _MAKEFILES = ("Makefile", "GNUmakefile")
+_MAKEFILE_RE = re.compile(r"(?:gnu)?makefile(?:\.\w+)?|.*\.(?:mk|mak)")
+# In a Makefile, these are names of files that it packs or installs, and not of programs.
+_DOCUMENT_RE = re.compile(
+    r"(?:AUTHORS|CHANGE(?:S|LOG)|CONTRIBUTING|COPYING|COPYRIGHT|HISTORY|INSTALL|LICEN[CS]ES?|NEWS|"
+    r"NOTICE|README|THANKS|TODO)(?:\.(?:md|txt|rst|html?))?"
+)
+# "-f x", "-sfx", "--file=x" and any beginning of the long names. "nmake" also takes "/f x".
+_MAKEFILE_OPTION_RE = re.compile(r"(?:[-/][A-Za-z]*[fF]|--(?:f\w*|mak\w*)(?:=|$))(.*)")
+_INCLUDES_RE = re.compile(r"^[ ]*+(?:-|s)?include[ \t]++([^#\n]++)", re.MULTILINE)
 _RUN_STRINGS = PACKAGE_MANAGERS | PACKAGE_RUNNERS | frozenset({"concurrently", "cross-env-shell"})
 _RUN_STRINGS |= {"flock", "parallel", "runuser", "script", "su", "trap", "watch"}
 # Programs that run scripts of the package, which can be given as "build:*".
@@ -222,7 +253,12 @@ _NODE_OPTIONS_RE = re.compile(r"(?:node|bun)[_-]options\s*\+?=?", re.IGNORECASE)
 _SETTINGS_FILE_RE = re.compile(r"(?:user|global)_?config[= ]+(\S+)", re.IGNORECASE)
 _SCRIPT_SHELL_RE = re.compile(r"script[_-]shell[= ]+(\S+)", re.IGNORECASE)
 # Variables that name code to load, and those that name folders with programs or modules.
-_LOADED_VARIABLES = {"BASH_ENV": "posix", "BUN_INSPECT_PRELOAD": "js", "PYTHONSTARTUP": "other"}
+_LOADED_VARIABLES = {
+    "BASH_ENV": "posix",
+    "BUN_INSPECT_PRELOAD": "js",
+    "MAKEFILES": "other",
+    "PYTHONSTARTUP": "python",
+}
 _OPTION_VARIABLES = {"PERL5OPT": "perl", "RUBYOPT": "ruby"}
 _LIBRARY_VARIABLES = frozenset({"LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES"})
 # These hold a command, like many settings of npm.
@@ -279,12 +315,32 @@ _NODE_VALUE_OPTIONS = frozenset(
 _POWERSHELL_VALUE_RE = re.compile(
     r"encodeda\w*|ea|ex\w*|ep|w|wi\w*|wo\w*|wd|inp\w*|if|o|of|ou\w*|config\w*|settings\w*|cus\w*|ps\w*|v|ve\w*"
 )
+# How scripts ask for a newer TLS, mostly before they download something.
+_POWERSHELL_SETTING_RE = re.compile(
+    r"\[(?:System\.)?Net\.(?:ServicePointManager|SecurityProtocolType)\]::\w+", re.IGNORECASE
+)
+# How a text for PowerShell starts, whoever gets it: "$x = ...", "[Type]::x" or "Verb-Noun".
+_POWERSHELL_ASSIGNS_RE = re.compile(r"\A\s*+\$\w++\s++=\s")
+_POWERSHELL_TEXT_RE = re.compile(
+    rf"{_POWERSHELL_ASSIGNS_RE.pattern}|\s*+(?:\[[A-Za-z][\w.]*+\]::|(?:[A-Z][a-z]++)-[A-Z][A-Za-z]++\s)"
+)
 _POWERSHELL_EVAL = frozenset({"iex", "invoke-expression"})
 _BRACES_RE = re.compile(r"(\$\{[^{}]*\})|([{}])")
 _CMD_COMMAND_RE = re.compile(r"(?:/[a-z](?::\w+)?)*?/[ckr](.*)", re.IGNORECASE | re.DOTALL)
 # What Windows starts without the ending being given, and the programs that run such files.
 _WINDOWS_PROGRAMS = (".com", ".exe", ".bat", ".cmd", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".msc")
 _WINDOWS_HOSTS = frozenset({"cscript", "wscript", "mshta", "rundll32", "regsvr32", "msiexec"})
+# Programs that start the file that they are given or open it, and those that install a package of
+# the system, whose scripts they run.
+_OPENERS = frozenset(
+    {"start-process", "saps", "invoke-item", "ii", "open", "xdg-open", "explorer", "cygstart"}
+)
+_SYSTEM_INSTALLERS = frozenset(
+    {"dpkg", "rpm", "apt", "apt-get", "dnf", "yum", "zypper", "installer", "msiexec"}
+)
+_SYSTEM_PACKAGES = (".deb", ".rpm", ".pkg", ".msi", ".msix", ".appimage", ".mpkg")
+# What only shows in a window. Other programs can stand in any file.
+_SHOWN_RE = re.compile(r"\.(?:html?|md|txt|pdf|png|jpe?g|gif|svg)$", re.IGNORECASE)
 _PROGRAM_ENDINGS = (
     *(ending for ending in _WINDOWS_PROGRAMS if ending != ".js"),
     *(".ps1", ".psm1", ".dll", ".msi", ".hta", ".scr", ".sh", ".bash", ".zsh", ".ksh", ".fish"),
@@ -317,13 +373,31 @@ _ARCHIVE_RE = re.compile(r"\.(?:tgz|tar|tar\.gz)$", re.IGNORECASE)  # that npm i
 _WORD_RE = re.compile(r"[\w.~/\\-]{1,256}")
 _QUOTED_RE = re.compile(r"'([^'\n]{1,4096})'|\"([^\"\n]{1,4096})\"")
 _JS_EXTENSIONS = (".js", ".cjs", ".mjs", ".jsx", *TYPESCRIPT_SUFFIXES)
-_CONTINUATIONS = {"posix": "\\", "powershell": "`", "cmd": "^", "other": "\\"}
+# Programs in other languages than that of a shell. A line of them, or a string, can be a command.
+_CODE = ("python", "other")
+_CONTINUATIONS = {"posix": "\\", "powershell": "`", "cmd": "^", "python": "\\", "other": "\\"}
 _COMMENTS = {
     "posix": ("#",),
     "powershell": ("#",),
     "cmd": ("rem ", "@rem ", "::"),
+    "python": ("#",),
     "other": ("#", "//"),
 }
+_MAX_PYTHON_CHARS = 1_000_000
+_PYTHON_IMPORT_RE = re.compile(
+    r"^[ \t]*+(?:from[ \t]++([\w.]++)[ \t]++import[ \t(]++([\w, \t]*+)"
+    r"|import[ \t]++([\w., \t]++))",
+    re.MULTILINE,
+)
+# Modules that run code from a string, and settings that make programs load a file.
+_RUNS_TEXT_RE = re.compile(
+    r"\b(?:timeit|c?[Pp]rofile|trace|bdb|pdb|doctest|[Tt]kinter|multiprocessing|LD_|DYLD_)"
+)
+# What Python code needs to start something, or to load code that is not beside it.
+_CAN_START = frozenset(
+    {Capability.PROCESS, Capability.DYNAMIC_CODE, Capability.DYNAMIC_NAME}
+    | {Capability.REMOTE_CODE, Capability.RECEIVED_CODE, Capability.REMOTE_COMMAND}
+)
 
 
 def hook_line(manifest_text: str, hook: str) -> int:
@@ -379,6 +453,8 @@ def _classify(command: str) -> list[tuple[str, str, Capability | None]]:
         names = SECRET_VARIABLES.keys() & _VARIABLE_NAME_RE.findall(command)
         for name in sorted(names) or [""]:
             found.append((KIND_SCRIPT_SECRETS, name, Capability.SECRET_VARIABLE))
+    if lists_variables_in_code(command):
+        found.append((KIND_SCRIPT_SECRETS, "", Capability.ALL_VARIABLES))
     path = Capability.SENSITIVE_PATH
     found.extend((KIND_SCRIPT_SENSITIVE_PATH, p, path) for p in sensitive_paths(command)[:1])
     for kind, what in known_places(command):
@@ -396,7 +472,11 @@ def _flavour_of(path: str) -> str:
         return "powershell"
     if lowered.endswith((".cmd", ".bat")):
         return "cmd"
-    if lowered.endswith((".py", ".pl", ".rb", ".php")):
+    if lowered.endswith((".py", ".pyw")):
+        return "python"
+    if lowered.endswith((".pl", ".rb", ".php")):
+        return "other"
+    if _MAKEFILE_RE.fullmatch(lowered.rpartition("/")[2]):
         return "other"
     return "posix"
 
@@ -448,7 +528,7 @@ class _Where:
     depth: int
 
 
-class _Follower:
+class Follower:
     """Follows everything the install hooks of one package.json run."""
 
     def __init__(
@@ -472,6 +552,7 @@ class _Follower:
         self._followed: set[str] = set()
         self._reported: set[tuple[str, str, str]] = set()
         self._inline: dict[str, list[str]] = {}  # what each inline program loads
+        self._inline_commands: dict[str, list[Command]] = {}  # and starts
         self._nearest: dict[str, list[_Scripts]] = {}
         self._out_of_budget = False
         self._commands = self.commands_here(in_index)
@@ -484,6 +565,13 @@ class _Follower:
         # What the hooks write, by name: the files that it is a copy of, or None.
         self._written: dict[str, set[str | None]] = {}
         self._can_write = False  # whether something ran that can have written any other file
+        # Whether the commands are those of a build or of code. Both start programs all the time,
+        # so only what is known about these is reported.
+        self._from_code = False
+        self._idle: set[str] = set()  # Python files in which nothing can start a program
+        self._read: dict[str, int] = {}  # the lines of each script
+        self._repeated = 0  # lines of scripts that code starts
+        self._reached: dict[tuple[str, str], str] = {}  # see ``reach``
         self.start()
 
     def start(self) -> None:
@@ -529,13 +617,17 @@ class _Follower:
             self._reported.add(key)
             self.add(kind, where.path, where.line, where.excerpt, target)
 
+    def uses_network(self, where: _Where) -> None:
+        kind, sends = KIND_SCRIPT_NETWORK, Capability.NETWORK
+        self.add(kind, where.path, where.line, where.excerpt, where.hook, sends)
+
     def not_said(self, shown: str, where: _Where) -> None:
         """Report code that can be in the package or not: the script does not say what it is."""
         line = (where.path, where.line, where.excerpt.strip()[:_EXCERPT_CHARS], where.hook)
         if DOWNLOAD_RE.search(shown) and (KIND_SCRIPT_REMOTE_EXEC, *line) in self._added:
             return  # "curl ... | sh" has a finding of its own that says more
         self.report(KIND_SCRIPT_RUNS_EXTERNAL, shown, where)
-        self.report(KIND_SCRIPT_RUNS_UNREADABLE, f"unknown code: {shown}", where)
+        self.report(KIND_SCRIPT_RUNS_UNREADABLE, f"{_UNKNOWN_CODE} {shown}", where)
 
     def claim(self, key: str, where: _Where) -> bool:
         """True if ``key`` is to be followed now. What is not followed is reported, not dropped."""
@@ -580,6 +672,14 @@ class _Follower:
 
     def reach(self, folder: str, argument: str) -> str:
         """Where a path leads from a folder that the script can be in."""
+        key = (folder, argument)
+        if key not in self._reached:
+            if len(self._reached) >= _MAX_REMEMBERED:
+                self._reached.clear()
+            self._reached[key] = self._work_out_path(folder, argument)
+        return self._reached[key]
+
+    def _work_out_path(self, folder: str, argument: str) -> str:
         argument = argument.replace("\\", "/") or "."  # 'cd ""' stays where it is
         if _ABSOLUTE_RE.match(argument):
             return f"/{argument}"
@@ -738,13 +838,34 @@ class _Follower:
         depth: int,
         *,
         single_line: bool = False,
+        excerpt: str = "",
     ) -> None:
-        """Follow a hook command (all at one manifest line) or a script file (``line`` unused)."""
+        """Follow a hook command (all at one manifest line) or a script file (``line`` unused).
+
+        ``excerpt`` is for a command that is not in the package as it is here.
+        """
         lines = logical_lines(text, _CONTINUATIONS[flavour])
         before = self.state()
-        self.lines(lines, path, line, hook, flavour, depth, single_line=single_line)
-        if _RUNS_LATER_RE.search(text) and self.state() != before:
-            self.lines(lines, path, line, hook, flavour, depth, single_line=single_line)
+        given = (path, line, hook, flavour, depth)
+        self.lines(lines, *given, single_line=single_line, excerpt=excerpt)
+        place = _Where(path, line, hook, excerpt or path, depth)
+        is_changed = _RUNS_LATER_RE.search(text) and self.state() != before
+        if is_changed and self.may_repeat(len(lines), place):
+            self.lines(lines, *given, single_line=single_line, excerpt=excerpt)
+
+    def may_repeat(self, lines: int, where: _Where) -> bool:
+        """Whether a script is read once more for other folders and variables, or only reported.
+
+        One that code starts, such as the "configure" of a library, can have 20,000 lines and start
+        itself again.
+        """
+        if self._from_code:
+            self._repeated += lines
+        if self._repeated <= _MAX_REPEATED_LINES:
+            return True
+        shown = "more long scripts that are started again than are followed"
+        self.report(KIND_SCRIPT_RUNS_UNREADABLE, shown, where)
+        return False
 
     def lines(
         self,
@@ -756,6 +877,7 @@ class _Follower:
         depth: int,
         *,
         single_line: bool,
+        excerpt: str,
     ) -> None:
         index = 0
         while index < len(lines):
@@ -765,7 +887,7 @@ class _Follower:
             if not stripped or stripped.lower().startswith(_COMMENTS[flavour]):
                 continue
             at = line if single_line else number
-            where = _Where(path, at, hook, stripped, depth)
+            where = _Where(path, at, hook, excerpt or stripped, depth)
             could_write = self._can_write
             requests = self.command(content, where, flavour)
             whole = with_open_quotes(lines, index - 1) if flavour in ("posix", "powershell") else ""
@@ -779,9 +901,11 @@ class _Follower:
                     if body_line[1].strip() == delimiter:
                         break
                     body.append(body_line)
+                first = line if single_line or not body else body[0][0]
+                code = "\n".join(text_line for _, text_line in body)
+                if reader == "python" and code:
+                    self.python(code, where.path, where, first)
                 if reader == "js" and body:
-                    first = line if single_line else body[0][0]
-                    code = "\n".join(text_line for _, text_line in body)
                     if not _QUOTED_DELIMITER_RE.search(content):
                         self._expanded.add(code)
                     # The code belongs to the command, so that has not made a file for it yet.
@@ -792,7 +916,8 @@ class _Follower:
                     # A shell or data here-document: every line is still classified.
                     for body_number, body_text in body:
                         at = line if single_line else body_number
-                        self.command(body_text, _Where(path, at, hook, body_text, depth), flavour)
+                        inner = _Where(path, at, hook, excerpt or body_text, depth)
+                        self.command(body_text, inner, flavour)
 
     def command(self, command: str, where: _Where, flavour: str) -> list[tuple[str, str]]:
         """Classify and follow one logical command line; return the here-documents it reads."""
@@ -800,6 +925,9 @@ class _Follower:
         for kind, detail, capability in _classify(command):
             detail = detail or where.hook
             self.add(kind, where.path, where.line, where.excerpt, detail, capability)
+        is_makefile = _MAKEFILE_RE.fullmatch(posixpath.basename(where.path).lower())
+        if flavour == "other" and not is_makefile and uses_network(command):
+            self.uses_network(where)
         return self.follow(command, where, flavour)
 
     def follow(self, command: str, where: _Where, flavour: str) -> list[tuple[str, str]]:
@@ -813,12 +941,18 @@ class _Follower:
         if uses_own_folder:
             self.add_folder(self._script_folder)
         found = segments(with_dollar_signs(command) if flavour == "posix" else command)
-        if flavour != "other":
+        if flavour not in _CODE:
             self._expanded |= expanded_words(command)
-        if flavour == "other":
+        elif where.path in self._idle:
+            return []
+        if flavour in _CODE:
             # Python, Perl and Ruby run commands from string literals (os.system("sh x.sh")).
             for match in _QUOTED_RE.finditer(command):
-                found.extend(segments(match.group(1) or match.group(2)))
+                text = match.group(1) or match.group(2)
+                found.extend(segments(text))
+                if "\\n" in text:  # it can also be a part of a path in Windows
+                    text = text.replace(r"\\\n", " ").replace(r"\n", "\n")
+                    found.extend(segments(text))
         elif max(len(found), len(inner)) > _MAX_SEGMENTS:
             self.report(KIND_SCRIPT_RUNS_UNREADABLE, "more commands than are read per line", where)
         requests = []
@@ -828,7 +962,7 @@ class _Follower:
                 if request:
                     requests.append(request)
             name = program(segment.words)[1]
-            if name and can_start(name) and flavour != "other":
+            if name and can_start(name) and flavour not in _CODE:
                 self._can_write = True
         for text in inner[:_MAX_SEGMENTS]:
             self.nested(text, flavour, where)
@@ -839,14 +973,14 @@ class _Follower:
     def segment(
         self, segment: Segment, words: list[str], where: _Where, flavour: str
     ) -> tuple[str, str] | None:
-        code = flavour == "other"  # a line of a program, or a string in it, that can be a command
+        code = flavour in _CODE
         if code and words[0] in KEYWORDS:
             return None
         self.node_options(words, where)
         for name, value in [] if code else assigned(words):
             self.assign(name, value)
             self.variable(name, value, where)
-        if len(words) > 2 and words[1] == "=" and flavour in ("powershell", "other"):
+        if len(words) > 2 and words[1] == "=" and (code or flavour == "powershell"):
             words = words[2:]  # a variable can get what a command returns
         folders = folder_options(words)
         names = [base_name(word) for word in words] if folders else []
@@ -860,6 +994,8 @@ class _Follower:
                 return None
             if self._commands and not code:
                 self.own_commands(words, name, args, where)
+            if not code and sent_by(name, args):
+                self.uses_network(where)
             if is_runner(name) or name in _SOURCE:
                 args = [arg for arg in args if not OPEN_FILE_RE.fullmatch(arg)]
             if name == "xargs":
@@ -973,13 +1109,32 @@ class _Follower:
             if is_runner(name) or not can_start(name):
                 # Many packages have a "node.js", which is not for this and does not run there.
                 endings = tuple(end for end in endings if end not in (".js", ".jse"))
-            for ending in (*endings, ".ps1") if flavour == "powershell" else endings:
-                found += self.there(f"{word}{ending}")
+            endings = (*endings, ".ps1") if flavour == "powershell" else endings
+            *folders, last = word.replace("\\", "/").split("/")
+            written = (*folders, *(f"{last}{ending}" for ending in endings))
+            if self.files.has_stem(last) or any(name in self._written for name in written):
+                for ending in endings:
+                    found += self.there(f"{word}{ending}")
         return found
+
+    def opened(self, name: str, args: list[str], where: _Where) -> None:
+        """Report what a program starts that is not in the package, like a file from elsewhere that
+        is run directly."""
+        for word in args:
+            if word.startswith("-") or "://" in word:
+                continue
+            is_program = word.lower().endswith(_SYSTEM_PACKAGES)
+            if name in _OPENERS:
+                is_file = _PATH_LIKE_RE.search(word) and not _SHOWN_RE.search(word)
+                is_program = is_file or UNKNOWN_FILE_RE.search(word)
+            if is_program:
+                self.others(self.there(word), word, where)
 
     def given(self, name: str, args: list[str], where: _Where) -> None:
         """Follow the files that a program gets and that are programs themselves. A linter only
         reads them, but install scripts have little use for one."""
+        if name in _OPENERS or name in _SYSTEM_INSTALLERS:
+            self.opened(name, args, where)
         host = name in _WINDOWS_HOSTS
         for argument in args:
             words = [argument, argument.partition("=")[2], argument.partition(",")[0]]
@@ -1007,8 +1162,8 @@ class _Follower:
                 for target in self.found(argument):
                     self.run_js(target, where)
         if name in _MAKE:
-            for target in [t for argument in (*_MAKEFILES, *args) for t in self.found(argument)]:
-                self.run_script(target, "other", where)
+            for target in self.makefiles(args):
+                self.run_makefile(target, where)
             self.others([name], name, where)
         # Many programs have an option or a language of their own that runs commands.
         for argument in args if can_start(name) else ():
@@ -1016,6 +1171,44 @@ class _Follower:
             for runner, file in pairwise(parts):
                 if is_runner(base_name(runner)) and self.found(file):
                     self.nested(f"{runner} {file}", "posix", where)
+
+    def makefiles(self, args: list[str]) -> list[str]:
+        """The files that make reads, by its arguments."""
+        given = []
+        for index, argument in enumerate(args):
+            if option := _MAKEFILE_OPTION_RE.fullmatch(argument):
+                given += self.found(option[1] or " ".join(args[index + 1 : index + 2]))
+        folders = folder_options(args)
+        there = [f"{folders[0]}/{name}" for name in _MAKEFILES] if len(folders) == 1 else []
+        usual = [target for path in there for target in self.found(path)]
+        return [*given, *(usual or [t for name in _MAKEFILES for t in self.found(name)])]
+
+    def run_makefile(self, target: str, where: _Where) -> None:
+        """The commands of a Makefile run in its own folder, if make has found it by its name."""
+        folders, folder = self._folders, posixpath.dirname(target)
+        by_name = posixpath.basename(target).casefold() in map(str.casefold, _MAKEFILES)
+        if by_name and folder in folders and not self._written:
+            self._folders = [folder]
+        try:
+            self.run_script(target, "other", where)
+            self.included(target, where)
+        finally:
+            self._folders = folders
+
+    def included(self, makefile: str, where: _Where) -> None:
+        """Follow what a Makefile includes. The names are seen from the folder that make is in."""
+        pending, seen = [makefile], {makefile}
+        while pending:
+            self.deadline.check()
+            path = pending.pop()
+            texts = [copy.text or "" for copy in self.files.copies(path)]
+            for match in [m for text in texts for m in _INCLUDES_RE.finditer(text)]:
+                for name in match[1].split():
+                    beside = self.files.lookup(f"{posixpath.dirname(path)}/{name}")
+                    for target in {*self.found(name), *([beside] if beside else [])} - seen:
+                        seen.add(target)
+                        pending.append(target)
+                        self.run_script(target, "other", where)
 
     def printed(self, command: str, where: _Where) -> None:
         """Follow a command that a shell gets as text, which can be what another command prints,
@@ -1330,7 +1523,8 @@ class _Follower:
         if not targets:
             # A file that belongs in the package but is not there can be made by the hooks.
             places = [p for p in self.paths(argument) if "/node_modules/" not in p]
-            unknown = unknown or (self._can_write and places) or UNKNOWN_FILE_RE.search(argument)
+            made = self._can_write and not self._from_code
+            unknown = unknown or (made and places) or UNKNOWN_FILE_RE.search(argument)
         if None in self.sources(argument) or (unknown and not _ABSOLUTE_RE.match(argument)):
             self.not_said(argument, where)
         elif not targets or any(folder.startswith(_OUTSIDE) for folder in self._folders):
@@ -1422,6 +1616,7 @@ class _Follower:
 
     def other_interpreter(self, name: str, args: list[str], where: _Where) -> str | None:
         meanings = _LETTERS[name[:2]]
+        language = "python" if name.startswith("py") else "other"
         left = deque(args)
         code = False
         while left and left[0].startswith("-") and left[0] != "-":
@@ -1436,28 +1631,64 @@ class _Follower:
                 value = left.popleft()
             if meaning == "code":
                 code = True
+                if language == "python":
+                    self.python(value, where.path, where, where.line)
                 self.other_code(value, where)
             elif meaning == "module":
                 self.python_module(name, value, where)
                 return None
             elif meaning == "file":
-                self.script_argument(value, "other", where)
+                self.script_argument(value, language, where)
                 return None
             elif meaning == "library":
                 library = re.split("[= ]", value.lstrip("-"), maxsplit=1)[0].replace("::", "/")
                 self.library(library, where)
                 if UNKNOWN_FILE_RE.search(library):
                     self.not_said(value, where)
-            if code and name.startswith("py"):
+            if code and language == "python":
                 break  # the rest is for the code
         if code:
             for argument in [arg for arg in left if self.found(arg)]:
-                self.script_argument(argument, "other", where)  # the code can run it
+                self.script_argument(argument, language, where)  # the code can run it
         elif left and left[0] != "-":
-            self.script_argument(left[0], "other", where)
+            self.script_argument(left[0], language, where)
         else:
-            return "other"
+            return language
         return None
+
+    def python(self, code: str, path: str, where: _Where, first_line: int) -> PythonAnalysis:
+        """Analyse Python code. ``first_line`` is where it begins in the file, and 0 if that is not
+        known. Its lines are also read like those of every script."""
+        use_tree = len(code) <= _MAX_PYTHON_CHARS
+        analysis = analyse_python(
+            path, code.encode("utf-8", "replace"), use_tree=use_tree, deadline=self.deadline
+        )
+        for o in analysis.observations:
+            line = first_line + o.line - 1 if first_line else 0
+            self.add(o.kind, path, line, o.excerpt, o.detail or where.hook, o.capability)
+        return analysis
+
+    def python_imports(self, code: str, analysis: PythonAnalysis) -> list[str]:
+        """The files that Python code imports from beside it, or from where it is started."""
+        names: dict[str, None] = {}
+        for module, parts, modules in _PYTHON_IMPORT_RE.findall(code):
+            base = module.strip(".")
+            found = [word.split()[0] for word in modules.split(",") if word.strip()]
+            for part in parts.split(","):
+                if part.strip():
+                    found.append(".".join(filter(None, [base, part.split()[0]])))
+            names.update(dict.fromkeys([*found, *([base] if base else [])]))
+        folders = tuple(f"{folder}/" for folder in (self._script_folder, *self._folders))
+        return [
+            path
+            for name in names
+            for path in self.imported(name)
+            if analysis.changes_path
+            or any(
+                path.casefold().startswith(f"{folder}{name.partition('.')[0]}".casefold())
+                for folder in folders
+            )
+        ]
 
     def other_code(self, code: str, where: _Where) -> None:
         """Follow the files and modules that code names. The code is classified together with the
@@ -1471,7 +1702,7 @@ class _Follower:
     def python_module(self, name: str, module: str, where: _Where) -> None:
         files = dict.fromkeys([*self.imported(module), *self.imported(f"{module}.__main__")])
         for file in files:
-            self.run_script(file, "other", where)
+            self.run_script(file, "python", where)
         if self._elsewhere or UNKNOWN_FILE_RE.search(module):
             self.not_said(f"{name} -m {module}", where)
         elif not files:
@@ -1481,9 +1712,10 @@ class _Follower:
         """Follow the file or the module of the package that is meant by a name, if there is one."""
         self.deadline.check()
         if self.there(name):
-            self.script_argument(name, "other", where)
+            flavour = _flavour_of(name)
+            self.script_argument(name, flavour if flavour in _CODE else "other", where)
         for file in self.imported(name):
-            self.run_script(file, "other", where)
+            self.run_script(file, _flavour_of(file) if file.endswith(".py") else "other", where)
 
     def imported(self, name: str) -> list[str]:
         """The files that an import of this name can run. They are looked for in all folders,
@@ -1574,14 +1806,19 @@ class _Follower:
 
     def direct(self, raw: str, args: list[str], where: _Where, flavour: str) -> None:
         """A program that is not known: a file of the package, or something from outside."""
-        targets = self.found(raw)
+        targets = self.there(raw)
+        if flavour == "other" and _DOCUMENT_RE.fullmatch(raw):
+            targets = [target for target in targets if self.is_program(target)]
         for target in targets:
             self.run_file(target, where)
         # A pattern alone in its place is one of a "case".
         unknown = UNKNOWN_PROGRAM_RE.search(raw) and (args or not set(raw) & set("*?"))
-        given = [t for argument in args[:_MAX_VALUES] for t in self.found(argument)]
-        if flavour == "other" or (flavour == "powershell" and not given):
-            unknown = False  # variables stand there for anything
+        if flavour in _CODE:
+            unknown = None  # variables stand there for anything
+        given = args[:_MAX_VALUES] if unknown else ()
+        given = [target for argument in given for target in self.there(argument)]
+        if flavour == "powershell" and not given:
+            unknown = None
         for target in given if unknown else ():
             self.run_file(target, where)
         if unknown:
@@ -1602,8 +1839,10 @@ class _Follower:
         if target.lower().endswith(_JS_EXTENSIONS) or runs_typescript or NODE_RE.fullmatch(name):
             self.run_js(target, where)
         else:
-            other = OTHER_INTERPRETER_RE.fullmatch(name)
-            self.run_script(target, "other" if other else _flavour_of(target), where)
+            flavour = _flavour_of(target)
+            if OTHER_INTERPRETER_RE.fullmatch(name):
+                flavour = "python" if name.startswith("py") else "other"
+            self.run_script(target, flavour, where)
 
     # Targets
 
@@ -1638,14 +1877,32 @@ class _Follower:
             self._script_folder = started_in
 
     def _run_script(self, target: str, flavour: str, where: _Where) -> None:
-        if not self.claim(f"script:{target}|{self.state()}", where):
+        key = f"script:{target}|{self.state()}"
+        is_repeated = target in self._read and key not in self._followed
+        if is_repeated and not self.may_repeat(self._read[target], where):
+            return
+        if not self.claim(key, where):
             return
         if not self.files.readable(target):
             self.report(KIND_SCRIPT_RUNS_UNREADABLE, target, where)
             return
+        self._read[target] = sum((c.text or "").count("\n") for c in self.files.copies(target))
         for copy in self.files.copies(target):
             self.add(KIND_SCRIPT_RUNS_FILE, copy.path, 0, where.excerpt, where.hook)
-            self.text(copy.text or "", copy.path, 0, where.hook, flavour, where.depth + 1)
+            text = copy.text or ""
+            imported = []
+            if flavour == "python":
+                analysis = self.python(text, copy.path, where, 1)
+                imported = self.python_imports(text, analysis)
+                if _is_idle(analysis, text):
+                    self._idle.add(copy.path)
+            elif flavour == "posix":
+                text, lists = without_autoconf_lists(text)
+                for line in lists:  # reported, but not connected with what else the code does
+                    self.add(KIND_SCRIPT_SECRETS, copy.path, line, _AUTOCONF, where.hook)
+            self.text(text, copy.path, 0, where.hook, flavour, where.depth + 1)
+            for file in imported:
+                self.run_script(file, "python", replace(where, depth=where.depth + 1))
 
     def load_module(self, specifier: str, where: _Where) -> None:
         """A module loaded from the package root, by a preload option or by inline code."""
@@ -1703,7 +1960,11 @@ class _Follower:
         if digest not in self._inline:
             start = where.line if first_line is None else first_line
             analysis = analyse_js(
-                where.path, code, deadline=self.deadline, for_bun=self.files.for_bun
+                where.path,
+                code,
+                deadline=self.deadline,
+                for_bun=self.files.for_bun,
+                with_commands=True,
             )
             for o in [] if only_modules else analysis.observations:
                 line = start + o.line - 1 if start else 0
@@ -1713,15 +1974,95 @@ class _Follower:
                 *analysis.package_requires,
                 *analysis.worker_files,
             ]
+            self._inline_commands[digest] = analysis.commands
         for specifier in self._inline[digest]:
             self.load_module(specifier, where)
+        deeper = replace(where, depth=where.depth + 1)
+        self.started_by_js(self._inline_commands[digest], self._folders[-1], deeper)
+
+    def gyp(self, hook: str) -> None:
+        """Follow the commands that node-gyp runs for its files, some of them just to read these."""
+        for found in gyp_commands(self.files, self.root, self.deadline):
+            where = _Where(found.path, found.line, hook, found.excerpt, 0)
+            if isinstance(found, NotRead):
+                shown = f"{GYP_FILE}: {found.why}"
+                self.report(KIND_SCRIPT_RUNS_UNREADABLE, shown, where)
+                continue
+            self.start()
+            self.add_folder(found.folder)
+            self.from_code(found.text, where, _is_ordinary_in_build)
+
+    def from_code(
+        self, command: str, where: _Where, is_ordinary: Callable[[Observation, bool], bool]
+    ) -> list[Observation]:
+        """Follow a command that a program starts, and not a script. Returns what is ordinary for
+        such a program, and not reported."""
+        before, was_from_code = len(self.observations), self._from_code
+        is_powershell = _POWERSHELL_TEXT_RE.match(command)
+        self._from_code = True
+        ordinary = []
+        try:
+            self.nested(_POWERSHELL_ASSIGNS_RE.sub("", command), "posix", where)
+            if is_powershell:  # maybe: another shell goes on after a command that it does not know
+                self.nested(command, "powershell", where)
+        finally:
+            self._from_code = was_from_code
+            found = self.observations[before:]
+            if is_powershell:
+                found = [o for o in found if not _is_powershell_value(o)]
+            _mark_download_then_run(found)
+            ordinary = [o for o in found if is_ordinary(o, o.path == where.path)]
+            self.observations[before:] = [o for o in found if o not in ordinary]
+        return ordinary
+
+    def started_by_js(self, commands: Iterable[Command], folder: str, where: _Where) -> None:
+        """Follow the commands that JavaScript starts. ``folder`` is the one of its file."""
+        here = posixpath.relpath(folder, self.root)
+        here = f"./{here}" if _PLAIN_PATH_RE.fullmatch(here) else "."
+        fetched: list[str] = []
+        ran: list[tuple[str, Observation]] = []
+        for command in commands:
+            line = where.line + command.line - 1 if where.line else command.line
+            place = replace(where, line=line, excerpt=command.excerpt)
+            text = command.text.replace(HERE, here)
+            is_ordinary = _is_ordinary_in_code if command.is_started else _is_script_text
+            for o in self.from_code(text, place, is_ordinary):
+                if command.is_started and o.kind == KIND_SCRIPT_RUNS_EXTERNAL:
+                    ran.append((text, o))
+                if command.is_started and o.kind == KIND_SCRIPT_NETWORK and o.path == place.path:
+                    self.observations.append(replace(o, kind=KIND_NETWORK_CALL))
+            if command.is_started and has_fetch_command(text):
+                fetched.append(text)
+        for text, o in ran:
+            name = posixpath.basename(o.detail.replace("\\", "/"))
+            is_file = _PATH_LIKE_RE.search(o.detail) and not UNKNOWN_FILE_RE.search(name)
+            if is_file and any(name in other for other in fetched if other != text):
+                self.observations.append(replace(o, kind=KIND_SCRIPT_REMOTE_EXEC))
+                break
+
+    def started_by_file(self, analysis: FileAnalysis, path: str) -> None:
+        """The same for a file, of which ``path`` is the installed one."""
+        self.start()
+        folder = posixpath.dirname(path)
+        self.add_folder(folder)
+        where = _Where(analysis.path, 0, "", "", 0)
+        if analysis.has_more_commands:
+            shown = "more commands than are followed in one file"
+            self.report(KIND_SCRIPT_RUNS_UNREADABLE, shown, where)
+        with suppress(OutOfTime):
+            self.started_by_js(analysis.commands, folder, where)
 
     def nested(self, command: str, flavour: str, where: _Where) -> None:
         """A command string run by "sh -c", "cmd /c" or "powershell -Command"."""
         if where.depth + 1 >= _MAX_DEPTH:
             self.report(KIND_SCRIPT_RUNS_UNREADABLE, "commands nested too deeply to follow", where)
             return
-        inner = _Where(where.path, where.line, where.hook, where.excerpt, where.depth + 1)
+        depth = where.depth + 1
+        if "\n" in command:
+            place = (where.path, where.line, where.hook)
+            self.text(command, *place, flavour, depth, single_line=True, excerpt=where.excerpt)
+            return
+        inner = replace(where, depth=depth)
         before = self.state()
         self.command(command, inner, flavour)
         if _RUNS_LATER_RE.search(command) and self.state() != before:
@@ -1751,7 +2092,12 @@ class _Follower:
         return exists
 
 
-def analyse_scripts(
+def analyse_scripts(*given: Any, **options: Any) -> list[Observation]:
+    """What ``follow_scripts`` finds."""
+    return follow_scripts(*given, **options).observations
+
+
+def follow_scripts(
     manifest: Mapping[str, Any],
     manifest_text: str,
     manifest_path: str,
@@ -1760,8 +2106,8 @@ def analyse_scripts(
     has_binding_gyp: bool,
     deadline: Deadline = NO_DEADLINE,
     in_index: Mapping[str, Any] | None = None,
-) -> list[Observation]:
-    """Observations for every install hook in one package.json, and for what the hooks run.
+) -> Follower:
+    """Collect observations for every install hook in one package.json, and for what the hooks run.
 
     ``root`` is the folder of this package.json (a bundled dependency has its own). ``files``
     holds the package's files; a plain mapping of path to text (None when not read) also works.
@@ -1771,7 +2117,7 @@ def analyse_scripts(
     deadline the result is what was found so far.
     """
     hooks = install_hooks(manifest)
-    follower = _Follower(
+    follower = Follower(
         _as_files(root, files),
         root,
         manifest,
@@ -1794,6 +2140,9 @@ def analyse_scripts(
         with suppress(OutOfTime):  # the package can have a program of this name
             path = f"{root}/binding.gyp"
             follower.text(NODE_GYP_REBUILD, path, 0, "install", "posix", 0, single_line=True)
+    if builds or hooks:
+        with suppress(OutOfTime):
+            follower.gyp("install")
     observations = follower.observations
     _mark_download_then_run(observations)
     if builds:
@@ -1808,7 +2157,69 @@ def analyse_scripts(
                 capability=None,
             )
         )
-    return observations
+    return follower
+
+
+def _is_idle(analysis: PythonAnalysis, text: str) -> bool:
+    """Whether nothing in Python code can start a program, so that no string is a command."""
+    return (
+        not analysis.uncertain
+        and not analysis.is_cut
+        and not analysis.can_run_files
+        and not analysis.changes_path
+        and _CAN_START.isdisjoint(o.capability for o in analysis.observations)
+        and ".py" not in text  # code that it writes, and then imports
+        and not _RUNS_TEXT_RE.search(text)
+    )
+
+
+def _is_powershell_value(observation: Observation) -> bool:
+    """Whether a shell takes a part of a command for PowerShell for a program, as in ``("$x", 1)``
+    and ``[Type]::x = 1``."""
+    if observation.kind not in (KIND_SCRIPT_RUNS_EXTERNAL, KIND_SCRIPT_RUNS_UNREADABLE):
+        return False
+    shown = observation.detail.removeprefix(_UNKNOWN_CODE).strip()
+    return shown == f"{UNKNOWN}," or _POWERSHELL_SETTING_RE.fullmatch(shown) is not None
+
+
+def _is_in_shell_script(observation: Observation, is_own: bool) -> bool:
+    """Whether a script of the package shows it. That is judged like one that a hook runs, because
+    code can start it for the same purpose. In other languages than that of a shell, each text has
+    been taken for a command."""
+    return not is_own and _flavour_of(observation.path) not in _CODE
+
+
+def _is_ordinary_in_build(observation: Observation, is_own: bool) -> bool:
+    """Whether builds do so all the time when they start programs, which install scripts do not.
+
+    ``is_own`` is for what the text of the command shows, and not a script that it runs.
+    """
+    if _is_in_shell_script(observation, is_own):
+        return False
+    if observation.kind == KIND_SCRIPT_RUNS_EXTERNAL:
+        return observation.detail.partition(" ")[0] not in PACKAGE_STARTERS
+    if observation.kind == KIND_SCRIPT_RUNS_UNREADABLE:
+        return not is_own and observation.detail.startswith(_UNKNOWN_CODE)
+    return observation.kind == KIND_SCRIPT_INLINE
+
+
+def _is_ordinary_in_code(observation: Observation, is_own: bool) -> bool:
+    """The same for code. What the text of its commands shows is judged with its other texts."""
+    if _is_in_shell_script(observation, is_own):
+        return False
+    if observation.kind == KIND_SCRIPT_RUNS_UNREADABLE:
+        return observation.detail.startswith(_UNKNOWN_CODE)
+    return observation.kind in _ORDINARY_IN_CODE or (is_own and observation.kind in _SEEN_IN_CODE)
+
+
+def _is_script_text(observation: Observation, is_own: bool) -> bool:
+    """For a text that nobody may run, only the files of the package in it count."""
+    if not is_own:
+        return _is_ordinary_in_code(observation, is_own)
+    return observation.kind.startswith("script.") and observation.kind not in (
+        KIND_SCRIPT_RUNS_JS,
+        KIND_SCRIPT_RUNS_FILE,
+    )
 
 
 def _mark_download_then_run(observations: list[Observation]) -> None:

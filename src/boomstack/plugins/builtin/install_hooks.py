@@ -125,7 +125,7 @@ _SIGNALS: dict[str, tuple[str, Severity, float, str]] = {
         "hooks.network_fetch",
         Severity.HIGH,
         _PATTERN,
-        "An install script uses a download tool.",
+        "An install script uses a tool that downloads or sends something.",
     ),
     KIND_SCRIPT_REMOTE_EXEC: (
         "hooks.remote_exec",

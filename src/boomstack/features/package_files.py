@@ -122,6 +122,7 @@ class PackageFiles:
         self._spelling: dict[str, str] = {}
         self._in_order: list[str] | None = None  # the same paths, once they are needed
         self._by_name: dict[str, list[str]] | None = None  # by name, once they are needed
+        self._stems: set[str] | None = None  # the names without their endings
         merged: dict[str, list[Copy]] = {}
         for path, found in copies.items():
             spelling = self._spelling.setdefault(path.casefold(), path)
@@ -185,6 +186,14 @@ class PackageFiles:
                 for known in {parts[-1], "/".join(parts[-2:])}:
                     self._by_name.setdefault(known, []).append(path)
         return self._by_name.get(name.casefold(), [])
+
+    def has_stem(self, name: str) -> bool:
+        """Whether a file is called ``name`` and one more ending."""
+        if self._stems is None:
+            self._stems = {
+                posixpath.splitext(path)[0].rpartition("/")[2] for path in self._spelling
+            }
+        return name.casefold() in self._stems
 
     def matching(self, prefix: str, suffix: str) -> list[str]:
         """Installed paths that start and end like this, ignoring case."""

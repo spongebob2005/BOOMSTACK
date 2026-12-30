@@ -426,6 +426,14 @@ def _collected_afterwards() -> Iterator[None]:
             gc.collect(1)
 
 
+def parse_python(code: str, deadline: Deadline) -> PythonCode | None:
+    """The tree of a piece of Python, or None if the parser would take too long for it."""
+    if not _parses_in_time(code):
+        return None
+    source = code.encode("utf-8", "replace")
+    return PythonCode(source, _PARSER.parse(source, deadline))
+
+
 def _parses_in_time(code: str) -> bool:
     lookahead = 0
     for run in _SKIPPED_LINES_RE.finditer(code):
@@ -637,13 +645,13 @@ class _Walk:
         self._inner_chars += len(text)
         if self._inner_texts > _MAX_INNER_TEXTS or self._inner_chars > _MAX_INNER_CHARS:
             return None
-        if not _parses_in_time(text):
+        code = parse_python(text, self.deadline)
+        if code is None:
             return None
-        source = text.encode("utf-8", "replace")
-        tree = _PARSER.parse(source, self.deadline)
+        code.row = row
         before, self._has_backticks = self._has_backticks, False
-        self.run(PythonCode(source, tree, row))
-        is_read = not (tree.root_node.has_error or self._has_backticks)
+        self.run(code)
+        is_read = not (code.tree.root_node.has_error or self._has_backticks)
         self._has_backticks = before
         return is_read
 
