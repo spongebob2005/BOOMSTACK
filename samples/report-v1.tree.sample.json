@@ -3,7 +3,7 @@
   "generated_at": "2026-12-09T12:00:00.000Z",
   "tool": {
     "name": "boomstack",
-    "version": "0.2.0"
+    "version": "0.3.0"
   },
   "command": "scan",
   "mode": "developer",

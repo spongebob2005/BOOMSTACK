@@ -11,7 +11,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11+">
-  <img src="https://img.shields.io/badge/version-0.2.0-0B1220" alt="Version 0.2.0">
+  <img src="https://img.shields.io/badge/version-0.3.0-0B1220" alt="Version 0.3.0">
   <img src="https://img.shields.io/badge/status-prototype-FF5A1F" alt="Status: prototype">
   <img src="https://img.shields.io/badge/CLI-Click-4B5563" alt="CLI built with Click">
   <a href="https://www.npmjs.com/"><img src="https://img.shields.io/badge/npm-supported-CB3837?logo=npm&amp;logoColor=white" alt="npm supported"></a>
@@ -80,6 +80,8 @@ decision as a strong hint, not a guarantee.
 - **Code that runs when a package is loaded** is only told apart from other code in Python. A JavaScript
   package that steals something as soon as it is loaded, without an install script, can be allowed.
 - **A secret in one file and the network in another** are only connected in code that runs by itself.
+- **Destruction is not a finding.** The checks look for stolen secrets, hidden or downloaded code and changed
+  start-up files. An install script that only deletes files gets no warning for that.
 - **Harmless packages can be stopped.** A few popular ones, such as `nx` and `netlify-cli`, are blocked, and
   packages with very much code get an incomplete scan. [Real packages](docs/real-packages.md) lists those that
   are known.
