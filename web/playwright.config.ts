@@ -3,6 +3,7 @@ import { defineConfig, devices } from "@playwright/test";
 // End-to-end checks run against the built site (`vite preview`), with the CSP in force.
 export default defineConfig({
   testDir: "e2e",
+  testIgnore: "dashboard.spec.ts", // it has a configuration of its own
   timeout: 60_000,
   fullyParallel: true,
   reporter: [["list"]],

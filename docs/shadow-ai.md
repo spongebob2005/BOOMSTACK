@@ -149,8 +149,22 @@ that imitate an AI service.
 
 Events go to `~/.boomstack/events.log` with the schema `boomstack.ai-audit/v1`: the service, the
 level, the action, who got the call (`sent_to`), which kinds of findings there were and how many, and the
-guardrails. Before the policy is enforced, `would` holds what would have been done. Prompts,
+guardrails. For a call through the gateway it also has the app, the size of the call in bytes and, if the
+service gave them, the tokens of question and answer. Before the policy is enforced, `would` holds what would have been done. Prompts,
 answers, API keys, matched values and the places they were found are never written.
+
+The app is what it calls itself: the header `X-Boomstack-App`, or else the start of its `User-Agent`, such
+as `OpenAI/Python`. Nothing proves that name. To tell your own programs apart, set the header:
+
+```python
+OpenAI(
+    base_url="http://127.0.0.1:8377/openai/v1", default_headers={"X-Boomstack-App": "invoice-bot"}
+)
+```
+
+The gateway does not send this header on.
+
+To see the logs of several machines on one page, use the [dashboard](dashboard.md).
 
 ## Limits
 

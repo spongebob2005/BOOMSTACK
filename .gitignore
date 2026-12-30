@@ -18,3 +18,6 @@ node_modules/
 demo/
 .vercel
 .env*
+
+# The dashboard page, built from web/
+dashboard/public/

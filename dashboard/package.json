@@ -1,0 +1,19 @@
+{
+  "name": "boomstack-dashboard",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node src/main.ts",
+    "admin": "node src/admin.ts",
+    "check": "tsc -p .",
+    "test": "node --test 'test/*.test.ts'"
+  },
+  "dependencies": {
+    "mongodb": "^8.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^6.0.3"
+  }
+}

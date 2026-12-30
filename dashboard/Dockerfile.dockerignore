@@ -1,0 +1,8 @@
+*
+!web
+!dashboard
+**/node_modules
+**/dist
+**/test-results
+dashboard/public
+**/.env*
