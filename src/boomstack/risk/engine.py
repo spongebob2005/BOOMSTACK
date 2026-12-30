@@ -6,11 +6,12 @@
     s        = max(s_rule, s_plugin)
 
 A group is a signal family (the part of the signal id before the dot), except that the
-capability families exec, net, env, fs and os form one group. Signals in one family, such as
-``net.outbound`` and ``net.ip_literal``, are correlated, so only the strongest counts. The
-capability families are correlated too: a command-line tool loads the process, network, file and
-OS modules together, so counting them as independent evidence would push every such tool towards
-a warning. Independent groups combine with noisy-OR, and rules act as floors.
+capability families exec, net, env, fs, os, secrets and persist form one group. Signals in one
+family, such as ``net.outbound`` and ``net.ip_literal``, are correlated, so only the strongest
+counts. The capability families are correlated too: a command-line tool loads the process, network,
+file and OS modules together, and often reads the token of its own service, so counting them as
+independent evidence would push every such tool towards a warning. Independent groups combine with
+noisy-OR, and rules act as floors.
 
 Bands use the configured cut-offs: critical at s >= t2, high at s >= t1, medium at s >= the
 medium cut-off, else low. An incomplete scan is never banded low or medium: it is "unknown"
@@ -34,7 +35,7 @@ from .rules import fired_rules
 
 AGGREGATION = "max(s_rule, s_plugin)"
 CAPABILITY_GROUP = "capability"
-_CAPABILITY_FAMILIES = frozenset({"exec", "net", "env", "fs", "os"})
+_CAPABILITY_FAMILIES = frozenset({"exec", "net", "env", "fs", "os", "secrets", "persist"})
 ML_DISABLED_REASON = "s_ml disabled: no trained model in this build"
 
 

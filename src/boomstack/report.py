@@ -495,7 +495,7 @@ def _findings(run: ScanRun, config: Config) -> list[dict[str, Any]]:
                 "signal_id": finding.signal_id,
                 "family": finding.family,
                 # Additive to the contract: the group the risk engine counts once. It differs
-                # from the family for exec, net, env, fs and os, which form one group.
+                # from the family for exec, net, secrets and others that form one group.
                 "group": risk_group(finding),
                 "severity": severity.value if severity is not None else None,
                 "confidence": finding.confidence,

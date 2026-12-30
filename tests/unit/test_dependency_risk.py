@@ -433,9 +433,9 @@ def test_many_addresses_do_not_hold_up_the_scan(config):
 
 def test_a_password_in_a_lockfile_is_not_shown(config):
     report = with_lockfile(
-        config, by_place(thing={"resolved": "https://me:secret@192.0.2.1/x.tgz"})
+        config, by_place(thing={"resolved": "https://me:hunter2@192.0.2.1/x.tgz"})
     )
-    assert "secret" not in json.dumps(report)
+    assert "hunter2" not in json.dumps(report)
 
 
 REPLACES = by_place(thing={"resolved": npm_file("other")})
