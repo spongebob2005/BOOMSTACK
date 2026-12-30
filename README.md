@@ -337,8 +337,9 @@ boomstack ai serve
 This starts a gateway on your machine. Set the address it prints as the base URL of an app that uses an
 AI service. Each call is checked before it leaves the machine: secrets and personal data are replaced by
 placeholders such as `[EMAIL_1]`, and the answer gets the real values back. Only apps that use the
-gateway are protected, and patterns miss data without a fixed shape, such as names. To try it without
-sending anything:
+gateway are protected, and patterns miss data without a fixed shape, such as names. The policy can also
+send risky calls to an AI of your own, and be introduced in stages: `log`, `warn`, `block`. To try it
+without sending anything:
 
 ```bash
 echo "Mail asha.rao@college.example, password: hunter2xyz" | boomstack ai check -

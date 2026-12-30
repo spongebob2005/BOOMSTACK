@@ -109,6 +109,11 @@ name = "Replicate"
 hosts = ["replicate.com"]
 
 [[service]]
+id = "ollama-cloud"
+name = "Ollama Cloud"
+hosts = ["ollama.com"]
+
+[[service]]
 id = "poe"
 name = "Poe"
 hosts = ["poe.com"]

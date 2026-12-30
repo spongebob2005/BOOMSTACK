@@ -28,12 +28,30 @@ def _event(command: str, policy: AiPolicy) -> dict[str, Any]:
     }
 
 
+def would(verdict: Verdict) -> dict[str, Any] | None:
+    """What an enforced policy would have done with a call that was sent on unchanged."""
+    if verdict.intended is None:
+        return None
+    return {
+        "action": verdict.intended.action,
+        "guardrails": list(verdict.intended.guardrails),
+        "sent_to": sent_to(verdict.intended),
+    }
+
+
+def sent_to(verdict: Verdict) -> str | None:
+    return verdict.service.id if verdict.service else None
+
+
 def call_event(command: str, policy: AiPolicy, service_id: str, verdict: Verdict) -> dict[str, Any]:
     return {
         **_event(command, policy),
         "service": service_id,
         "level": verdict.level,
         "action": verdict.action,
+        "sent_to": sent_to(verdict),
+        "enforcement": policy.enforcement,
+        "would": would(verdict),
         "reason": verdict.reason,
         "risk_index": None if verdict.risk_index is None else round(verdict.risk_index, 4),
         "findings": dict(sorted(verdict.counts.items())),

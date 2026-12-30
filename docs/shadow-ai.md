@@ -55,7 +55,8 @@ boomstack ai check call.json --service anthropic --json
 
 A call is blocked if the policy blocks the service, its address does not use HTTPS or imitates a
 known service, the call cannot be read, a check fails, the audit log cannot be written, or something
-sensitive is still there after redaction.
+sensitive is still there after redaction. It is also blocked if a field name differs from a known one
+only in upper and lower case, such as `Model`, because some services would read it as the known one.
 
 The level is scored like a package: the same severity weights and cut-offs, one score per family of
 findings, families combined. A low score is trusted, medium and high are suspicious, critical is a
@@ -65,13 +66,64 @@ Values are not put back everywhere in an answer. They never go into a web addres
 that shows a picture from `https://example.net/?q=...` would send them there. Secrets are also kept
 out of tool calls, which an app runs without anyone reading them.
 
+## Reroute risky calls to a local AI
+
+Instead of guarding a level, the policy can send its calls to an AI of your own. The data then
+stays with you, so nothing has to be taken out of the question. For Ollama on the same machine:
+
+```toml
+approved = ["ollama", "ollama-anthropic"]
+
+[levels.threat]
+reroute = ["ollama", "ollama-anthropic"]
+
+[[service]]
+id = "ollama"
+name = "Ollama on this machine"
+api = "http://127.0.0.1:11434"
+format = "openai"
+model = "llama3.1:8b"
+
+[[service]]
+id = "ollama-anthropic"
+name = "Ollama on this machine"
+api = "http://127.0.0.1:11434"
+format = "anthropic"
+model = "llama3.1:8b"
+```
+
+A call is only rerouted to a service of its own format, which is why there are two; Ollama and vLLM
+understand both. A call without a match is blocked. Guardrails can be added next to `reroute`, for
+example `guardrails = ["check_answer"]`.
+
+- The local AI gets the call with its own `model`, and without the app's API key and account headers.
+- If the local AI does not answer, the app gets an error. The call never falls back to the service it
+  was meant for.
+- The reply has the header `X-Boomstack-Rerouted` with the id of the service that answered.
+- The service must be approved, have a `model`, and use HTTPS unless it is on this machine. Services on
+  the built-in list are refused, and so are Ollama's `:cloud` models, which run on ollama.com.
+
+## Introduce a policy step by step
+
+`enforcement` in the policy says how far the levels are put into effect:
+
+| Stage | The call | Who is told |
+|---|---|---|
+| `log` | Sent on unchanged | The audit log and the gateway's terminal say what would have been done |
+| `warn` | Sent on unchanged | The same, a `WARNING` in the terminal, and the header `X-Boomstack-Warning` for the app |
+| `block` (default) | Guarded, rerouted or refused, as its level says | |
+
+**In `log` and `warn`, sensitive data does leave the machine.** These stages show what a policy would do
+before it can get in anyone's way. Three things are refused in every stage: blocked services, addresses
+that are unencrypted or imitate a service, and calls that cannot be read, checked or recorded.
+
 ## Policy
 
 Copy [`ai_policy.toml`](../src/boomstack/shadow_ai/ai_policy.toml), change it and pass it with
 `--policy`. In it you approve or block services, choose the guardrails of each level, refuse a level
 altogether with `block = true`, and add services of your own, such as a model on this machine. No
-service is approved by default. A mistake in the file is an error, and a higher level cannot have
-fewer guardrails than a lower one.
+service is approved by default. A mistake in the file is an error, and a higher level cannot be weaker
+than a lower one: `reroute` counts as stronger than guardrails, and `block` as stronger than both.
 
 ## Find use that bypasses the gateway
 
@@ -90,13 +142,14 @@ that imitate an AI service.
 | 0 | Forwarded as it is | No AI service, or only approved ones |
 | 1 | The audit event could not be written | The same |
 | 2 | Usage error or invalid policy | The same |
-| 3 | Forwarded with guardrails | Services nobody approved |
+| 3 | Guarded or rerouted, or would be once the policy is enforced | Services nobody approved |
 | 4 | Blocked | Blocked services or imitations |
 
 ## Audit log
 
 Events go to `~/.boomstack/events.log` with the schema `boomstack.ai-audit/v1`: the service, the
-level, the action, which kinds of findings there were and how many, and the guardrails. Prompts,
+level, the action, who got the call (`sent_to`), which kinds of findings there were and how many, and the
+guardrails. Before the policy is enforced, `would` holds what would have been done. Prompts,
 answers, API keys, matched values and the places they were found are never written.
 
 ## Limits
@@ -110,6 +163,10 @@ answers, API keys, matched values and the places they were found are never writt
 - Images and documents sent to an approved service are not looked into. The finding says so.
 - `check_answer` looks at one command at a time. It misses a download on one line that is run on
   the next.
+- Rerouting trusts the address in the policy. If a local server passes calls on to somewhere else, the
+  gateway cannot see it. For Ollama, `OLLAMA_NO_CLOUD=1` turns its cloud features off.
+- A local AI that asks for an API key of its own cannot be used for rerouting yet.
+- Reroute was tested with a real Ollama (0.40.26 with `llama3.2:3b`), not yet with vLLM.
 - Some models refuse a chat if its earlier messages change. Redaction gives the same result on every
   turn, but editing the policy in the middle of such a chat can end it.
 - The weights and thresholds are placeholders that have not been calibrated.

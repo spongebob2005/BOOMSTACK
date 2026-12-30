@@ -89,10 +89,23 @@ def serve(port, policy_path):
         address = f"{base}/{service.id}" + ("/v1" if service.format == "openai" else "")
         if refusal := policy.refusal(service):
             state = f"refused: {refusal[1]}"
+        elif service.id in policy.approved:
+            state = "approved"
         else:
-            state = "approved" if service.id in policy.approved else "not approved, always guarded"
+            state = "not approved" + (", always guarded" if policy.enforcement == "block" else "")
         click.echo(f"  {terminal_safe(service.name):<28} {address:<44} {state}")
-    click.echo("Only apps that use these addresses are protected. Press Ctrl+C to stop.")
+    enforced = policy.enforcement == "block"
+    for name, level in policy.levels.items():
+        if level.reroute:
+            line = f"{name} calls go to: {', '.join(level.reroute)}"
+            click.echo(line if enforced else f"Once enforced, {line}")
+    if not enforced:
+        how = " with a warning" if policy.enforcement == "warn" else ""
+        click.echo(
+            f"Nothing is enforced yet (stage {policy.enforcement}): calls are sent on "
+            f"unchanged{how}, and the audit log says what would be done to them."
+        )
+    click.echo("Only apps that use these addresses are covered. Press Ctrl+C to stop.")
     try:
         gateway.serve_forever()
     except KeyboardInterrupt:
@@ -110,7 +123,8 @@ def check(request_file, service_id, as_json, policy_path):
     """Show what the gateway would do with a call, without sending it.
 
     REQUEST_FILE holds the JSON body of a call, or just the text of a prompt; "-" reads it from
-    the standard input. Exit codes: 0 forwarded as it is, 3 forwarded with guardrails, 4 blocked.
+    the standard input. Exit codes: 0 forwarded as it is, 3 guarded or rerouted (or would be, once
+    the policy is enforced), 4 blocked.
     """
     policy = _policy(policy_path)
     service = policy.service(service_id)
@@ -138,7 +152,8 @@ def check(request_file, service_id, as_json, policy_path):
         raise SystemExit(EXIT_INTERNAL_ERROR)
     if verdict.action == "block":
         raise SystemExit(EXIT_BLOCKED)
-    raise SystemExit(EXIT_ATTENTION if verdict.guardrails else EXIT_ALLOWED)
+    changed = verdict.guardrails or verdict.intended or verdict.action == "reroute"
+    raise SystemExit(EXIT_ATTENTION if changed else EXIT_ALLOWED)
 
 
 def _check_document(service: Service, policy: AiPolicy, verdict: Verdict) -> dict[str, Any]:
@@ -148,6 +163,9 @@ def _check_document(service: Service, policy: AiPolicy, verdict: Verdict) -> dic
         "policy": {"version": policy.version, "sha256": policy.sha256},
         "level": verdict.level,
         "action": verdict.action,
+        "sent_to": events.sent_to(verdict),
+        "enforcement": policy.enforcement,
+        "would": events.would(verdict),
         "reason": verdict.reason,
         "risk_index": verdict.risk_index,
         "findings": [
@@ -178,13 +196,16 @@ def _print_check(service: Service, policy: AiPolicy, verdict: Verdict) -> None:
     click.echo(f"Action:     {verdict.action.upper()}: {safe(verdict.reason)}")
     if verdict.guardrails:
         click.echo(f"Guardrails: {', '.join(verdict.guardrails)}")
+    if verdict.intended:
+        click.echo(f"Enforced:   would be {safe(verdict.intended.describe())}")
     click.echo(f"\nFindings: {len(verdict.findings)}")
     for item in verdict.findings:
         count = verdict.counts.get(item.signal_id or "", 0)
         click.echo(f"  {(item.severity or '').upper():<8} {item.signal_id} x{count}")
         click.echo(f"           {safe(item.explanation)}")
     if verdict.body is not None:
-        click.echo("\nWhat the service would receive:")
+        rerouted = verdict.action == "reroute" and verdict.service
+        click.echo(f"\nWhat {rerouted.id if rerouted else 'the service'} would receive:")
         for line in json.dumps(verdict.body, indent=2, ensure_ascii=False).splitlines():
             click.echo(f"  {safe(line)}")
     click.echo(f"\n{_LIMITS}")

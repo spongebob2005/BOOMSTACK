@@ -13,6 +13,14 @@ approved = []
 # Service ids or host names that are never used. The gateway refuses them.
 blocked = []
 
+# How far the levels below are put into effect. Start with "log" to see what a policy would do,
+# go on to "warn", then to "block".
+#   log:   calls are sent on unchanged; the audit log says what would have been done to them
+#   warn:  the same, and the app and the terminal are told as well
+#   block: everything below is done
+# Blocked services, unsafe addresses and calls that cannot be checked are refused in every stage.
+enforcement = "block"
+
 [levels.trusted]
 guardrails = []
 
@@ -28,6 +36,9 @@ guardrails = ["redact"]
 # removed from the answer.
 guardrails = ["redact", "strip_files", "strip_tools", "check_answer"]
 # To refuse these calls instead of guarding them, replace the line above with: block = true
+# To send them to an AI of your own instead, replace it with: reroute = ["ollama"]
+# Guardrails can be kept next to reroute. The service has to be approved and have a model; see the
+# end of this file.
 
 [limits]
 max_request_mb = 20
@@ -42,3 +53,8 @@ read_timeout_s = 600   # the longest silence accepted from a service
 #   name = "Ollama on this machine"
 #   api = "http://127.0.0.1:11434"
 #   format = "openai"
+#   model = "llama3.1:8b"   # needed for reroute: what a rerouted call asks for
+#
+# Calls are only rerouted to a service of their own format. Ollama and vLLM understand both, so for
+# apps that use the Anthropic format add a second service with another id and format = "anthropic",
+# and name both: reroute = ["ollama", "ollama-anthropic"]
