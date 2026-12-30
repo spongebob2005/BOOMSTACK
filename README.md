@@ -46,12 +46,13 @@ allowed stops the whole install.
 **Important:** in an [evaluation](docs/evaluation.md) on real packages, BoomStack warned about or
 blocked 63% of the malicious test packages (95% margin: 57% to 68%), and 1.1% of the harmless ones
 (0% to 2%). These results do not establish reliable detection: the risk weights and thresholds are
-still set by hand. `scan` looks at one package, `install` at every package that it would add. Treat a
+still set by hand. The evaluation is from 26 December 2026, before the checks for secrets, new dependencies,
+build records and `RECORD` were added. `scan` looks at one package, `install` at every package that it would add. Treat a
 decision as a strong hint, not a guarantee.
 
 | Capability | Status |
 | --- | --- |
-| npm package scan with Allow / Warn / Block | Available |
+| npm package scan with Allow / Warn / Block | Available; [known false alarms](docs/real-packages.md#npm) |
 | Known-malicious lookup in OSV for the exact version, before download | Available; a cached answer is used when OSV cannot be reached |
 | Check that the package file and its entry in the registry name the same dependencies, install scripts and commands | Available for npm and Bun; for PyPI, that a wheel has the metadata that PyPI shows |
 | Check every file of a wheel against `RECORD`, the list of files that it comes with | Available; pip and PyPI do not compare the hashes. npm packages have no such list |
@@ -61,14 +62,28 @@ decision as a strong hint, not a guarantee.
 | Install gate for npm (every package scanned, scripts disabled, pinned by hash) | Available |
 | Scan (`--pm bun`) and install gate for Bun, the same as for npm | Available; also reads the TypeScript and JSX files in a package, which Bun runs |
 | Local audit log | Available |
-| [Fixture benchmark](docs/benchmark.md) (decision and scan time per handmade test package) | Available; a small fixture set, not an evaluation |
+| [Fixture benchmark](docs/benchmark.md) for npm, Bun and pip (decision and scan time per handmade test package) | Available; a small fixture set, not an evaluation |
 | [Evaluation](docs/evaluation.md) on 2,317 real packages, malicious and harmless | Available; the thresholds in use are not calibrated yet |
-| PyPI package scan (`--pm pip`) with Allow / Warn / Block | Available; [known false alarms](docs/real-packages.md) |
+| PyPI package scan (`--pm pip`) with Allow / Warn / Block | Available; [known false alarms](docs/real-packages.md#pypi) |
 | Install gate for pip (every package scanned, only wheels, pinned by sha256) | Available; [some popular packages get a Warn](docs/real-packages.md#installs-with-everything-they-add) |
 | Dependency (transitive) scanning | Available for installs with npm, Bun and pip |
 | [Gateway that guards calls to AI services](docs/shadow-ai.md) (`ai serve`, `ai check`) | Available for OpenAI-style and Anthropic-style chat calls |
 | Shadow AI audit of network logs (`ai audit`) | Available |
 | [Plugins of your own](docs/plugins.md) (`plugin add`) | Available; one Python file, run in a process of its own but not in a sandbox |
+
+### What it does not see
+
+- **Code is read, never run.** Most checks go by what the code names. An address, a path or a command that is
+  only put together while the code runs is not found, and machine code is not analysed.
+- **What is harmless and what is not can look the same.** A tool for uploads reads the same login as a thief.
+  In code that somebody has to call, such things are in the report, but most of them do not lead to a warning.
+- **Code that runs when a package is loaded** is only told apart from other code in Python. A JavaScript
+  package that steals something as soon as it is loaded, without an install script, can be allowed.
+- **A secret in one file and the network in another** are only connected in code that runs by itself.
+- **Harmless packages can be stopped.** A few popular ones, such as `nx` and `netlify-cli`, are blocked, and
+  packages with very much code get an incomplete scan. [Real packages](docs/real-packages.md) lists those that
+  are known.
+- **A build record counts by being there.** Its signature is not checked.
 
 ## Tutorial
 
@@ -420,9 +435,10 @@ folder, against a package index that the test serves itself; those for npm are
 skipped if there is none. Every test package is handmade and harmless
 (`tests/fixtures/`).
 
-`python -m tools.benchmark` scans every fixture and `express@5.2.1` five times
-each and rewrites [docs/benchmark.md](docs/benchmark.md) with the decisions and
-scan times it measured (`--offline` leaves out express and needs no network).
+`python -m tools.benchmark` scans every fixture, `express@5.2.1` and
+`requests==2.34.2` five times each and rewrites [docs/benchmark.md](docs/benchmark.md)
+with the decisions and scan times it measured (`--offline` leaves out the two real
+packages and needs no network).
 `python -m tools.ai_benchmark` does the same for the AI checks and rewrites
 [docs/ai-benchmark.md](docs/ai-benchmark.md); it needs no network.
 

@@ -219,8 +219,9 @@ text above leaves a choice:
 - **Scans for Bun.** With `package_manager: "bun"` the TypeScript and JSX files of a package are analysed as well
   (not `.d.ts`, unless something loads one). What only Bun has counts like its counterpart in Node: `Bun.spawn` is
   `exec.child_process`, `Bun.env` is `env.read`, `Bun.plugin` is `code.dynamic_eval`, and `Bun.secrets`, which reads
-  the passwords that the system keeps, is `fs.sensitive_path`. If code hands on all of `Bun`, for example to a
-  function, that counts as `exec.child_process`, because it does not show which parts are used.
+  the passwords that the system keeps, is `fs.sensitive_path` and a login for `secrets.credentials`. If code hands on
+  all of `Bun`, for example to a function, that counts as `exec.child_process`, because it does not show which parts
+  are used.
 - **Installs with pip.** `install pip` scans every package that pip would add (6.10). `argv` has the options
   that pip is given, with `pip` as the program name in a dry run. In an install, `argv[0]` is the full path of
   the Python whose pip ran; the code that BoomStack starts pip with is left out. The files it installs are in
@@ -324,10 +325,14 @@ text above leaves a choice:
   that they warn on their own and block in an install script or a build. `net.capture_address`: an address
   that collects whatever is sent to it (`webhook.site/…`, `….oastify.com`, a complete Discord or Slack webhook, the
   token of a Telegram bot). `exec.remote_shell`: a command such as `bash -i >& /dev/tcp/…` or `nc … -e /bin/sh`,
-  or JavaScript that gives a shell its input from a socket. `exec.hidden_command`: PowerShell without a window or
-  with an encoded command. `code.received_code` (npm only): `eval` or `Function` with a part of some data, such
+  or JavaScript that gives a shell its input from a socket (the output of another program, as in
+  `a.stdout.pipe(b.stdin)`, does not count, unless the file can put something else in its place).
+  `exec.hidden_command`: PowerShell without a window or with an encoded command. `code.received_code` (npm only): `eval` or `Function` with a part of some data, such
   as `eval(response.data)`. The first three are searched for in strings and install scripts, not in comments. An
   address or a command that the code puts together while it runs is not found.
+- **Inline code in an install script.** `hooks.inline_eval` (high) is code in the command itself, such as
+  `node -e "..."`. A command that only loads a file of the package, `node -e "require('./x')"`, also inside
+  `try {} catch {}`, counts as running that file (`hooks.runs_js`), which is analysed like any other.
 - **Places that thieves look into.** `fs.sensitive_path` (low, high if the code runs by itself) and
   `hooks.sensitive_path` (high) are about code that names a place where logins or keys are kept, such as
   `~/.aws/credentials`, a file that a shell or the system runs without being asked, such as `.bashrc`, or the settings
