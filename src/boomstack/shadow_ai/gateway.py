@@ -28,15 +28,16 @@ import requests
 
 from .. import __version__
 from ..config import RiskSettings, load_config
-from ..untrusted import parse_json, parse_length
+from ..untrusted import is_this_machine, parse_json, parse_length
 from . import events
 from .body import wants_json
 from .guard import Verdict, check_call
-from .policy import AiPolicy, is_this_machine
+from .policy import AiPolicy
 from .replies import BadReply, Reply
 from .services import Service
 
 DEFAULT_PORT = 8377
+APP_HEADER = "X-Boomstack-App"  # how an app can name itself; not sent on
 _MB = 1024 * 1024
 
 # Path of a call -> True if its reply is an answer to restore. By API style.
@@ -239,7 +240,15 @@ class _Handler(BaseHTTPRequestHandler):
             verdict = Verdict(None, "block", problem)
         else:
             verdict = check_call(body, service, self.server.policy, self.server.settings)
-        event = events.call_event("ai call", self.server.policy, service.id, verdict)
+        app = events.app_name(self.headers.get(APP_HEADER), self.headers.get("User-Agent"))
+        event = events.call_event(
+            "ai call",
+            self.server.policy,
+            service.id,
+            verdict,
+            app=app,
+            size=parse_length(self.headers.get("Content-Length", "")),
+        )
         try:
             events.write(event)
         except (OSError, RuntimeError) as exc:
@@ -286,14 +295,17 @@ class _Handler(BaseHTTPRequestHandler):
             raise UpstreamError(f"{exc}; the policy reroutes this call there") from exc
         finally:
             removed = dict(reply.found) if reply else {}
-            self._record_answer(event["event_id"], service, status, outcome, removed)
+            tokens = reply.tokens if reply else None
+            self._record_answer(event["event_id"], service, status, outcome, removed, tokens)
 
-    def _record_answer(self, call_id, service, status, outcome, removed) -> None:
+    def _record_answer(self, call_id, service, status, outcome, removed, tokens) -> None:
         if removed:
             what = ", ".join(f"{name} x{count}" for name, count in sorted(removed.items()))
             self.server.log(f"{service.id}: removed from the answer: {what}")
         try:
-            events.write(events.answer_event(self.server.policy, call_id, status, outcome, removed))
+            events.write(
+                events.answer_event(self.server.policy, call_id, status, outcome, removed, tokens)
+            )
         except (OSError, RuntimeError):
             self.server.log(f"{service.id}: the answer could not be recorded in the audit log")
 

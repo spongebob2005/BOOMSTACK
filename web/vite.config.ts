@@ -1,7 +1,7 @@
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import type { Plugin } from "vite";
+import type { Plugin, UserConfig } from "vite";
 import { defineConfig } from "vitest/config";
 
 // Nothing loads from another site: scripts, styles and fonts all come from this site.
@@ -38,10 +38,15 @@ function preloadFonts(): Plugin {
   };
 }
 
-export default defineConfig({
+// Also used by vite.dashboard.config.ts.
+export const shared: UserConfig = {
   base: "./",
   plugins: [react(), tailwindcss(), contentSecurityPolicy(), preloadFonts()],
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "./src") } },
+};
+
+export default defineConfig({
+  ...shared,
   build: {
     assetsInlineLimit: 0, // fonts as files, never data: URLs the CSP would refuse
     rollupOptions: {

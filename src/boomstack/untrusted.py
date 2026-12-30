@@ -11,6 +11,7 @@ help: a few kilobytes of brackets are enough.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from typing import Any
 
@@ -32,6 +33,16 @@ def parse_json(text: str | bytes) -> Any:
     if _deeper_than(document, MAX_JSON_DEPTH):
         raise ValueError("JSON nesting is too deep")
     return document
+
+
+def is_this_machine(host: str) -> bool:
+    """True for a loopback address, which no other machine can be behind."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def parse_length(header: str) -> int | None:

@@ -12,6 +12,7 @@ Commands:
   boomstack plugin list
   boomstack plugin add <file.py> [--mandatory] [--yes]     (a check of your own, for every scan)
   boomstack plugin remove <id>
+  boomstack dashboard send --server URL [--follow]   (this machine's audit events)
 """
 
 import sys
@@ -19,7 +20,7 @@ import sys
 import click
 
 from . import __version__
-from .commands import install, plugin, scan
+from .commands import dashboard, install, plugin, scan
 from .shadow_ai.commands import ai
 
 
@@ -38,6 +39,7 @@ main.add_command(scan)
 main.add_command(install)
 main.add_command(plugin)
 main.add_command(ai)
+main.add_command(dashboard)
 
 
 if __name__ == "__main__":

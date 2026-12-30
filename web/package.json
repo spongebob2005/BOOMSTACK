@@ -5,9 +5,12 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -p . && eslint . && vite build && node tools/check-dist.mjs",
+    "dev:dashboard": "vite --config vite.dashboard.config.ts",
+    "build:dashboard": "tsc -p . && eslint . && vite build --config vite.dashboard.config.ts && node tools/check-dist.mjs ../../dashboard/public/",
     "preview": "vite preview --port 4173 --strictPort",
     "test": "vitest run",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "e2e:dashboard": "playwright test --config playwright.dashboard.config.ts"
   },
   "dependencies": {
     "@fontsource-variable/bricolage-grotesque": "^5.3.1",

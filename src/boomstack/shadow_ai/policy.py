@@ -9,7 +9,6 @@ a lower one: rerouting to a local AI is stronger than guardrails, and blocking i
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import re
 import tomllib
 from collections.abc import Mapping
@@ -19,6 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..untrusted import is_this_machine
 from .services import Service, find_service, imitates, known_services
 
 LEVELS = ("trusted", "suspicious", "threat")
@@ -88,16 +88,6 @@ class AiPolicy:
         if real := imitates(host, known_services()):
             return "service.lookalike", f"its address imitates {real}"
         return None
-
-
-def is_this_machine(host: str) -> bool:
-    """True for a loopback address, which no other machine can be behind."""
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def load_ai_policy(path: Path | None = None) -> AiPolicy:

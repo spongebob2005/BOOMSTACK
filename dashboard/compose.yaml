@@ -1,0 +1,38 @@
+# The dashboard and its database. docs/dashboard.md says how to use it.
+name: boomstack-dashboard
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: dashboard/Dockerfile
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      mongo: { condition: service_healthy }
+    environment:
+      MONGODB_URL: mongodb://mongo:27017/boomstack
+      BOOMSTACK_HTTPS: ${BOOMSTACK_HTTPS:-0}
+      BOOMSTACK_KEEP_DAYS: ${BOOMSTACK_KEEP_DAYS:-365}
+    # Only this machine can reach it. For others, put a web server with https in front of it.
+    ports: ["127.0.0.1:${DASHBOARD_PORT:-8390}:8390"]
+    networks: [public, database]
+  mongo:
+    image: mongo:8.0.40
+    restart: unless-stopped
+    volumes: ["events:/data/db"]
+    # No password, because nothing but the server is in this network and no port is open.
+    networks: [database]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+networks:
+  public:
+  database:
+    internal: true
+volumes:
+  events:

@@ -240,6 +240,14 @@ Rules it follows:
   is the same on every turn, and no value is kept after its call.
 - Nothing the gateway prints or writes to the audit log quotes a call.
 
+## The dashboard
+
+`share.py` reads the audit log and sends what is new to a server, only when `boomstack dashboard send`
+runs. The gate and the gateway do not know about it. The server in `dashboard/` keeps a list of
+allowed fields, stores them in MongoDB under the id of the event, so a repeated event changes nothing,
+and serves the page that is built from `web/src/pages/dashboard/`. [dashboard.md](dashboard.md) says
+how to run it.
+
 ## Adding an ecosystem
 
 1. **Names and versions:** what is valid, and which spellings mean the same package. Add them to
