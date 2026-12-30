@@ -188,6 +188,8 @@ it, and `dependency-risk` reports a package in it that takes the place of anothe
 not rely on this: it scans every package of npm's own plan, which already follows the lockfile.
 
 `code-behaviour` judges capabilities, and the kinds for Python files whose code could not be read.
+`secret-exfiltration` judges how capabilities meet: a secret and the network in one file, or in the code that runs by
+itself. The list of places and variables that hold secrets is in `features/known_places.py`, for all languages.
 `install-hooks` judges the kinds that describe what runs without being asked for: the `script.*` kinds, and
 the `py.*` kinds for start-up files and for what an install puts in place. Features use `kind`, because
 their published definitions are about JavaScript; a Python scan has none.
@@ -218,6 +220,7 @@ out when code runs and marks each observation:
 | `in_script` | when pip builds the package | `setup.py`, a build backend inside the package, or code in the settings of a build tool |
 | `at_start` | whenever Python starts | `.pth` and `.start` files, `sitecustomize` and `usercustomize` |
 | `at_import` | when the package is imported | code outside functions, and functions that this code calls |
+| `called_at_import` | the same | only what is plainly called, for findings that would be wrong about most libraries |
 
 From there it follows imports and files named by a constant (`features/python_files.py`), as Python would
 find them. The first two marks raise the severity of a finding, because nobody has to use the package for

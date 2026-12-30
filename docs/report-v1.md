@@ -239,7 +239,7 @@ text above leaves a choice:
   An `integrity` string in which any token of a supported algorithm is malformed is not verified at
   all (`integrity_verified: false`): a sha1 in the same string cannot stand in for the broken one.
 - **Additive field `findings[].group`.** The risk engine counts one finding per *group*: the signal
-  family, except that `exec`, `net`, `env`, `fs` and `os` form one `capability` group.
+  family, except that `exec`, `net`, `env`, `fs`, `os`, `secrets` and `persist` form one `capability` group.
   `counted` and the keys of `risk.family_scores` follow the group.
 - **`in_script`** is true for every `hooks.*` finding (a hook runs at install by definition), and for
   other findings about code that a hook contains, runs or reaches through local requires. For a Python
@@ -328,6 +328,40 @@ text above leaves a choice:
   with an encoded command. `code.received_code` (npm only): `eval` or `Function` with a part of some data, such
   as `eval(response.data)`. The first three are searched for in strings and install scripts, not in comments. An
   address or a command that the code puts together while it runs is not found.
+- **Places that thieves look into.** `fs.sensitive_path` (low, high if the code runs by itself) and
+  `hooks.sensitive_path` (high) are about code that names a place where logins or keys are kept, such as
+  `~/.aws/credentials`, a file that a shell or the system runs without being asked, such as `.bashrc`, or the settings
+  of an AI assistant, such as `CLAUDE.md`. A path is also recognised if the code joins it from constant parts, as in
+  `path.join(home, ".aws", "credentials")`. `.env` files are not among them, because very many programs read their own.
+- **Secrets that can leave the machine.** The signals of `secret-exfiltration` need two things in the same file:
+  something worth stealing or changing, and a use of the network. They say what code names, not that it sends a secret.
+
+  | Signal | What the file names | When used | Runs by itself |
+  |---|---|---|---|
+  | `secrets.credentials` | a place where logins or keys are kept | low | high, blocks |
+  | `secrets.all_variables` | all environment variables at once | low | high, blocks |
+  | `secrets.several_services` | logins or tokens of three or more services | medium | high, blocks |
+  | `secrets.token_variable` | a variable such as `GITHUB_TOKEN` | info | medium |
+  | `persist.autostart` | what a shell, the system or a tool runs without being asked | low | high |
+  | `persist.agent_settings` | what tells an AI assistant what to do | low | high |
+
+  "Blocks" is the rule `install_or_startup_sends_secrets`. An install script counts together with each file that it
+  runs, because it can hand on what it has read. If code that runs by itself has the secret in one file and the network
+  in another, that is `secrets.spread` (medium), which does not block: a large tool has both somewhere. The same goes
+  for Python code that only loads a module such as `socket`, or takes an error, a constant or a type from it. For code
+  that somebody has to call, different files are not connected at all.
+
+  `secrets.at_import` (medium, Python only) is about files that do one of the first three as soon as they are
+  imported. The rule `import_sends_secrets` turns it into a warning, not a block: many thieves work like that, but some
+  libraries that log in to a service look the same. Only code that an import plainly calls counts here. A function that
+  is just given to another one, or to a decorator, is reported like code that somebody has to call. Neither does it
+  count if the import only makes a client, such as `requests.Session()`, and calls nothing that could send with one.
+
+  The keys of AI services count as one service. The object with all variables is followed through the names, attributes
+  and functions of one file, but not into another file. Going through the names of all variables counts only if the
+  file also reads variables by names that change, and not in a function that is given them, as that is how compiled
+  code copies an object. A command that lists them after Microsoft's compiler settings (`vcvarsall.bat && set`) does
+  not count either: build tools read those settings so.
 - **Dependencies from an address.** `deps.remote_address` (high) is a dependency from any place on the web, and
   `deps.repository_address` (medium) one from a source repository. For npm these are entries of `dependencies` or
   `optionalDependencies`, also if only the registry's entry or a lockfile in the package names them. Nothing at the

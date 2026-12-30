@@ -55,6 +55,7 @@ decision as a strong hint, not a guarantee.
 | Known-malicious lookup in OSV for the exact version, before download | Available; a cached answer is used when OSV cannot be reached |
 | Check that the package file and its entry in the registry name the same dependencies, install scripts and commands | Available for npm and Bun; for PyPI, that a wheel has the metadata that PyPI shows |
 | Check every file of a wheel against `RECORD`, the list of files that it comes with | Available; pip and PyPI do not compare the hashes. npm packages have no such list |
+| Flag code that names logins, tokens, start-up files or AI assistant settings and can use the network | Available; logins in code that runs at the installation are blocked, and in Python code that runs at its import they are a warning. It goes by what the code names, not by what it sends |
 | Compare a version with the one before: new dependencies, and a signed build record that is missing now | Available; the signature of a record is not checked |
 | Typosquatting check against 430 popular npm names and 597 popular PyPI names | Available |
 | Install gate for npm (every package scanned, scripts disabled, pinned by hash) | Available |

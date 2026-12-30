@@ -1,6 +1,6 @@
 # Plugins of your own
 
-Every scan runs seven built-in plugins. You can add your own checks to them: a plugin looks at a package and
+Every scan runs eight built-in plugins. You can add your own checks to them: a plugin looks at a package and
 reports findings, and those count towards the risk score.
 
 > **Only add code that you have read.** A plugin runs with your rights in every scan. It gets a process of its
