@@ -422,6 +422,10 @@ scan times it measured (`--offline` leaves out express and needs no network).
 `python -m tools.ai_benchmark` does the same for the AI checks and rewrites
 [docs/ai-benchmark.md](docs/ai-benchmark.md); it needs no network.
 
+`python -m tools.ai_evaluation` measures the AI checks on public datasets, in the steps `sample`, `measure`
+and `report`, and writes [docs/ai-evaluation.md](docs/ai-evaluation.md). Its docstring says which files to
+download first. They hold prompts of real people and stay outside the repository.
+
 `python -m tools.evaluation` measures the package scanner on real malicious and harmless packages, in the
 steps `select`, `fetch`, `scan` and `report`. **`fetch` downloads real malware.** It stays in encrypted archives
 in `~/.cache/boomstack-evaluation`, and `scan` opens it only in memory, in a sandbox without network

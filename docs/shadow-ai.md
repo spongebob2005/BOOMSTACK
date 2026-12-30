@@ -103,8 +103,10 @@ answers, API keys, matched values and the places they were found are never writt
 
 - Only apps that use the gateway's address are protected. BOOM STACK does not intercept or decrypt
   the traffic of other apps, so a chat in the browser is only visible in network logs.
-- Patterns find what has a shape. They miss names, postal addresses, values spelled out in words
-  and anything encoded or split up. [The benchmark](ai-benchmark.md) shows known gaps.
+- Patterns find what has a shape or a name beside it. They miss people's names, postal addresses,
+  values spelled out in words and anything encoded or split up. In [an evaluation](ai-evaluation.md)
+  on made-up records of others, 97% and 90% of the values they look for were removed, but only 25%
+  and 19% of all identifiers. [The benchmark](ai-benchmark.md) shows known gaps.
 - Images and documents sent to an approved service are not looked into. The finding says so.
 - `check_answer` looks at one command at a time. It misses a download on one line that is run on
   the next.

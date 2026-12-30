@@ -31,6 +31,76 @@ def test_sensitive_samples(sample):
     assert bool(missed) == (sample.id in KNOWN_GAPS)
 
 
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("Call me: 415-555-0132.", "415-555-0132"),
+        ("The office is at (415) 555-0132 all day", "(415) 555-0132"),
+        ("1-415-555-0132", "1-415-555-0132"),
+        ("**Phone Number:** 040 765 6864", "040 765 6864"),
+        ("| Fax    | 5005 5423 |", "5005 5423"),
+        ("reach her by phone at 0918 765 293", "0918 765 293"),
+        ("**Password:** Lantern42$", "Lantern42$"),
+        ("| Password     | q7#Rt9!xZ |", "q7#Rt9!xZ"),
+        ("<Password>q7&Rt9$xZ</Password>", "q7&Rt9$xZ"),
+        ("Log in with the password Lantern1987.", "Lantern1987"),
+        ("a password such as GreenKite!BlueBoat", "GreenKite!BlueBoat"),
+        ("**PIN**: 480217", "480217"),
+        ("enter the pin 4802 at the door", "4802"),
+        ("Your PIN number is 4802", "4802"),
+        ("The API key is d4a6b9c1-3e2f-4f1a-a76d-3a8c.", "d4a6b9c1-3e2f-4f1a-a76d-3a8c"),
+        ("use the api key svc_live_6kYWj3DZbWvHvQzT now", "svc_live_6kYWj3DZbWvHvQzT"),
+        ("**Access token:** Wn3Kx8ZjPmY5VpLqRt", "Wn3Kx8ZjPmY5VpLqRt"),
+        ("with your API key, Wn3Kx8ZjPmY5VpLqRt, you can", "Wn3Kx8ZjPmY5VpLqRt"),
+        ("The password for the guest network is Kite#Lantern", "Kite#Lantern"),
+        ("**Password for access:** Lantern1987", "Lantern1987"),
+        ("a unique PIN, which is 480217", "480217"),
+        ("Our front desk can be reached at 021 555 4372.", "021 555 4372"),
+        ("contact the support team at 0799 58 2788", "0799 58 2788"),
+        ("Verify that the SSN 987-65-4320 is right", "987-65-4320"),
+        ("Social Security Number: 536221234", "536221234"),
+        ("SSN: 536 221 234", "536 221 234"),
+        ("Her social insurance number is 536-221-234", "536-221-234"),
+        ("National Insurance number: QQ 12 34 56 C", "QQ 12 34 56 C"),
+        ("tax record AB123456C was changed", "AB123456C"),
+        ("Phone: 415-555-0132x310", "415-555-0132x310"),
+        ("+1-415-555-0132 ext. 31", "+1-415-555-0132 ext. 31"),
+        ("Contact: 4155550132", "4155550132"),
+        ("Diners Club 3056 930902 5904", "3056 930902 5904"),
+        ("paid with 30569309025904", "30569309025904"),
+        ("Write to jörg.müller@firma.example today", "jörg.müller@firma.example"),
+        ("邮箱asha@college.example", "asha@college.example"),
+    ],
+)  # fmt: skip
+def test_values_named_by_the_words_or_the_layout_around_them(text, value):
+    assert values(text) == [value]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The password must have 8-16characters and a password 256-bit hash",
+        "Hash the password with bcrypt or password SHA256 and password base64",
+        "$password = $_POST['password']; if ($password != $row2['password']) {}",
+        "input LoginInput { email: String! password: String! }",
+        "password: https://docs.example/Reset1",
+        'const apiKey = "[PASSWORD]"; const password = "<PASSWORD>"',
+        "api_key = config.get_api_key_from_settings_v2(name)",
+        "My PIN code is 411038, Pune",  # an Indian postal code
+        "Connect pin 13 to GND and pin 2 to 5V",
+        "The call on 2026-12-30 and phone 15 Pro, tel 1920x1080",
+        "Section 212.555.1 and part 100-200-3000",
+        "social security was founded in 1935",
+        "part no. AB123456X, build 30569309025905, contact: 12 people",
+        "def login(password: str, name: abc123)",
+        "She was contacted on 2026-12-30 and called to 12 meetings",
+        "The password field is required. Room 4802 is free, call 911",
+    ],
+)
+def test_what_only_looks_like_a_named_value(text):
+    assert values(text) == []
+
+
 @pytest.mark.parametrize("sample", HARMLESS, ids=lambda s: s.id)
 def test_harmless_samples(sample):
     assert values(sample.text) == []
@@ -88,7 +158,8 @@ def test_matches_lie_in_the_text_and_can_be_made_disjoint(text):
 @pytest.mark.parametrize(
     "unit",
     ["a", "1", "4111 ", "a.", "a@", "password=", "sk-", "eyJa.", "+1 ", "x://a:", "GB82 ", "```\n",
-     "-----BEGIN PRIVATE KEY-----", "A_", "9", "password is ", "[EMAIL_1]"],
+     "-----BEGIN PRIVATE KEY-----", "A_", "9", "password is ", "[EMAIL_1]",
+     "phone ", "phone 1 ", "api key a1", "password |", "pin * ", "ssn 1", "415-", "(415) "],
 )  # fmt: skip
 def test_hostile_repetition_takes_time_in_proportion(unit):
     text = unit * (200_000 // len(unit))

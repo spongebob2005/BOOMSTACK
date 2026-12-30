@@ -28,8 +28,6 @@ class Kind:
     severity: Severity
     confidence: float
     title: str  # for people: "email address"
-    # Recognised by the words around it, so the same value elsewhere in the call would be missed.
-    by_context: bool = False
 
     @property
     def is_secret(self) -> bool:
@@ -38,11 +36,11 @@ class Kind:
 
 PRIVATE_KEY = Kind("secret.private_key", "PRIVATE_KEY", Severity.CRITICAL, 0.95, "private key")
 API_KEY = Kind("secret.api_key", "API_KEY", Severity.HIGH, 0.95, "API key or token")
-PASSWORD = Kind("secret.password", "PASSWORD", Severity.HIGH, 0.7, "password or secret", True)
+PASSWORD = Kind("secret.password", "PASSWORD", Severity.HIGH, 0.7, "password or secret")
 CARD = Kind("personal.card", "CARD", Severity.HIGH, 0.9, "payment card number")
 AADHAAR = Kind("personal.aadhaar", "AADHAAR", Severity.HIGH, 0.85, "Aadhaar number")
 IBAN = Kind("personal.iban", "IBAN", Severity.HIGH, 0.9, "bank account (IBAN)")
-SSN = Kind("personal.ssn", "SSN", Severity.HIGH, 0.8, "US social security number")
+SSN = Kind("personal.ssn", "SSN", Severity.HIGH, 0.8, "social security number")
 PAN = Kind("personal.pan", "PAN", Severity.MEDIUM, 0.8, "Indian tax number (PAN)")
 EMAIL = Kind("personal.email", "EMAIL", Severity.MEDIUM, 0.9, "email address")
 PHONE = Kind("personal.phone", "PHONE", Severity.MEDIUM, 0.7, "phone number")
@@ -73,6 +71,8 @@ class Match:
     start: int
     end: int
     value: str
+    # Recognised by the words around it, so the same value elsewhere in the call would be missed.
+    by_context: bool = False
 
 
 _PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]{0,30}PRIVATE KEY(?: BLOCK)?-----")
@@ -127,27 +127,43 @@ _SECRET_FIELD_RE = re.compile(
 _NOT_A_SECRET_RE = re.compile(
     r"x+|\*+|\.+|-+|(?:your|my|the|some|example|sample|dummy|test)[_-].*|changeme|change_me|"
     r"password|passwd|secret|token|none|null|true|false|undefined|required|optional|redacted|"
-    r"string|(?:process|os|import)\..*|env\..*|%.*%",
+    r"string|(?:process|os|import)\..*|env\..*|%.*%|\[.*\]|<.*>|https?:.*",
     re.IGNORECASE,
 )
 
 _EMAIL_RE = re.compile(
-    r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,24}"
+    # With the accented Latin letters, but not with letters of scripts that put no space before it.
+    r"(?<![A-Za-z0-9\u00c0-\u024f._%+-])[A-Za-z0-9\u00c0-\u024f._%+-]{1,64}"
+    r"@(?:[A-Za-z0-9\u00c0-\u024f-]{1,63}\.){1,8}[A-Za-z]{2,24}"
     r"(?![A-Za-z0-9])"
 )
-_INTERNATIONAL_PHONE_RE = re.compile(r"(?<![\w+])\+[1-9][0-9 ().-]{6,22}[0-9](?![0-9A-Za-z_])")
+_EXTENSION = r"(?:[ ]?(?:x|ext\.?)[ ]?[0-9]{1,6})?"
+_INTERNATIONAL_PHONE_RE = re.compile(
+    r"(?<![\w+])\+[1-9][0-9 ().-]{6,22}[0-9]" + _EXTENSION + r"(?![0-9A-Za-z_])"
+)
+_US_PHONE_RE = re.compile(
+    r"(?<![\w.+-])(?:1[-. ])?(?:\([2-9][0-9]{2}\)[ .-]?|[2-9][0-9]{2}[-.])[2-9][0-9]{2}[-.][0-9]{4}"
+    + _EXTENSION
+    + r"(?![\w-]|\.[0-9])"
+)
 _INDIAN_MOBILE_RE = re.compile(
     r"(?<![\w.+-])(?:0|91[ -]?)?[6-9][0-9]{4}[ -]?[0-9]{5}(?![\w-]|\.[0-9])"
 )
 _CARD_RE = re.compile(
     r"(?<![\w.-])(?:[2-6][0-9]{3}([ -]?)[0-9]{4}\1[0-9]{4}\1[0-9]{4}|"
-    r"3[47][0-9]{2}([ -]?)[0-9]{6}\2[0-9]{5})(?![0-9A-Za-z_])"
+    r"3[47][0-9]{2}([ -]?)[0-9]{6}\2[0-9]{5}|"
+    r"3(?:0[0-5]|[689][0-9])[0-9]([ -]?)[0-9]{6}\3[0-9]{4})(?![0-9A-Za-z_])"  # Diners Club
 )
 _AADHAAR_RE = re.compile(
     r"(?<![\w.-])[2-9][0-9]{3}([ -]?)[0-9]{4}\1[0-9]{4}(?![0-9A-Za-z_]|[ -][0-9]{4}(?![0-9]))"
 )
 _PAN_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{3}[ABCFGHJLPT][A-Z][0-9]{4}[A-Z](?![A-Za-z0-9])")
 _SSN_RE = re.compile(r"(?<![\w-])(?!000|666|9)[0-9]{3}-(?!00)[0-9]{2}-(?!0000)[0-9]{4}(?![\w-])")
+# The British number in its own form: some letters are not used in it.
+_NINO_RE = re.compile(
+    r"(?<![A-Za-z0-9])[ABCEGHJ-PRSTW-Z][ABCEGHJ-NPRSTW-Z]"
+    r"([ ]?)[0-9]{2}\1[0-9]{2}\1[0-9]{2}\1[A-D](?![A-Za-z0-9])"
+)
 _IBAN_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]){11,30}")
 _IBAN_LENGTHS = {
     "AE": 23, "AT": 20, "BE": 16, "CH": 21, "CY": 28, "CZ": 24, "DE": 22, "DK": 18, "EE": 20,
@@ -189,6 +205,54 @@ def verhoeff_ok(digits: str) -> bool:
     return check == 0
 
 
+# Values that only the words before them give away, as in "**PIN:** 4802", "| PIN | 4802 |",
+# "<Pin>4802" or "the pin for the door is 4802". Between the two is markup, and at most a short
+# phrase of the same sentence.
+_MARKUP = r"[ \t*_\"'`|:=>,]{1,60}+"
+_GAP = (
+    _MARKUP + r"(?:(?:of|at|on|to|like|such[ \t]as|(?:[^.:;\n|]{0,70}?[ \t])?(?:is|be|was)|"
+    r"[^.,:;\n|]{1,30}:)" + _MARKUP + r")?"
+)
+_NAMED_PASSWORD_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:password|passphrase|passcode|passwd|pwd)s?" + _GAP +
+    r"([^\s\"'`<>|()\[\]{}]{6,200}+)(?![(\[])",
+    re.IGNORECASE,
+)  # fmt: skip
+_NAMED_KEY_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:api|access|secret|auth)[ _-]?(?:key|token)s?" + _GAP +
+    r"([A-Za-z0-9_.+/=-]{16,500}+)(?![(\[])",
+    re.IGNORECASE,
+)  # fmt: skip
+# "PIN code 411038" is an Indian postal code.
+_NAMED_PIN_RE = re.compile(
+    r"(?<![\w-])pin(?![ _-]?code[^0-9]{1,60}[1-8][0-9]{5}(?![0-9]))(?:[ _-]?(?:code|number|no\.?))?"
+    + _GAP + r"([0-9]{4,8})(?![\w-]|[.,][0-9])",
+    re.IGNORECASE,
+)  # fmt: skip
+_NAMED_SSN_RE = re.compile(
+    r"\b(?:ssn|(?:social|national)[ \t](?:security|insurance)(?:[ \t](?:number|no\.?))?)" + _GAP +
+    r"([0-9]{3}[- ]?[0-9]{2}[- ]?[0-9]{4}|[0-9]{3}([- ]?)[0-9]{3}\2[0-9]{3}"  # US, Canada
+    r"|[A-Z]{2}[ ]?[0-9]{2}[ ]?[0-9]{2}[ ]?[0-9]{2}[ ]?[A-Z])(?![\w-])",  # United Kingdom
+    re.IGNORECASE,
+)  # fmt: skip
+_NAMED_PHONE_RE = re.compile(
+    r"\b(?:(?:tele)?phone|tel|mobile|cell|whatsapp|fax|call|contact)"
+    r"(?:[ _-]?(?:number|no\.?|us|me))?"
+    + _GAP + r"(\(?[0-9][0-9 ().-]{5,18}[0-9]" + _EXTENSION + r")(?![\w-])",
+    re.IGNORECASE,
+)  # fmt: skip
+_REACHED_AT_RE = re.compile(
+    r"\b(?:reach|contact|call|fax)(?:ed|ing)?\b[^.\n]{0,70}?[ \t](?:at|on|to)[ \t*]{1,10}"
+    r"(\(?[0-9][0-9 ().-]{5,18}[0-9]" + _EXTENSION + r")(?![\w-])",
+    re.IGNORECASE,
+)
+_DATE_RE = re.compile(
+    r"(?:(?:19|20)[0-9]{2}([-./])[01]?[0-9]\1[0-3]?[0-9]"
+    r"|[0-3]?[0-9]([-./])[0-3]?[0-9]\2(?:19|20)[0-9]{2})(?![0-9])"
+)
+_ALGORITHM_RE = re.compile(r"(?:sha|md|base|utf|aes|rsa|oauth|pbkdf|argon|bcrypt)[0-9a-z-]*", re.I)
+
+
 def _digits(text: str) -> str:
     return "".join(c for c in text if "0" <= c <= "9")
 
@@ -216,10 +280,53 @@ def _private_keys(text: str) -> Iterator[Match]:
         yield Match(PRIVATE_KEY, begin.start(), position, text[begin.start() : position])
 
 
+def _looks_chosen(value: str) -> bool:
+    """True if a word of a sentence is more likely a password than a word."""
+    if _ALGORITHM_RE.fullmatch(value) or not re.search(r"[A-Za-z]", value):
+        return False
+    if re.search(r"[A-Za-z0-9][@#$%^&*!][A-Za-z0-9]", value):
+        return True
+    if not re.search(r"[0-9]", value):
+        return False
+    # "8-characters" and "256-bit" have digits and letters too.
+    return value.isalnum() or re.search(r"[@#$%^&*!]", value) is not None
+
+
+def _named(text: str) -> Iterator[Match]:
+    """Values recognised by the name before them. The patterns allow for markup in between."""
+
+    def match(kind: Kind, found: re.Match[str], value: str) -> Match:
+        return Match(kind, found.start(1), found.start(1) + len(value), value, by_context=True)
+
+    for found in _NAMED_PASSWORD_RE.finditer(text):
+        value = found[1].rstrip(".,;:?*_")
+        if len(value) >= 6 and _is_real_secret(value) and _looks_chosen(value):
+            yield match(PASSWORD, found, value)
+    for found in _NAMED_KEY_RE.finditer(text):
+        value = found[1].rstrip(".")
+        if (
+            len(value) >= 16
+            and len(_digits(value)) >= 2
+            and re.search(r"[A-Za-z]", value)
+            and _is_real_secret(value)
+        ):
+            yield match(PASSWORD, found, value)
+    for found in _NAMED_PIN_RE.finditer(text):
+        yield match(PASSWORD, found, found[1])
+    for found in _NAMED_SSN_RE.finditer(text):
+        yield match(SSN, found, found[1])
+    for pattern in (_NAMED_PHONE_RE, _REACHED_AT_RE):
+        for found in pattern.finditer(text):
+            if 7 <= len(
+                _digits(re.split("[xe]", found[1].lower())[0])
+            ) <= 15 and not _DATE_RE.match(found[1]):
+                yield match(PHONE, found, found[1])
+
+
 def _passwords(text: str) -> Iterator[Match]:
     def match(found: re.Match[str], group: int, value: str) -> Match:
         start = found.start(group)
-        return Match(PASSWORD, start, start + len(value), value)
+        return Match(PASSWORD, start, start + len(value), value, by_context=True)
 
     for found in _QUOTED_SECRET_RE.finditer(text):
         if _is_real_secret(found[2]) and not found[2].isspace():
@@ -254,9 +361,15 @@ def _numbers(text: str) -> Iterator[Match]:
         if verhoeff_ok(_digits(found[0])):
             yield Match(AADHAAR, found.start(), found.end(), found[0])
     for found in _INTERNATIONAL_PHONE_RE.finditer(text):
-        if 8 <= len(_digits(found[0])) <= 15:
+        if 8 <= len(_digits(re.split("[xe]", found[0])[0])) <= 15:
             yield Match(PHONE, found.start(), found.end(), found[0])
-    for kind, pattern in ((PHONE, _INDIAN_MOBILE_RE), (SSN, _SSN_RE), (PAN, _PAN_RE)):
+    for kind, pattern in (
+        (PHONE, _US_PHONE_RE),
+        (PHONE, _INDIAN_MOBILE_RE),
+        (SSN, _SSN_RE),
+        (SSN, _NINO_RE),
+        (PAN, _PAN_RE),
+    ):
         for found in pattern.finditer(text):
             yield Match(kind, found.start(), found.end(), found[0])
     for found in _IBAN_RE.finditer(text):
@@ -306,7 +419,10 @@ def find_sensitive(text: str) -> list[Match]:
             for m in _EMAIL_RE.finditer(text)
             if not m[0].startswith("git@")  # the address of a repository, not of a person
         ]
-    return sorted(found, key=lambda m: (m.start, -m.end))
+    found += _named(text)
+    # Two patterns can find the same value. The one that found it by its name is kept.
+    different = {(m.kind, m.start, m.end): m for m in found}
+    return sorted(different.values(), key=lambda m: (m.start, -m.end))
 
 
 def without_overlaps(matches: list[Match]) -> list[Match]:

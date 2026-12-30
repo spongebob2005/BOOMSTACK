@@ -114,18 +114,18 @@ class Finder:
             self._known[text] = find_sensitive(text)
         matches = self._known[text]
         if name and is_secret_field(name, text):
-            return [*matches, Match(PASSWORD, 0, len(text), text)]
+            return [*matches, Match(PASSWORD, 0, len(text), text, by_context=True)]
         return matches
 
 
 def inspect(
     body: dict[str, Any], find: Finder
-) -> tuple[list[PluginFinding], dict[str, int], set[str]]:
+) -> tuple[list[PluginFinding], dict[str, int], dict[str, Kind]]:
     """Findings about a body, the number of matches by signal, and values known by context."""
     paths: dict[Kind, list[str]] = {}
     counts: dict[str, int] = {}
     personal: set[str] = set()
-    by_context: set[str] = set()
+    by_context: dict[str, Kind] = {}
 
     def visit(text: str, name: str, path: str) -> str:
         for match in find(text, name):
@@ -135,8 +135,8 @@ def inspect(
             counts[match.kind.signal] = counts.get(match.kind.signal, 0) + 1
             if match.kind.signal.startswith("personal."):
                 personal.add(match.value)
-            if match.kind.by_context:
-                by_context.add(match.value)
+            if match.by_context:
+                by_context.setdefault(match.value, match.kind)
         return text
 
     bodies.rewrite(body, visit)
@@ -178,20 +178,21 @@ def redact(body: dict[str, Any], placeholders: Placeholders, find: Finder) -> di
         # A password is recognised by the words next to it. In the rest of the chat, such as an
         # earlier answer that repeats it, only the value itself can be looked for.
         repeated = [
-            re.compile(
-                (r"(?<!\w)" if value[0].isalnum() else "")
-                + re.escape(value)
-                + (r"(?!\w)" if value[-1].isalnum() else "")
+            (
+                by_context[value],
+                re.compile(
+                    (r"(?<!\w)" if value[0].isalnum() else "")
+                    + re.escape(value)
+                    + (r"(?!\w)" if value[-1].isalnum() else "")
+                ),
             )
             for value in sorted(by_context, key=lambda v: (-len(v), v))
         ]
 
         def visit(text: str, name: str, path: str, repeated=repeated) -> str:
             matches = [*find(text, name)]
-            for pattern in repeated:
-                matches += [
-                    Match(PASSWORD, m.start(), m.end(), m[0]) for m in pattern.finditer(text)
-                ]
+            for kind, pattern in repeated:
+                matches += [Match(kind, m.start(), m.end(), m[0]) for m in pattern.finditer(text)]
             pieces, position = [], 0
             for match in without_overlaps(matches):
                 pieces += [

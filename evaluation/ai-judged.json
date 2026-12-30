@@ -1,0 +1,78 @@
+{
+ "0595f907e86d673c": [
+  "right",
+  "API keys in code"
+ ],
+ "0be5d51657cdc90e": [
+  "public",
+  "contact address of a website"
+ ],
+ "0c8927315caf0608": [
+  "right",
+  "contact details in a CV"
+ ],
+ "2a4416cb6c49697b": [
+  "public",
+  "contact address of a company"
+ ],
+ "37a995a5a9529c7e": [
+  "right",
+  "address in an email"
+ ],
+ "58dfb68c2d15df24": [
+  "wrong",
+  "numbers called `Token` by a decompiler"
+ ],
+ "66d6f706c3ba66cf": [
+  "wrong",
+  "PHP code that builds a web address"
+ ],
+ "7251825cc9cbb4f7": [
+  "right",
+  "address in an email"
+ ],
+ "7e305c231c3f97a4": [
+  "right",
+  "bot token and password in code"
+ ],
+ "8a675fbe7f04114e": [
+  "wrong",
+  "an example address in code"
+ ],
+ "908fed0632b5950c": [
+  "right",
+  "mobile number in a signature"
+ ],
+ "9961f1cfa37eaf4e": [
+  "right",
+  "session token in a command"
+ ],
+ "9ac22cded480cab0": [
+  "right",
+  "phone number in a CV"
+ ],
+ "ab71dcaa600236c8": [
+  "wrong",
+  "a Python decorator after an escaped line break"
+ ],
+ "e573289521025fd9": [
+  "right",
+  "list of accounts"
+ ],
+ "ed6b450a08a39734": [
+  "right",
+  "password of a spreadsheet in its macro"
+ ],
+ "f6eccf9c5d1b7d4c": [
+  "public",
+  "address of the author of a prompt"
+ ],
+ "f6fddfd000a0494d": [
+  "public",
+  "phone numbers of clinics"
+ ],
+ "fba552a695f5d31f": [
+  "wrong",
+  "a token already masked with asterisks"
+ ]
+}
