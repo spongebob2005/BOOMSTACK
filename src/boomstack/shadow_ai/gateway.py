@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import time
 from collections.abc import Callable, Iterable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -152,8 +153,10 @@ class Gateway(ThreadingHTTPServer):
         return self.server_address[1]
 
     def handle_error(self, request, client_address) -> None:
-        # The default prints a traceback, which can quote the call. The usual cause is an app
-        # that closed the connection.
+        # An app may hang up; the OpenAI SDK does so at the end of every stream.
+        if isinstance(sys.exception(), ConnectionError):
+            return
+        # The default prints a traceback, which can quote the call.
         self.log("a connection ended with an error")
 
 

@@ -164,7 +164,7 @@ answers, API keys, matched values and the places they were found are never writt
 - Rerouting trusts the address in the policy. If a local server passes calls on to somewhere else, the
   gateway cannot see it. For Ollama, `OLLAMA_NO_CLOUD=1` turns its cloud features off.
 - A local AI that asks for an API key of its own cannot be used for rerouting yet.
-- Reroute was tested against a stand-in server, not yet against a real Ollama or vLLM.
+- Reroute was tested with a real Ollama (0.40.26 with `llama3.2:3b`), not yet with vLLM.
 - Some models refuse a chat if its earlier messages change. Redaction gives the same result on every
   turn, but editing the policy in the middle of such a chat can end it.
 - The weights and thresholds are placeholders that have not been calibrated.

@@ -2,6 +2,8 @@
 
 import http.client
 import json
+import socket
+import struct
 import threading
 import time
 from contextlib import contextmanager
@@ -383,3 +385,25 @@ def test_the_first_stages_change_nothing(fake, local, tmp_path, audit_log, stage
     assert response.headers.get("X-Boomstack-Warning") == (warning if stage == "warn" else None)
     assert warning in gateway.lines[0]
     assert gateway.lines[0].startswith("WARNING") == (stage == "warn")
+
+
+def test_an_app_that_hangs_up_is_not_an_error(gateway, fake):
+    fake.answer = openai_answer("Hello")
+    data = json.dumps(chat("hi")).encode()
+    head = f"Host: 127.0.0.1:{gateway.port}\r\nContent-Length: {len(data)}\r\n\r\n"
+    with socket.create_connection(("127.0.0.1", gateway.port), timeout=10) as app:
+        app.sendall(b"POST /oa/v1/chat/completions HTTP/1.1\r\n" + head.encode() + data)
+        assert app.recv(65536).startswith(b"HTTP/1.1 200")
+        # Closing now resets the connection, as the OpenAI SDK does at the end of a stream.
+        app.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    gateway.shutdown()
+    gateway.server_close()  # waits for the connection to end
+    assert len(gateway.lines) == 1 and "trusted" in gateway.lines[0]
+
+
+def test_another_error_on_a_connection_is_logged_without_its_message(gateway):
+    try:
+        raise ValueError("quotes the call")
+    except ValueError:
+        gateway.handle_error(None, None)
+    assert gateway.lines == ["a connection ended with an error"]
