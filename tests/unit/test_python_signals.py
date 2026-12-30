@@ -75,6 +75,19 @@ def found(report):
         ("downloads-in-another-tool", "block", {"hooks.runs_other_build", "code.remote_code"}),
         ("brings-a-repository", "warn", {"hooks.repository_settings", "hooks.runs_python"}),
         ("capabilities", "allow", {"exec.remote_command", "fs.sensitive_path", "os.fingerprint"}),
+        ("sends-variables-on-import", "warn", {"secrets.at_import", "secrets.token_variable"}),
+        ("reads-logins-when-called", "allow", {"secrets.credentials"}),
+        ("uses-a-token", "allow", {"secrets.token_variable"}),
+        ("steals-logins-in-setup", "block", {"secrets.credentials"}),
+        ("persists-in-setup", "warn", {"persist.autostart", "persist.agent_settings"}),
+        ("needs-elsewhere", "warn", {"deps.remote_address", "deps.repository_address"}),
+        ("needs-an-imitation", "allow", {"deps.lookalike_name"}),
+        ("two-versions", "warn", {"manifest.copies_differ"}),
+        (
+            "changed-after-the-build",
+            "warn",
+            {"manifest.files_altered", "manifest.files_unlisted", "manifest.files_missing"},
+        ),
     ],
 )
 def test_every_fixture_has_the_expected_outcome(scan, name, action, signals):

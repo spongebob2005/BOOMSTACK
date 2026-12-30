@@ -5,14 +5,18 @@ from types import SimpleNamespace
 
 import pytest
 from tools import benchmark
-from tools.benchmark import BENIGN, HOSTILE, LABELS, MALICIOUS, REGISTRY_TARGET, Row
+from tools.benchmark import BENIGN, HOSTILE, LABELS, MALICIOUS, REGISTRY_TARGETS, Row
 
-from tests.fixtures.build_fixtures import FIXTURES
+from tests.fixtures import build_fixtures, python_packages
+from tests.fixtures.served_packages import SERVED
+
+FIXTURES = {*build_fixtures.FIXTURES, *python_packages.FIXTURES, *SERVED}
 
 
 def row(target, label, decisions, bands=None, rules=None):
     runs = len(decisions)
     return Row(
+        manager="npm",
         target=target,
         label=label,
         shows="test",
@@ -26,7 +30,10 @@ def row(target, label, decisions, bands=None, rules=None):
 
 
 def test_every_target_has_a_label_and_no_label_is_orphaned():
-    assert set(LABELS) == set(FIXTURES) | {REGISTRY_TARGET}
+    names = [*build_fixtures.FIXTURES, *python_packages.FIXTURES, *SERVED]
+    assert len(names) == len(FIXTURES)  # one name for one package
+    assert set(LABELS) == FIXTURES | set(REGISTRY_TARGETS.values())
+    assert set(benchmark.CONTEXT) <= FIXTURES
     assert {label for label, _ in LABELS.values()} <= {BENIGN, MALICIOUS, HOSTILE}
 
 
@@ -40,7 +47,20 @@ def test_the_offline_document_is_labelled_and_measured(tmp_path, monkeypatch):
     assert f"{len(FIXTURES)} of the {len(FIXTURES)} targets" in text
     for name in FIXTURES:
         assert f"| `{name}` |" in text
-    assert f"| `{REGISTRY_TARGET}` |" not in text
+    for name in REGISTRY_TARGETS.values():
+        assert f"| `{name}` |" not in text
+    assert [line for line in text.splitlines() if line.startswith("## ")] == [
+        "## Setup",
+        "## npm",
+        "## Bun",
+        "## pip",
+        "## What it does not show",
+    ]
+    assert text.count("| `bs-fixture-benign` |") == 2
+    # Whatever differs from its label is explained.
+    for line in text.splitlines():
+        if " is labelled " in line:
+            assert not line.endswith("but got allow."), line
     assert "| `bs-fixture-benign` | benign | plain package, no hooks | allow | default |" in text
     assert "| `bs-fixture-install-remote` | malicious-looking |" in text
 
@@ -51,7 +71,7 @@ def test_scores_show_the_same_two_decimals_as_the_report(monkeypatch):
     decision = SimpleNamespace(action="warn", rule_id="warn-high")
     scan = SimpleNamespace(evaluation=SimpleNamespace(assessment=assessment, decision=decision))
     monkeypatch.setattr(benchmark, "run_scan", lambda *args, **kwargs: scan)
-    measured = benchmark.scan_target("expresz", "expresz-1.0.0.tgz", 1)
+    measured = benchmark.scan_target("npm", "expresz", "expresz-1.0.0.tgz", 1)
     text = benchmark.render([measured], 1, offline=True, now=datetime(2026, 1, 1), commit="abc")
     assert "| high | 0.49 |" in text
 
