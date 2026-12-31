@@ -238,6 +238,34 @@ def test_anthropic_stream(held, size):
     assert kinds[-3:] == ["content_block_delta", "message_delta", "message_stop"]
 
 
+@pytest.mark.parametrize(
+    ("style", "sent", "tokens"),
+    [
+        ("openai", [{"choices": []}], None),
+        (
+            "openai",
+            [{"usage": None}, {"usage": {"prompt_tokens": 5, "completion_tokens": 9}}],
+            (5, 9),
+        ),
+        (
+            "anthropic",
+            [
+                {"message": {"usage": {"input_tokens": 3, "cache_read_input_tokens": 4}}},
+                {"type": "message_delta", "usage": {"output_tokens": 1}},
+                {"type": "message_delta", "usage": {"output_tokens": 8}},
+            ],
+            (7, 8),
+        ),
+        ("openai", [{"usage": {"prompt_tokens": -1, "completion_tokens": True}}], None),
+        ("openai", [{"usage": {"prompt_tokens": 10**30}}], (10**9, 0)),
+    ],
+)
+def test_the_tokens_of_a_stream(held, style, sent, tokens):
+    reply = Reply(style, held)
+    list(reply.stream([sse(*sent)]))
+    assert reply.tokens == (tokens and {"input": tokens[0], "output": tokens[1]})
+
+
 def test_a_streamed_command_is_removed(held):
     reply = Reply("anthropic", held, clean=True)
     data = sse(*[

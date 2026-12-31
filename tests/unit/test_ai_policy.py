@@ -21,8 +21,14 @@ def write(tmp_path, *changes, extra=""):
     return path
 
 
-def own(api="http://127.0.0.1:9", ident="mine", style="openai"):
-    return f'\n[[service]]\nid = "{ident}"\nname = "M"\napi = "{api}"\nformat = "{style}"\n'
+def own(api="http://127.0.0.1:9", ident="mine", style="openai", model=""):
+    text = f'\n[[service]]\nid = "{ident}"\nname = "M"\napi = "{api}"\nformat = "{style}"\n'
+    return text + (f'model = "{model}"\n' if model else "")
+
+
+THREAT = 'guardrails = ["redact", "strip_files", "strip_tools", "check_answer"]'
+APPROVED = ("approved = []", 'approved = ["mine"]')
+REROUTED = (THREAT, 'reroute = ["mine"]')
 
 
 def test_the_default_approves_nothing_and_guards_more_at_each_level():
@@ -64,6 +70,70 @@ def test_mistakes_are_errors(tmp_path, changes, extra, message):
 def test_a_level_can_block(tmp_path):
     old = 'guardrails = ["redact", "strip_files", "strip_tools", "check_answer"]'
     assert load_ai_policy(write(tmp_path, (old, "block = true"))).levels["threat"].block
+
+
+def test_a_level_can_reroute_to_a_local_ai(tmp_path):
+    policy = load_ai_policy(write(tmp_path, APPROVED, REROUTED, extra=own(model="llama3.1:8b")))
+    assert policy.levels["threat"].reroute == ("mine",)
+    assert policy.levels["threat"].guardrails == ()
+    assert policy.service("mine").model == "llama3.1:8b"
+
+
+def test_a_level_can_reroute_and_guard(tmp_path):
+    both = (THREAT, 'reroute = ["mine"]\nguardrails = ["check_answer"]')
+    policy = load_ai_policy(write(tmp_path, APPROVED, both, extra=own(model="m")))
+    level = policy.levels["threat"]
+    assert (level.reroute, level.guardrails) == (("mine",), ("check_answer",))
+
+
+@pytest.mark.parametrize(
+    ("changes", "extra", "message"),
+    [
+        ([APPROVED, (THREAT, "reroute = []")], own(model="m"), "names no service"),
+        ([(THREAT, 'reroute = ["mine"]')], "", "unknown service id 'mine'"),
+        ([REROUTED], own(model="m"), "'mine' is not approved"),
+        ([APPROVED, REROUTED], own(), "'mine' needs a model"),
+        ([("approved = []", 'approved = ["groq"]'), (THREAT, 'reroute = ["groq"]')], "",
+         "'groq' is not a local AI"),
+        ([APPROVED, REROUTED], own("https://api.groq.com/openai", model="m"),
+         "'mine' is not a local AI"),
+        ([APPROVED, REROUTED], own("https://ollama.com", model="m"), "'mine' is not a local AI"),
+        ([APPROVED, REROUTED], own("http://llm.college.example", model="m"), "does not use HTTPS"),
+        ([APPROVED, REROUTED], own(model="gemma4:cloud"), "runs in the cloud"),
+        ([APPROVED, REROUTED], own(model="gpt-oss:120b-cloud"), "runs in the cloud"),
+        ([("approved = []", 'approved = ["mine", "two"]'), (THREAT, 'reroute = ["mine", "two"]')],
+         own(model="m") + own(ident="two", model="m"), "two services of the openai format"),
+        ([APPROVED, (THREAT, 'reroute = ["mine"]\nblock = true')], own(model="m"), "or block"),
+        ([APPROVED, ('guardrails = ["redact"]', 'reroute = ["mine"]')], own(model="m"),
+         "levels.threat is weaker than levels.suspicious: no reroute"),
+        ([], own(model=" "), "model must be"),
+    ],
+)  # fmt: skip
+def test_mistakes_in_a_reroute_are_errors(tmp_path, changes, extra, message):
+    with pytest.raises(AiPolicyError, match=re.escape(message)):
+        load_ai_policy(write(tmp_path, *changes, extra=extra))
+
+
+def test_a_blocking_level_is_stronger_than_a_rerouting_one(tmp_path):
+    changes = [
+        APPROVED,
+        ('guardrails = ["redact"]', 'reroute = ["mine"]'),
+        (THREAT, "block = true"),
+    ]
+    policy = load_ai_policy(write(tmp_path, *changes, extra=own(model="m")))
+    assert policy.levels["threat"].block
+
+
+def test_a_policy_is_fully_enforced_unless_it_says_otherwise(tmp_path):
+    line = 'enforcement = "block"\n'
+    assert load_ai_policy().enforcement == "block"
+    # Policies from before there were stages do not have the key.
+    assert load_ai_policy(write(tmp_path, (line, ""))).enforcement == "block"
+    for stage in ("log", "warn"):
+        policy = load_ai_policy(write(tmp_path, (line, f'enforcement = "{stage}"\n')))
+        assert policy.enforcement == stage
+    with pytest.raises(AiPolicyError, match="enforcement must be one of log, warn, block"):
+        load_ai_policy(write(tmp_path, (line, 'enforcement = "off"\n')))
 
 
 @pytest.mark.parametrize(

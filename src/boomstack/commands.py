@@ -1,7 +1,8 @@
-"""The package gate's commands: ``scan``, ``install`` and ``plugin``."""
+"""The package gate's commands, ``scan``, ``install`` and ``plugin``, and ``dashboard``."""
 
 import functools
 import os
+import re
 import sys
 import time
 from collections.abc import Iterator
@@ -12,7 +13,7 @@ from typing import Literal
 
 import click
 
-from . import audit
+from . import audit, share
 from .acquisition.acquire import look_up
 from .acquisition.fetch import FetchError
 from .acquisition.pipeline import LocalFileError
@@ -72,6 +73,7 @@ _USAGE_ERRORS = (
 )
 
 _YES = ("y", "yes")
+_SEND_EVERY_S = 5
 _WARN_SUMMARY_REASONS = 4
 _NO_LOCAL_FILES = (
     "install takes a registry package such as {}; use `boomstack scan{}` for a local file"
@@ -646,6 +648,57 @@ def _scan_with_progress(
 
 def _added_plugins(config: Config) -> tuple[ExternalPlugin, ...]:
     return store.load_added(store.default_folder(), timeout_s=config.limits.plugin_timeout_s)
+
+
+@click.group()
+def dashboard():
+    """Send this machine's audit events to a dashboard server."""
+
+
+@dashboard.command("send")
+@click.option("--server", required=True, metavar="URL", help="The address of the dashboard.")
+@click.option("--follow", is_flag=True, help="Go on sending new events until Ctrl+C.")
+def dashboard_send(server, follow):
+    """Send the audit events that the server does not have yet.
+
+    Sent are decisions, kinds of findings, names of packages, AI services and apps. Prompts,
+    answers, matched values and paths on this machine are not. The key of this machine is read from
+    the environment variable BOOMSTACK_DASHBOARD_KEY; whoever runs the server makes it.
+
+    Exit codes: 0 sent, 1 the server cannot be reached, 2 the address or the key is wrong.
+    """
+    key = os.environ.get("BOOMSTACK_DASHBOARD_KEY", "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{20,200}", key):
+        _fail(EXIT_USAGE_ERROR, "set BOOMSTACK_DASHBOARD_KEY to the key of this machine")
+    try:
+        server = share.server_url(server)
+    except ValueError as exc:
+        _fail(EXIT_USAGE_ERROR, str(exc))
+    log_path = audit.default_log_path()
+    away = False
+    try:
+        while True:
+            try:
+                sent = share.send_new(log_path, log_path.with_name("sent.json"), server, key)
+            except share.ServerRefused as exc:
+                _fail(EXIT_USAGE_ERROR, str(exc))
+            except share.ServerAway as exc:
+                if not follow:
+                    _fail(EXIT_INTERNAL_ERROR, str(exc))
+                if not away:
+                    click.echo(f"{exc}; trying again every {_SEND_EVERY_S} seconds", err=True)
+                away = True
+            else:
+                away = False
+                if sent.events or sent.refused or not follow:
+                    more = f", {sent.refused} it could not read" if sent.refused else ""
+                    what = "event" if sent.events == 1 else "events"
+                    click.echo(f"Sent {sent.events} {what}{more}.")
+            if not follow:
+                return
+            time.sleep(_SEND_EVERY_S)
+    except KeyboardInterrupt:
+        click.echo("Stopped.", err=True)
 
 
 @click.group()

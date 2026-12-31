@@ -69,6 +69,7 @@ decision as a strong hint, not a guarantee.
 | Dependency (transitive) scanning | Available for installs with npm, Bun and pip |
 | [Gateway that guards calls to AI services](docs/shadow-ai.md) (`ai serve`, `ai check`) | Available for OpenAI-style and Anthropic-style chat calls |
 | Shadow AI audit of network logs (`ai audit`) | Available |
+| [Dashboard](docs/dashboard.md) for the activity of several machines (`dashboard send`) | Available; a server of your own with Node.js and MongoDB |
 | [Plugins of your own](docs/plugins.md) (`plugin add`) | Available; one Python file, run in a process of its own but not in a sandbox |
 
 ### What it does not see
@@ -358,8 +359,9 @@ boomstack ai serve
 This starts a gateway on your machine. Set the address it prints as the base URL of an app that uses an
 AI service. Each call is checked before it leaves the machine: secrets and personal data are replaced by
 placeholders such as `[EMAIL_1]`, and the answer gets the real values back. Only apps that use the
-gateway are protected, and patterns miss data without a fixed shape, such as names. To try it without
-sending anything:
+gateway are protected, and patterns miss data without a fixed shape, such as names. The policy can also
+send risky calls to an AI of your own, and be introduced in stages: `log`, `warn`, `block`. To try it
+without sending anything:
 
 ```bash
 echo "Mail asha.rao@college.example, password: hunter2xyz" | boomstack ai check -
@@ -389,6 +391,7 @@ echo "Mail asha.rao@college.example, password: hunter2xyz" | boomstack ai check 
 | `boomstack plugin remove <id>` | Take out a plugin that was added |
 | `boomstack ai serve [--port N]` | Run the local gateway that checks and guards AI calls |
 | `boomstack ai check <file> [--service ID] [--json]` | Show what the gateway would do with a call, without sending it ([exit codes](docs/shadow-ai.md#exit-codes)) |
+| `boomstack dashboard send --server URL [--follow]` | Send this machine's audit events to [your dashboard](docs/dashboard.md) |
 | `boomstack ai audit <logfile> [--json]` | List the AI services in a proxy, DNS or web server log |
 
 ### Packages in a policy file
@@ -444,6 +447,10 @@ packages and needs no network).
 `python -m tools.ai_benchmark` does the same for the AI checks and rewrites
 [docs/ai-benchmark.md](docs/ai-benchmark.md); it needs no network.
 
+`python -m tools.ai_evaluation` measures the AI checks on public datasets, in the steps `sample`, `measure`
+and `report`, and writes [docs/ai-evaluation.md](docs/ai-evaluation.md). Its docstring says which files to
+download first. They hold prompts of real people and stay outside the repository.
+
 `python -m tools.evaluation` measures the package scanner on real malicious and harmless packages, in the
 steps `select`, `fetch`, `scan` and `report`. **`fetch` downloads real malware.** It stays in encrypted archives
 in `~/.cache/boomstack-evaluation`, and `scan` opens it only in memory, in a sandbox without network
@@ -464,7 +471,8 @@ access that needs Linux and bubblewrap. Never unpack these files yourself. `repo
 ├── pyproject.toml
 ├── tests/                  # Unit tests and the handmade fixture builder
 ├── tools/                  # Fixture benchmark and the popular-name list builders
-├── web/                    # Project website and report viewer
+├── web/                    # Project website, report viewer and the page of the dashboard
+├── dashboard/              # Server of the dashboard (Node.js and MongoDB)
 └── src/
     └── boomstack/
         ├── cli.py          # The root command
@@ -475,6 +483,7 @@ access that needs Linux and bubblewrap. Never unpack these files yourself. `repo
         ├── advisories.py   # Known-malicious lookup in OSV, with an answer cache
         ├── report.py       # report/v1 JSON and the terminal view
         ├── audit.py        # Audit log events
+        ├── share.py        # Sends them to a dashboard, if asked to
         ├── acquisition/    # Registry resolution, download, integrity, archive reading
         ├── features/       # Feature extraction from install scripts and code
         ├── plugins/        # Built-in detection plugins, and those that a user adds
@@ -500,6 +509,7 @@ package ecosystem has to provide.
 - [x] Gate pip installs, with every package that they add.
 - [x] Scan the dependencies of npm packages before installing them.
 - [x] Build Shadow AI log analysis and a gateway that guards AI calls.
+- [x] Show AI calls and package checks of several machines on one dashboard.
 - [x] Add a plugin interface for risk scorers.
 - [x] Evaluate detection quality, false positives, and latency.
 - [x] Add signs for what the first evaluation missed.

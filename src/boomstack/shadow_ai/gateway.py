@@ -2,7 +2,8 @@
 
 ``http://127.0.0.1:8377/<service id>`` stands for the address of a service, so an app only needs
 another base URL. The app's own API key passes through to the service it is meant for; it is not
-stored or logged.
+stored or logged. A call that the policy reroutes to a local AI goes there without the key, and
+never to the service it was meant for, not even if the local AI does not answer.
 
 Only programs on this machine can use it. It listens on the loopback address, and it refuses what
 a web page could send: a request with an ``Origin`` or ``Sec-Fetch-Site`` header, which browsers
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import time
 from collections.abc import Callable, Iterable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,15 +28,16 @@ import requests
 
 from .. import __version__
 from ..config import RiskSettings, load_config
-from ..untrusted import parse_json, parse_length
+from ..untrusted import is_this_machine, parse_json, parse_length
 from . import events
 from .body import wants_json
 from .guard import Verdict, check_call
-from .policy import AiPolicy, is_this_machine
+from .policy import AiPolicy
 from .replies import BadReply, Reply
 from .services import Service
 
 DEFAULT_PORT = 8377
+APP_HEADER = "X-Boomstack-App"  # how an app can name itself; not sent on
 _MB = 1024 * 1024
 
 # Path of a call -> True if its reply is an answer to restore. By API style.
@@ -57,6 +60,8 @@ _REQUEST_HEADERS = (
     "idempotency-key",
     "user-agent",
 )
+# The rest is about the app's account at the service it called.
+_REROUTED_HEADERS = ("anthropic-version", "user-agent")
 _REPLY_HEADER_RE = re.compile(
     r"retry-after(?:-ms)?|request-id|x-request-id|x-should-retry|(?:anthropic|x)-ratelimit-[a-z-]+"
 )
@@ -149,8 +154,10 @@ class Gateway(ThreadingHTTPServer):
         return self.server_address[1]
 
     def handle_error(self, request, client_address) -> None:
-        # The default prints a traceback, which can quote the call. The usual cause is an app
-        # that closed the connection.
+        # An app may hang up; the OpenAI SDK does so at the end of every stream.
+        if isinstance(sys.exception(), ConnectionError):
+            return
+        # The default prints a traceback, which can quote the call.
         self.log("a connection ended with an error")
 
 
@@ -233,16 +240,25 @@ class _Handler(BaseHTTPRequestHandler):
             verdict = Verdict(None, "block", problem)
         else:
             verdict = check_call(body, service, self.server.policy, self.server.settings)
-        event = events.call_event("ai call", self.server.policy, service.id, verdict)
+        app = events.app_name(self.headers.get(APP_HEADER), self.headers.get("User-Agent"))
+        event = events.call_event(
+            "ai call",
+            self.server.policy,
+            service.id,
+            verdict,
+            app=app,
+            size=parse_length(self.headers.get("Content-Length", "")),
+        )
         try:
             events.write(event)
         except (OSError, RuntimeError) as exc:
             self.server.log(f"{service.id}: refused, the audit log cannot be written")
             raise Refused(403, "blocked by BOOM STACK: the audit log cannot be written") from exc
-        self.server.log(_summary(service, verdict))
-        if verdict.action == "block" or verdict.body is None:
+        self.server.log(_summary(service, verdict, self.server.policy.enforcement))
+        if verdict.action == "block" or verdict.body is None or verdict.service is None:
             raise Refused(403, f"blocked by BOOM STACK: {verdict.reason}")
 
+        rerouted = verdict.action == "reroute"
         reply = None
         if paths[path]:
             reply = Reply(
@@ -255,28 +271,41 @@ class _Handler(BaseHTTPRequestHandler):
         data = json.dumps(verdict.body, ensure_ascii=False, allow_nan=False).encode(
             "utf-8", "surrogatepass"
         )
-        headers = {**self._app_headers(), "Content-Type": "application/json"}
+        names = _REROUTED_HEADERS if rerouted else _REQUEST_HEADERS
+        headers = {**self._app_headers(names), "Content-Type": "application/json"}
         shown = {
             "X-Boomstack-Level": verdict.level or "",
             "X-Boomstack-Replaced": str(len(verdict.placeholders)),
         }
+        if rerouted:
+            shown["X-Boomstack-Rerouted"] = verdict.service.id
+            query = ""  # it turns on beta features of the service that was called
+        if verdict.intended and self.server.policy.enforcement == "warn":
+            shown["X-Boomstack-Warning"] = f"would be {verdict.intended.describe()}"
         try:
             with _send(
-                "POST", service, path + query, headers, data, self.server.policy.limits
+                "POST", verdict.service, path + query, headers, data, self.server.policy.limits
             ) as response:
                 status = response.status_code
                 self._pass_on(response, reply, shown)
             outcome = "ok" if status < 400 else "error"
+        except UpstreamError as exc:
+            if not rerouted:
+                raise
+            raise UpstreamError(f"{exc}; the policy reroutes this call there") from exc
         finally:
             removed = dict(reply.found) if reply else {}
-            self._record_answer(event["event_id"], service, status, outcome, removed)
+            tokens = reply.tokens if reply else None
+            self._record_answer(event["event_id"], service, status, outcome, removed, tokens)
 
-    def _record_answer(self, call_id, service, status, outcome, removed) -> None:
+    def _record_answer(self, call_id, service, status, outcome, removed, tokens) -> None:
         if removed:
             what = ", ".join(f"{name} x{count}" for name, count in sorted(removed.items()))
             self.server.log(f"{service.id}: removed from the answer: {what}")
         try:
-            events.write(events.answer_event(self.server.policy, call_id, status, outcome, removed))
+            events.write(
+                events.answer_event(self.server.policy, call_id, status, outcome, removed, tokens)
+            )
         except (OSError, RuntimeError):
             self.server.log(f"{service.id}: the answer could not be recorded in the audit log")
 
@@ -301,12 +330,8 @@ class _Handler(BaseHTTPRequestHandler):
             return None, "the call is not a JSON object"
         return body, ""
 
-    def _app_headers(self) -> dict[str, str]:
-        return {
-            name: value
-            for name in _REQUEST_HEADERS
-            if (value := self.headers.get(name)) is not None
-        }
+    def _app_headers(self, names: tuple[str, ...] = _REQUEST_HEADERS) -> dict[str, str]:
+        return {name: value for name in names if (value := self.headers.get(name)) is not None}
 
     # Replies
 
@@ -387,13 +412,16 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(status, document, {})
 
 
-def _summary(service: Service, verdict: Verdict) -> str:
+def _summary(service: Service, verdict: Verdict, stage: str) -> str:
     """One line for the terminal, with kinds and numbers but no content."""
     found = ", ".join(f"{name} x{count}" for name, count in sorted(verdict.counts.items()))
-    outcome = "BLOCKED: " + verdict.reason if verdict.action == "block" else "forwarded"
-    if verdict.action == "forward" and verdict.guardrails:
-        outcome += f" with {', '.join(verdict.guardrails)}"
+    outcome = verdict.describe()
+    if verdict.action == "block":
+        outcome = f"BLOCKED: {verdict.reason}"
+    elif verdict.intended:
+        outcome += f" unchanged, would be {verdict.intended.describe()}"
     if replaced := len(verdict.placeholders):
         outcome += f" ({replaced} replaced)"
     clock = time.strftime("%H:%M:%S")
-    return f"{clock} {service.id:<12} {(verdict.level or '-'):<10} {outcome}  [{found or 'clean'}]"
+    line = f"{clock} {service.id:<12} {(verdict.level or '-'):<10} {outcome}  [{found or 'clean'}]"
+    return f"WARNING {line}" if verdict.intended and stage == "warn" else line

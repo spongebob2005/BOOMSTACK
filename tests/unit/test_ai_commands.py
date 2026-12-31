@@ -11,7 +11,7 @@ from boomstack.shadow_ai.gateway import Gateway
 from boomstack.shadow_ai.logs import read_log
 from boomstack.shadow_ai.policy import load_ai_policy
 from tests.fixtures.ai_calls import EMAIL, OPENAI_KEY
-from tests.unit.test_ai_policy import write
+from tests.unit.test_ai_policy import APPROVED, REROUTED, THREAT, own, write
 
 DNSMASQ = """\
 Dec 26 10:00:01 dnsmasq[812]: query[A] api.openai.com from 192.168.1.5
@@ -102,11 +102,46 @@ def test_check_exit_codes(tmp_path):
     assert run("check", "-", "--policy", str(tmp_path / "none"), input="x").exit_code == 2
 
 
-def test_serve_lists_the_addresses(monkeypatch):
-    def interrupted(self):
+def test_check_shows_a_reroute(tmp_path, audit_log):
+    policy = str(write(tmp_path, APPROVED, REROUTED, extra=own(model="llama")))
+    result = run("check", "-", "--policy", policy, input=f"key {OPENAI_KEY}")
+    assert result.exit_code == 3
+    assert "REROUTE" in result.output and "What mine would receive" in result.output
+    document = json.loads(run("check", "-", "--policy", policy, "--json", input=OPENAI_KEY).output)
+    assert (document["action"], document["sent_to"]) == ("reroute", "mine")
+    assert (document["enforcement"], document["would"]) == ("block", None)
+    assert document["guarded_call"]["model"] == "llama"
+
+
+def test_check_shows_what_a_policy_would_do_once_enforced(tmp_path):
+    changes = [('enforcement = "block"', 'enforcement = "log"'), (THREAT, "block = true")]
+    policy = str(write(tmp_path, *changes))
+    result = run("check", "-", "--policy", policy, input=OPENAI_KEY)
+    assert result.exit_code == 3  # sent, but only because nothing is enforced yet
+    assert "would be blocked" in result.output
+    document = json.loads(run("check", "-", "--policy", policy, "--json", input=OPENAI_KEY).output)
+    assert (document["action"], document["enforcement"]) == ("forward", "log")
+    assert document["would"] == {"action": "block", "guardrails": [], "sent_to": None}
+
+
+@pytest.fixture
+def interrupted(monkeypatch):
+    def stop(self):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(Gateway, "serve_forever", interrupted)
+    monkeypatch.setattr(Gateway, "serve_forever", stop)
+
+
+def test_serve_says_how_far_the_policy_is_enforced(tmp_path, interrupted):
+    changes = [('enforcement = "block"', 'enforcement = "log"'), APPROVED, REROUTED]
+    policy = str(write(tmp_path, *changes, extra=own(model="llama")))
+    output = run("serve", "--port", "0", "--policy", policy).output
+    assert "Nothing is enforced yet" in output and "always guarded" not in output
+    assert "threat calls go to: mine" in output
+    assert "Nothing is enforced yet" not in run("serve", "--port", "0").output
+
+
+def test_serve_lists_the_addresses(interrupted):
     result = run("serve", "--port", "0")
     assert result.exit_code == 0
     assert "/openai/v1 " in result.output and "/anthropic " in result.output

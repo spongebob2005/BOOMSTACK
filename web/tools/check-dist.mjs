@@ -1,10 +1,11 @@
 // Checks the built site in dist/: every page carries the Content-Security-Policy, no script can
-// parse HTML from a string, and nothing is loaded from another site. Run by `npm run build`.
+// parse HTML from a string, and nothing is loaded from another site. Run by `npm run build`, and with
+// another folder, relative to this file, by `npm run build:dashboard`.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const dist = fileURLToPath(new URL("../dist/", import.meta.url));
+const dist = fileURLToPath(new URL(process.argv[2] ?? "../dist/", import.meta.url));
 const CSP =
   "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; " +
   "connect-src 'self'; base-uri 'none'; form-action 'none'";

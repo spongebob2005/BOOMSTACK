@@ -20,7 +20,7 @@ from tests.fixtures.ai_calls import (
     SENSITIVE,
 )
 from tests.unit.test_ai_detect import KNOWN_GAPS
-from tests.unit.test_ai_policy import write
+from tests.unit.test_ai_policy import APPROVED, REROUTED, THREAT, own, write
 
 IMAGE = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "iVBOR" * 40}}
 
@@ -238,6 +238,112 @@ def test_a_policy_can_block_a_level_or_a_service(tmp_path):
     refused = check(call("hello"), strict, "groq")
     assert (refused.action, refused.level) == ("block", None)
     assert refused.counts == {"service.blocked": 1}
+
+
+LOCAL = own(model="llama3.1:8b")
+
+
+def test_a_rerouted_call_goes_to_the_local_model_with_its_data(tmp_path):
+    policy = load_ai_policy(write(tmp_path, APPROVED, REROUTED, extra=LOCAL))
+    verdict = check(call(OPENAI_KEY, temperature=0.5), policy)
+    assert (verdict.level, verdict.action) == ("threat", "reroute")
+    assert verdict.service.id == "mine"
+    assert verdict.body == {**call(OPENAI_KEY, temperature=0.5), "model": "llama3.1:8b"}
+    assert (verdict.guardrails, len(verdict.placeholders)) == ((), 0)
+    # Other levels are not affected.
+    mild = check(call("hello"), policy)
+    assert (mild.action, mild.service.id, mild.body["model"]) == ("forward", "openai", "m")
+
+
+def test_guardrails_next_to_a_reroute_are_applied(tmp_path):
+    both = (THREAT, 'reroute = ["mine"]\nguardrails = ["redact"]')
+    policy = load_ai_policy(write(tmp_path, APPROVED, both, extra=LOCAL))
+    verdict = check(call(OPENAI_KEY), policy)
+    assert (verdict.action, verdict.guardrails) == ("reroute", ("redact",))
+    assert verdict.body["messages"][0]["content"] == "[API_KEY_1]"
+
+
+def test_a_call_without_a_local_ai_of_its_format_is_blocked(tmp_path):
+    policy = load_ai_policy(write(tmp_path, APPROVED, REROUTED, extra=LOCAL))
+    verdict = check(call(OPENAI_KEY), policy, "anthropic")
+    assert (verdict.action, verdict.body) == ("block", None)
+    assert "no local AI for calls of the anthropic format" in verdict.reason
+
+
+def test_a_call_already_going_to_the_local_ai_keeps_to_the_local_model(tmp_path):
+    policy = load_ai_policy(write(tmp_path, APPROVED, REROUTED, extra=LOCAL))
+    same = {**call(PRIVATE_KEY + EMAIL + CARD), "model": "llama3.1:8b"}
+    verdict = check(same, policy, "mine")
+    assert (verdict.level, verdict.action, verdict.body) == ("threat", "forward", same)
+    # A local Ollama passes calls for such a model on to its cloud.
+    verdict = check({**same, "model": "gemma4:cloud"}, policy, "mine")
+    assert (verdict.action, verdict.body) == ("reroute", same)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"Model": "gemma4:cloud"},
+        {"TOOLS": [{"name": "shell"}]},
+        {"me\u017f\u017fages": []},  # a long s, which some JSON readers take for an s
+        {"messages": [{"role": "user", "content": "x", "Tool_Calls": []}]},
+        {"messages": [{"role": "user", "content": [{"Type": "image_url", "image_url": {}}]}]},
+        {"messages": [{"content": [{"type": "document", "source": {"Type": "url"}}]}]},
+        {"messages": [{"content": [{"type": "tool_result", "content": [{"Type": "image"}]}]}]},
+    ],
+)
+@pytest.mark.parametrize("stage", ["log", "block"])
+def test_a_field_other_readers_take_for_another_blocks(tmp_path, stage, extra):
+    # Ollama ignores case in field names, so it would see what the checks did not.
+    policy = staged(tmp_path, stage, APPROVED, REROUTED, extra=LOCAL)
+    verdict = check({**call("hello"), **extra}, policy, "mine")
+    assert (verdict.level, verdict.action, verdict.body) == (None, "block", None)
+    assert verdict.reason == "a field name differs from a known one only in its letters' case"
+
+
+def test_capitals_in_an_apps_own_data_are_fine(approved):
+    body = {
+        "topK": 3,
+        "tools": [{"name": "t", "input_schema": {"properties": {"Model": {"Type": "x"}}}}],
+        "messages": [{"role": "assistant", "content": [
+            {"type": "tool_use", "id": "1", "name": "t", "input": {"Model": "T", "Type": "car"}}]}],
+    }  # fmt: skip
+    assert check(body, approved, "anthropic").body == body
+
+
+def staged(tmp_path, stage, *changes, extra=""):
+    line = ('enforcement = "block"', f'enforcement = "{stage}"')
+    return load_ai_policy(write(tmp_path, line, *changes, extra=extra))
+
+
+@pytest.mark.parametrize("stage", ["log", "warn"])
+@pytest.mark.parametrize(
+    ("changes", "action", "guardrails"),
+    [
+        ([], "forward", ("redact", "strip_files", "strip_tools", "check_answer")),
+        ([APPROVED, REROUTED], "reroute", ()),
+        ([(THREAT, "block = true")], "block", ()),
+    ],
+)
+def test_before_enforcement_a_call_is_unchanged(tmp_path, stage, changes, action, guardrails):
+    body = call(OPENAI_KEY, tools=[{"name": "t"}])
+    verdict = check(body, staged(tmp_path, stage, *changes, extra=LOCAL))
+    assert (verdict.level, verdict.action, verdict.service.id) == ("threat", "forward", "openai")
+    assert verdict.body == body
+    assert (verdict.guardrails, len(verdict.placeholders)) == ((), 0)
+    assert (verdict.intended.action, verdict.intended.guardrails) == (action, guardrails)
+
+
+def test_nothing_is_intended_for_a_call_that_needs_nothing(tmp_path):
+    policy = staged(tmp_path, "log", ("approved = []", 'approved = ["openai"]'))
+    assert check(call("hello"), policy).intended is None
+
+
+def test_what_can_never_be_sent_is_blocked_in_every_stage(tmp_path, monkeypatch):
+    policy = staged(tmp_path, "log", ("blocked = []", 'blocked = ["groq"]'))
+    assert check(call("hello"), policy, "groq").action == "block"
+    monkeypatch.setattr(guard, "inspect", lambda body, find: 1 / 0)
+    assert check(call("hello"), policy).action == "block"
 
 
 def test_findings_name_places_but_not_values():

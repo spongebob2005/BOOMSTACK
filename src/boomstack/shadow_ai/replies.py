@@ -22,6 +22,17 @@ _TOOL_USES = frozenset({"tool_use", "server_tool_use", "mcp_tool_use"})
 _MAX_EVENT_BYTES = 16 * 1024 * 1024
 
 
+# What each service calls the tokens of the question and of the answer.
+_TOKENS: dict[str, dict[str, tuple[str, ...]]] = {
+    "openai": {"input": ("prompt_tokens",), "output": ("completion_tokens",)},
+    "anthropic": {
+        "input": ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"),
+        "output": ("output_tokens",),
+    },
+}
+_MOST_TOKENS = 10**9  # more is a mistake of the service
+
+
 class BadReply(Exception):
     """The service's reply cannot be read, so it cannot be passed on."""
 
@@ -42,7 +53,20 @@ class Reply:
         self._json_text = json_text
         self._clean = clean
         self.found: Counter[str] = Counter()
+        self.tokens: dict[str, int] | None = None
         self._running: dict[tuple, AnswerText] = {}
+
+    def _count(self, usage: Any) -> None:
+        """Keep the token counts. In a stream they come in parts, and the last one is the total."""
+        if not isinstance(usage, dict):
+            return
+        counted = {}
+        for name, fields in _TOKENS[self._style].items():
+            values = [usage[f] for f in fields if type(usage.get(f)) is int and usage[f] >= 0]
+            if values:
+                counted[name] = min(sum(values), _MOST_TOKENS)
+        if counted:
+            self.tokens = {"input": 0, "output": 0, **(self.tokens or {}), **counted}
 
     def _text(self, *, tool: bool = False) -> AnswerText:
         return AnswerText(
@@ -62,6 +86,7 @@ class Reply:
     def complete(self, reply: Any) -> Any:
         if not isinstance(reply, dict):
             raise BadReply("the service's answer is not a JSON object")
+        self._count(reply.get("usage"))
         if self._style == "anthropic":
             if isinstance(reply.get("content"), list):
                 reply["content"] = [self._block(b) for b in reply["content"]]
@@ -106,6 +131,9 @@ class Reply:
                 raise BadReply("the service sent an event that is not JSON") from exc
             if not isinstance(event, dict):
                 raise BadReply("the service sent an event that is not a JSON object")
+            self._count(event.get("usage"))
+            if isinstance(event.get("message"), dict):  # the first event of an Anthropic stream
+                self._count(event["message"].get("usage"))
             if self._style == "anthropic":
                 yield from self._anthropic_event(name, event)
             else:

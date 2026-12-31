@@ -264,7 +264,7 @@ weights, cut-offs and audit log. [shadow-ai.md](shadow-ai.md) describes what it 
 | Receive a call, forward it, pass the reply on | `gateway.py` |
 | Walk the JSON of a call, take out files and tools | `body.py` |
 | Find secrets and personal data in a text | `detect.py` |
-| Rate the call, redact it, check it again | `guard.py` |
+| Rate the call, redact or reroute it, check it again | `guard.py` |
 | Clean the answer and put values back | `answers.py`; `replies.py` for the two API styles and their streams |
 | Which services exist, and which are approved | `services.py`, `policy.py` |
 | Find services in network logs | `logs.py` |
@@ -272,10 +272,19 @@ weights, cut-offs and audit log. [shadow-ai.md](shadow-ai.md) describes what it 
 Rules it follows:
 
 - A call that cannot be read, or a check that fails, blocks the call.
+- A rerouted call goes to the local AI or nowhere, and without the app's key.
 - What is forwarded is written from what was checked, never copied from what the app sent.
 - Placeholders are numbered in document order with the messages last, so the redacted start of a chat
   is the same on every turn, and no value is kept after its call.
 - Nothing the gateway prints or writes to the audit log quotes a call.
+
+## The dashboard
+
+`share.py` reads the audit log and sends what is new to a server, only when `boomstack dashboard send`
+runs. The gate and the gateway do not know about it. The server in `dashboard/` keeps a list of
+allowed fields, stores them in MongoDB under the id of the event, so a repeated event changes nothing,
+and serves the page that is built from `web/src/pages/dashboard/`. [dashboard.md](dashboard.md) says
+how to run it.
 
 ## Adding an ecosystem
 
