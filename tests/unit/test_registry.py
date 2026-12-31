@@ -4,7 +4,14 @@ import pytest
 
 from boomstack.acquisition.fetch import FetchError
 from boomstack.ecosystems.errors import PackageNotFound, RegistryError, VersionNotFound
-from boomstack.ecosystems.npm.registry import fetch_packument, packument_url, resolve
+from boomstack.ecosystems.npm.registry import (
+    fetch_packument,
+    fetch_version,
+    packument_url,
+    resolve,
+    resolve_version,
+    version_url,
+)
 from boomstack.ecosystems.npm.spec import parse_spec
 from tests.conftest import REGISTRY, FakeFetcher, packument
 
@@ -92,3 +99,64 @@ def test_deeply_nested_packument_is_a_registry_error():
     fetcher = FakeFetcher({f"{REGISTRY}/express": b"[" * 100_000})
     with pytest.raises(RegistryError):
         fetch_packument("express", registry=REGISTRY, fetcher=fetcher, **LIMITS)
+
+
+# The document of one version
+
+
+@pytest.mark.parametrize(
+    ("spec", "path"),
+    [
+        ("express", "express/latest"),
+        ("express@5.2.1", "express/5.2.1"),
+        ("@types/node@22.0.0", "@types%2Fnode/22.0.0"),
+        ("express@1.0.0-rc.1+build.7", "express/1.0.0-rc.1%2Bbuild.7"),
+    ],
+)
+def test_a_version_or_tag_is_one_part_of_the_url(spec, path):
+    assert version_url(REGISTRY + "/", parse_spec(spec)) == f"{REGISTRY}/{path}"
+
+
+@pytest.mark.parametrize("spec", ["express", "express@5.2.1"])
+def test_the_document_of_a_version_gives_the_same_file_as_the_whole_one(spec):
+    spec = parse_spec(spec)
+    entry = DOC["versions"]["5.2.1"]
+    whole, alone = resolve(spec, DOC), resolve_version(spec, entry, "too big")
+    fields = ("name", "version", "tarball_url", "integrity", "shasum", "manifest")
+    assert [getattr(whole, f) for f in fields] == [getattr(alone, f) for f in fields]
+    assert (whole.packument, whole.problem) == (DOC, "")
+    assert (alone.packument, alone.problem) == (None, "too big")
+
+
+def test_a_version_that_the_registry_does_not_have_is_reported():
+    with pytest.raises(VersionNotFound, match="express@9.9.9"):
+        fetch_version(
+            parse_spec("express@9.9.9"), registry=REGISTRY, fetcher=FakeFetcher(), **LIMITS
+        )
+
+
+@pytest.mark.parametrize("body", [b"not json", b"[1, 2]", b'"version not found"', b"[" * 100_000])
+def test_a_bad_document_of_a_version_is_a_registry_error(body):
+    fetcher = FakeFetcher({f"{REGISTRY}/express/5.2.1": body})
+    with pytest.raises(RegistryError, match="express@5.2.1"):
+        fetch_version(parse_spec("express@5.2.1"), registry=REGISTRY, fetcher=fetcher, **LIMITS)
+
+
+@pytest.mark.parametrize(
+    ("spec", "changes"),
+    [
+        ("express@5.2.1", {"name": "other"}),
+        ("express@5.2.1", {"version": "4.21.2"}),
+        ("express@5.2.1", {"version": None}),
+        ("express@5.2.1", {"dist": None}),
+        ("express", {"name": "other"}),
+        ("express", {"version": "5.2.1 & calc"}),
+        ("express", {"version": None}),
+        ("express", {"version": ["5.2.1"]}),
+        ("express", {"dist": {"tarball": 1}}),
+    ],
+)
+def test_the_document_of_a_version_has_to_be_about_what_was_asked_for(spec, changes):
+    entry = {**DOC["versions"]["5.2.1"], **changes}
+    with pytest.raises(RegistryError):
+        resolve_version(parse_spec(spec), entry, "too big")
