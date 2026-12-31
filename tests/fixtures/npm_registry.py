@@ -55,6 +55,8 @@ class LocalRegistry:
     def __init__(self) -> None:
         self.manifests: dict[str, dict[str, dict[str, Any]]] = {}
         self.archives: dict[str, bytes] = {}
+        # Packages with a document that a scan refuses to read; npm and Bun have no such limit.
+        self.too_large: set[str] = set()
         self.requests: list[str] = []
         self.url = ""
 
