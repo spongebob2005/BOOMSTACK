@@ -28,7 +28,7 @@ from boomstack.ecosystems.errors import PackageNotFound, VersionNotFound
 from boomstack.ecosystems.npm.registry import Resolution
 from boomstack.ecosystems.npm.spec import parse_spec
 from boomstack.installers.plan import PlannedPackage
-from tests.conftest import REGISTRY, FakeFetcher, packument, serve
+from tests.conftest import REGISTRY, FakeFetcher, packument, serve, serve_too_large
 from tests.fixtures.build_fixtures import Member, build, make_tgz
 
 BENIGN = build("bs-fixture-benign")
@@ -229,7 +229,6 @@ def test_missing_tarball_url_is_an_incomplete_scan(config):
 @pytest.mark.parametrize(
     ("error", "signal"),
     [
-        (ResponseTooLarge("too big"), "archive.limit_exceeded"),
         (RedirectRefused("redirect"), "acquisition.redirect_refused"),
         (UrlRefused("refused"), "acquisition.host_mismatch"),
         (FetchTimedOut("too slow"), "acquisition.out_of_time"),
@@ -242,13 +241,91 @@ def test_registry_failures_keep_their_own_signal(config, error, signal):
     assert [f.signal_id for f in result.findings] == [signal]
 
 
-def test_an_entry_with_too_many_parts_is_an_incomplete_scan(config):
-    fetcher = _serve_doc(_benign_doc())
-    limits = dataclasses.replace(config.limits, max_packument_parts=5)
+# Without the document that has all versions
+
+
+@pytest.mark.parametrize("selector", ["", "@1.0.0", "@latest"])
+def test_a_package_with_too_large_a_document_is_still_read(config, selector):
+    fetcher = serve_too_large("bs-fixture-benign", {"0.9.0": b"never downloaded", "1.0.0": BENIGN})
+    result = acquire_registry(parse_spec(f"bs-fixture-benign{selector}"), config, fetcher)
+    assert result.identity.spec == "bs-fixture-benign@1.0.0"
+    assert result.contents.get("package/index.js") is not None
+    assert result.artifact.integrity_verified
+    assert result.manifests.listed is not None
+    # What was read is fine, but nothing is known about the past.
+    assert not result.complete
+    assert result.history is None
+    [finding] = result.findings
+    assert (finding.signal_id, finding.severity) == ("meta.history_unavailable", "info")
+    assert finding.evidence[0].excerpt == "too big"
+
+
+def test_too_many_parts_are_too_large_too(config):
+    entry = _benign_doc()["versions"]["1.0.0"]
+    doc = _benign_doc()
+    doc["keywords"] = ["x"] * 1000
+    fetcher = _serve_doc(doc)
+    fetcher.responses[f"{REGISTRY}/bs-fixture-benign/latest"] = json.dumps(entry).encode()
+    limits = dataclasses.replace(config.limits, max_packument_parts=500)
     small = dataclasses.replace(config, limits=limits)
     result = acquire_registry(parse_spec("bs-fixture-benign"), small, fetcher)
-    assert not result.complete
-    assert [f.signal_id for f in result.findings] == ["archive.limit_exceeded"]
+    assert [f.signal_id for f in result.findings] == ["meta.history_unavailable"]
+    assert "over the 500 cap" in result.findings[0].evidence[0].excerpt
+    assert result.contents is not None
+
+
+def test_a_file_that_names_another_package_is_reported_beside_the_missing_history(config):
+    fields = {"name": "bs-fixture-other", "version": "1.0.0"}
+    tarball = make_tgz([Member("package/package.json", json.dumps(fields).encode())])
+    fetcher = serve_too_large("bs-fixture-benign", {"1.0.0": tarball})
+    result = acquire_registry(parse_spec("bs-fixture-benign"), config, fetcher)
+    signals = [f.signal_id for f in result.findings]
+    assert signals == ["manifest.identity_mismatch", "meta.history_unavailable"]
+
+
+@pytest.mark.parametrize(
+    ("error", "signal"),
+    [
+        (ResponseTooLarge("still too big"), "archive.limit_exceeded"),
+        (FetchError("HTTP 500"), "acquisition.registry_unreachable"),
+        (FetchTimedOut("too slow"), "acquisition.out_of_time"),
+        (RedirectRefused("redirect"), "acquisition.redirect_refused"),
+    ],
+)
+def test_the_second_failure_decides_the_signal_and_the_report_has_both(config, error, signal):
+    fetcher = serve_too_large("bs-fixture-benign", {"1.0.0": BENIGN})
+    fetcher.responses[f"{REGISTRY}/bs-fixture-benign/1.0.0"] = error
+    result = acquire_registry(parse_spec("bs-fixture-benign@1.0.0"), config, fetcher)
+    assert (result.complete, result.contents) == (False, None)
+    assert [f.signal_id for f in result.findings] == [signal]
+    detail = result.stages[0].detail
+    assert str(error) in detail and detail.endswith("too big")
+    assert len(fetcher.requests) == 2
+
+
+def test_a_version_missing_from_a_large_package_is_raised_for_the_cli(config):
+    fetcher = serve_too_large("bs-fixture-benign", {"1.0.0": BENIGN})
+    with pytest.raises(VersionNotFound):
+        acquire_registry(parse_spec("bs-fixture-benign@2.0.0"), config, fetcher)
+
+
+@pytest.mark.parametrize(
+    "error", [FetchError("HTTP 500"), RedirectRefused("redirect"), FetchTimedOut("too slow")]
+)
+def test_only_a_size_limit_leads_to_a_second_question(config, error):
+    fetcher = serve_too_large("bs-fixture-benign", {"1.0.0": BENIGN})
+    fetcher.responses[f"{REGISTRY}/bs-fixture-benign"] = error
+    result = acquire_registry(parse_spec("bs-fixture-benign"), config, fetcher)
+    assert result.contents is None
+    assert len(fetcher.requests) == 1
+
+
+def test_an_unusable_document_is_not_replaced_by_a_smaller_one(config):
+    fetcher = serve_too_large("bs-fixture-benign", {"1.0.0": BENIGN})
+    fetcher.responses[f"{REGISTRY}/bs-fixture-benign"] = b"not json"
+    result = acquire_registry(parse_spec("bs-fixture-benign"), config, fetcher)
+    assert [f.signal_id for f in result.findings] == ["acquisition.registry_invalid"]
+    assert len(fetcher.requests) == 1
 
 
 @pytest.mark.parametrize(
@@ -365,6 +442,23 @@ def test_the_registry_has_to_confirm_the_planned_hash(config, integrity, dist):
     assert (result.complete, result.artifact) == (False, None)
     assert "the registry has another hash for bs-fixture-benign@1.0.0" in result.stages[0].detail
     assert len(fetcher.requests) == 1
+
+
+@pytest.mark.parametrize("kind", [AskedNpm, AskedBun])
+def test_the_planned_file_is_read_without_the_history_too(config, kind):
+    fetcher = serve_too_large("bs-fixture-benign", {"1.0.0": BENIGN, "2.0.0": b"not downloaded"})
+    result = acquire(planned(), fetcher, config, kind)
+    assert result.contents is not None
+    assert result.artifact.integrity_verified
+    assert not result.complete
+    assert [f.signal_id for f in result.findings] == ["meta.history_unavailable"]
+
+
+def test_the_document_of_a_version_has_to_confirm_the_planned_hash_too(config):
+    fetcher = serve_too_large("bs-fixture-benign", {"1.0.0": BENIGN})
+    result = acquire(planned(integrity=compute_sri(b"other bytes")), fetcher, config)
+    assert (result.complete, result.artifact) == (False, None)
+    assert "the registry has another hash" in result.stages[0].detail
 
 
 @pytest.mark.parametrize("listed", [compute_sri(BENIGN), None])

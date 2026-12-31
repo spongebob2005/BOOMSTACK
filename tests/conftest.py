@@ -13,7 +13,7 @@ from urllib.parse import quote
 import pytest
 from hypothesis import HealthCheck, settings
 
-from boomstack.acquisition.fetch import NotFound
+from boomstack.acquisition.fetch import NotFound, ResponseTooLarge
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.advisories import AdvisoryResult
 from boomstack.config import load_config
@@ -125,6 +125,19 @@ def serve(name: str, tarballs: dict[str, bytes], **kwargs) -> FakeFetcher:
     for version, data in tarballs.items():
         responses[doc["versions"][version]["dist"]["tarball"]] = data
     return FakeFetcher(responses)
+
+
+def serve_too_large(name: str, tarballs: dict[str, bytes], **kwargs) -> FakeFetcher:
+    """Like ``serve``, but only the documents of single versions are small enough to be read."""
+    fetcher = serve(name, tarballs, **kwargs)
+    url = f"{REGISTRY}/{name.replace('/', '%2F')}"
+    doc = json.loads(fetcher.responses[url])
+    fetcher.responses[url] = ResponseTooLarge("too big")
+    for version, entry in doc["versions"].items():
+        fetcher.responses[f"{url}/{version}"] = json.dumps(entry).encode()
+    for tag, version in doc["dist-tags"].items():
+        fetcher.responses[f"{url}/{tag}"] = fetcher.responses[f"{url}/{version}"]
+    return fetcher
 
 
 def simple_index(name: str, files: dict[str, dict]) -> dict:

@@ -14,7 +14,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from boomstack.acquisition.acquire import acquire_registry
-from boomstack.acquisition.fetch import RequestsFetcher, UrlRefused
+from boomstack.acquisition.fetch import RequestsFetcher, ResponseTooLarge, UrlRefused
 from boomstack.acquisition.integrity import verify
 from boomstack.acquisition.unpack import read_archive
 from boomstack.advisories import AdvisoryCache, InvalidAnswer, OsvClient, parse_osv_page
@@ -136,6 +136,23 @@ def test_acquisition_ends_in_a_result_or_a_usage_error(doc, raw):
     except (PackageNotFound, VersionNotFound):
         return
     # Nothing here serves a tarball that matches, so no scan can be complete.
+    assert not result.complete
+    assert result.findings
+
+
+@FUZZ
+@given(
+    doc=packument_like().map(lambda d: d.get("versions")) | json_values,
+    spec=st.sampled_from(["express", "express@1.0.0"]),
+    raw=st.none() | st.binary(max_size=200),
+)
+def test_the_document_of_one_version_ends_in_a_result_too(doc, spec, raw):
+    if isinstance(doc, dict) and "1.0.0" in doc:
+        doc = doc["1.0.0"]
+    body = raw if raw is not None else json.dumps(doc).encode()
+    responses = {f"{REGISTRY}/express": ResponseTooLarge("too big")}
+    responses |= {f"{REGISTRY}/express/{selector}": body for selector in ("latest", "1.0.0")}
+    result = acquire_registry(parse_spec(spec), CONFIG, FakeFetcher(responses))
     assert not result.complete
     assert result.findings
 

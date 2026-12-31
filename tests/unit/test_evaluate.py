@@ -16,7 +16,14 @@ from boomstack.evaluate import _EXTRACTORS, evaluate
 from boomstack.plugins.builtin.code_behaviour import CodeBehaviourPlugin
 from boomstack.policy.engine import load_policy
 from boomstack.scan import run_scan
-from tests.conftest import REGISTRY, ExpiresAfter, FakeFetcher, packument, serve
+from tests.conftest import (
+    REGISTRY,
+    ExpiresAfter,
+    FakeFetcher,
+    packument,
+    serve,
+    serve_too_large,
+)
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest
 
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
@@ -93,6 +100,23 @@ def test_new_package_with_registry_history_is_blocked(config):
     result = evaluate(acquisition, config, POLICY, "developer", now=NOW)
     assert "meta.new_package" in {f.signal_id for f in result.assessment.findings}
     assert (result.assessment.band, result.decision.action) == ("critical", "block")
+
+
+@pytest.mark.parametrize(
+    ("fixture", "mode", "action", "rule"),
+    [
+        ("bs-fixture-benign", "developer", "warn", None),
+        ("bs-fixture-benign", "ci", "block", None),
+        ("bs-fixture-install-remote", "developer", "block", "install_hook_remote_exec"),
+    ],
+)
+def test_code_is_judged_without_the_history_but_never_allowed(config, fixture, mode, action, rule):
+    fetcher = serve_too_large(fixture, {"1.0.0": build(fixture)})
+    acquisition = acquire_registry(parse_spec(fixture), config, fetcher)
+    result = evaluate(acquisition, config, POLICY, mode, now=NOW)
+    assert not result.assessment.complete
+    assert result.decision.action == action
+    assert rule is None or rule in result.assessment.rules_fired
 
 
 def test_tampered_download_is_blocked_without_being_read(config):
