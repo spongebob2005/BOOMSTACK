@@ -111,5 +111,7 @@ def run_until(
             raise OutOfTime
         worker.join(min(left, _WAKE_S))
     if errors:
-        raise errors[0]
+        # Taken out of the list: the traceback of the error leads to this frame. If that led back to
+        # the error, all that the work had read would stay in memory until a garbage collection.
+        raise errors.pop()
     return results[0]

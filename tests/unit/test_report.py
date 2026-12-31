@@ -22,7 +22,14 @@ from boomstack.report import (
     terminal_safe,
 )
 from boomstack.scan import classify_target, run_scan
-from tests.conftest import REGISTRY, ExpiresAfter, FakeFetcher, packument, serve
+from tests.conftest import (
+    REGISTRY,
+    ExpiresAfter,
+    FakeFetcher,
+    packument,
+    serve,
+    serve_too_large,
+)
 from tests.fixtures.build_fixtures import Member, build, make_tgz, manifest
 from tests.fixtures.report_sample import SAMPLE_PATH, sample_report
 
@@ -247,6 +254,33 @@ def test_an_unread_manifest_inside_the_package_is_never_allowed(config, tmp_path
     (stage,) = [s for s in report["stages"] if s["id"] == "features"]
     assert (stage["status"], "1 package.json not read" in stage["detail"]) == ("warn", True)
     assert any("install scripts and files that only they name" in n for n in report["limitations"])
+
+
+def test_a_missing_history_is_named_where_a_report_speaks_of_it(config):
+    fetcher = serve_too_large("bs-fixture-benign", {"1.0.0": build("bs-fixture-benign")})
+    report = registry_report(config, "bs-fixture-benign", fetcher)
+    assert_contract(report)
+    assert (report["risk"]["band"], report["decision"]["action"]) == ("unknown", "warn")
+    history = "the registry's entry for the package is too large, so its history was not read"
+    assert report["risk"]["incomplete_reasons"] == [history]
+    about_plugins = [note for note in report["limitations"] if " plugin " in note]
+    assert len(about_plugins) == 3
+    for note in about_plugins:
+        assert note.endswith(": the history of the package in the registry was not read.")
+
+
+def test_a_missing_history_does_not_hide_code_that_was_not_read(config):
+    code = b"module.exports = 1;\n" + bytes(range(1, 256)) * (config.limits.max_file_mb * 4200)
+    data = make_tgz(
+        [
+            Member("package/package.json", manifest("p", main="x.txt")),
+            Member("package/x.txt", code),
+        ]
+    )
+    report = registry_report(config, "p", serve_too_large("p", {"1.0.0": data}))
+    reasons = report["risk"]["incomplete_reasons"]
+    assert reasons[0] == "a file that the package runs as code was too large to read"
+    assert reasons[1].endswith("its history was not read")
 
 
 def test_a_scan_that_ran_out_of_time_says_so(config, tmp_path, monkeypatch):

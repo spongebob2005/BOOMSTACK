@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/status-prototype-FF5A1F" alt="Status: prototype">
   <img src="https://img.shields.io/badge/CLI-Click-4B5563" alt="CLI built with Click">
   <a href="https://www.npmjs.com/"><img src="https://img.shields.io/badge/npm-supported-CB3837?logo=npm&amp;logoColor=white" alt="npm supported"></a>
+  <a href="https://bun.com/"><img src="https://img.shields.io/badge/Bun-supported-14151A?logo=bun&amp;logoColor=white" alt="Bun supported"></a>
   <a href="https://pypi.org/"><img src="https://img.shields.io/badge/PyPI-supported-3775A9?logo=pypi&amp;logoColor=white" alt="PyPI supported"></a>
   <a href="https://github.com/spongebob2005/BOOMSTACK/commits/main"><img src="https://img.shields.io/github/last-commit/spongebob2005/BOOMSTACK?color=2EE6C5" alt="Last commit"></a>
 </p>
@@ -154,6 +155,10 @@ a slow server nor a package built to be slow to analyse can hold up a build. Cod
 runs at install time is analysed first. A scan that was cut off is incomplete: the
 built-in policy warns, or blocks in CI. Set `scan_timeout_s` and `python_s_per_mb` under
 `[limits]` in a `--config` file to change the limit.
+
+The registry's entry for an npm package lists all of its versions. If it is larger than the limits
+(`max_packument_mb` and `max_packument_parts`), only the entry of the requested version is read. The code
+is then scanned as usual, but nothing is compared with earlier versions, so the scan is incomplete.
 
 A local tarball is scanned by its path, for example
 `boomstack scan ./some-package-1.0.0.tgz`; its name and version are then only

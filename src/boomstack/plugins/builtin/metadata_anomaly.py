@@ -23,7 +23,7 @@ from ...models import (
     Severity,
     Timestamp,
 )
-from ..base import AnalysisContext, SkipPlugin, make_finding
+from ..base import HISTORY_NOT_READ, AnalysisContext, SkipPlugin, make_finding
 
 NEW_PACKAGE_DAYS = 30
 RECENT_VERSION_DAYS = 3
@@ -95,7 +95,9 @@ class MetadataAnomalyPlugin:
     def analyse(self, context: AnalysisContext) -> Iterable[PluginFinding]:
         history = context.history
         if history is None:
-            raise SkipPlugin("no registry history for a local tarball")
+            raise SkipPlugin(
+                "no registry history for a local tarball" if context.is_local else HISTORY_NOT_READ
+            )
         now = context.now
         source = history.source
 

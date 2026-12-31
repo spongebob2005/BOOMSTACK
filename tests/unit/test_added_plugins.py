@@ -118,6 +118,14 @@ yield finding(self, "seen", Severity.INFO, 1, [], repr((
     )
 
 
+def test_it_can_tell_a_local_file_from_a_history_that_was_not_read(tmp_path, context):
+    added = plugin(tmp_path, "raise SkipPlugin(f'{context.history} {context.is_local}')")
+    local = replace(context, identity=replace(context.identity, registry=""), history=None)
+    assert outcome(added, local)[1].detail == "None True"
+    registry = replace(local, identity=replace(local.identity, registry=REGISTRY))
+    assert outcome(added, registry)[1].detail == "None False"
+
+
 def test_it_can_say_that_it_cannot_check_a_package(tmp_path, context):
     run, result = outcome(plugin(tmp_path, 'raise SkipPlugin("no history")'), context)
     assert (result.status, result.detail) == ("skipped", "no history")

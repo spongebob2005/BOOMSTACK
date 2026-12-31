@@ -271,6 +271,14 @@ text above leaves a choice:
   install together have `limits.tree_timeout_s` seconds.
 - **A scan without a result.** With many packages, each scan is a process of its own. One that crashes, or that
   has to be stopped, gives an `acquisition.not_finished` finding (high) and an incomplete scan. `sha256` is null then.
+- **An npm package with too large an entry.** The registry's document about a package lists all of its versions. If it
+  is over `limits.max_packument_mb` or `limits.max_packument_parts`, the scan asks for the document of the one version
+  and analyses the package as usual. That document says nothing about earlier versions. An
+  `acquisition.history_unavailable` finding (info) therefore names the limit in its excerpt, `risk.complete` is false,
+  and `limitations` names the plugins that had nothing to compare. The default policy warns, or blocks in CI, and no
+  exception can waive the finding. The hash of the file is checked as ever, so an install can go on once a person
+  confirms the warning. If the document of the version cannot be read either, nothing is downloaded: the `resolution`
+  stage is `failed`, and its `detail` has both reasons.
 - **Archives that tools read differently.** An `archive.invalid` finding (high) covers an archive that
   cannot be read, and one with entries that npm or pip could read differently from the scan, such as files
   after an empty or damaged block, or a path such as `package//package.json`. Its excerpt says what was

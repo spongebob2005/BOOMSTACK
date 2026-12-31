@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from ...models import Evidence, PluginFinding, Severity
-from ..base import AnalysisContext, SkipPlugin, make_finding
+from ..base import HISTORY_NOT_READ, AnalysisContext, SkipPlugin, make_finding
 
 
 class ProvenancePlugin:
@@ -29,7 +29,9 @@ class ProvenancePlugin:
     def analyse(self, context: AnalysisContext) -> Iterable[PluginFinding]:
         history = context.history
         if history is None:
-            raise SkipPlugin("no registry history for a local file")
+            raise SkipPlugin(
+                "no registry history for a local file" if context.is_local else HISTORY_NOT_READ
+            )
         release = history.release
         if release.build_record is None:
             raise SkipPlugin("the registry does not say whether there is a build record")

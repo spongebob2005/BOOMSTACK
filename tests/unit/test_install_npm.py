@@ -10,7 +10,7 @@ import pytest
 from click.testing import CliRunner
 
 from boomstack import cli, commands
-from boomstack.acquisition.fetch import FetchError
+from boomstack.acquisition.fetch import FetchError, ResponseTooLarge
 from boomstack.installers import npm as npm_installer
 from boomstack.installers import npm_install
 from boomstack.installers.gate import InstallError
@@ -77,7 +77,12 @@ def fetcher_for(registry: LocalRegistry) -> FakeFetcher:
     """The same registry for the scans, whose processes only get what is there now."""
     responses = {f"{registry.url}/{path}": data for path, data in registry.archives.items()}
     for name in registry.manifests:
-        responses[f"{registry.url}/{quote(name, safe='@')}"] = registry.answer(f"/{name}")
+        url = f"{registry.url}/{quote(name, safe='@')}"
+        responses[url] = registry.answer(f"/{name}")
+        if name in registry.too_large:
+            responses[url] = ResponseTooLarge("too big")
+            for version, entry in registry.manifests[name].items():
+                responses[f"{url}/{version}"] = json.dumps(entry).encode()
     return FakeFetcher(responses)
 
 
@@ -154,6 +159,36 @@ def test_a_clean_tree_is_installed_once(run, npm, project, audit_log):
     assert files_below(project) == after
     first, second, third = (event["install"] for event in events(audit_log))
     assert (first["attempted"], second["attempted"], third) == (False, True, None)
+
+
+def check_too_large_entry(run, registry, project) -> None:
+    """A dependency whose history cannot be read needs a yes, and its code is judged as ever."""
+    registry.publish("large", "1.0.0")
+    registry.publish("app-lib", "1.0.0", dependencies={"large": "1.0.0"})
+    registry.too_large.add("large")
+    before = files_below(project)
+    refused = run("app-lib", "--execute", "--json")
+    assert refused.exit_code == 3, refused.output
+    assert files_below(project) == before
+    report = json.loads(refused.stdout)
+    [large] = report["dependencies"]
+    assert (large["name"], large["decision"]["action"]) == ("large", "warn")
+    [reason] = large["risk"]["incomplete_reasons"]
+    assert reason.endswith("its history was not read")
+
+    done = run("app-lib", "--execute", "--yes-warn", "--json")
+    assert done.exit_code == 0, done.output
+    assert installed_folders(project) == {"node_modules/app-lib", "node_modules/large"}
+
+    registry.publish("large", "1.0.1", BAD["files"], scripts=BAD["scripts"])
+    registry.publish("app-lib", "1.0.1", dependencies={"large": "1.0.1"})
+    blocked = run("app-lib@1.0.1", "--execute", "--yes-warn")
+    assert blocked.exit_code == 4, blocked.output
+
+
+@needs_npm
+def test_a_dependency_with_too_large_an_entry_needs_a_yes(run, npm, project):
+    check_too_large_entry(run, npm, project)
 
 
 def check_added_plugin(run, registry, project, tmp_path, plugin_folder) -> None:

@@ -586,6 +586,11 @@ def _incomplete_reasons(run: ScanRun) -> list[str]:
             for o in evaluation.plugin_run.outcomes
             if o.unfinished
         )
+    # Last, because it is about the past of the package and not about the code in it.
+    if any(f.signal_id == "acquisition.history_unavailable" for f in acquisition.findings):
+        reasons.append(
+            "the registry's entry for the package is too large, so its history was not read"
+        )
     return reasons or ["some checks did not finish"]
 
 

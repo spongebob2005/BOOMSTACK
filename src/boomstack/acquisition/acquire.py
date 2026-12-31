@@ -14,7 +14,14 @@ from ..deadline import NO_DEADLINE, Deadline
 from ..ecosystems.errors import PackageNotFound, RegistryError, VersionNotFound
 from ..ecosystems.npm.history import package_history
 from ..ecosystems.npm.manifest import published_form, read_manifests
-from ..ecosystems.npm.registry import Resolution, fetch_packument, resolve
+from ..ecosystems.npm.registry import (
+    Resolution,
+    fetch_packument,
+    fetch_version,
+    packument_url,
+    resolve,
+    resolve_version,
+)
 from ..ecosystems.npm.spec import PackageSpec, is_exact_version, is_valid_name
 from ..installers.plan import PlannedPackage
 from ..models import (
@@ -27,7 +34,7 @@ from ..models import (
 )
 from ..untrusted import parse_json
 from .archive import MB
-from .fetch import Fetcher
+from .fetch import Fetcher, FetchError, ResponseTooLarge
 from .integrity import (
     ACQUISITION_PLUGIN_ID,
     ACQUISITION_VERSION,
@@ -129,28 +136,70 @@ def _verify_planned(data: bytes, planned: str, found: Resolution) -> IntegrityRe
 
 
 def look_up(spec: PackageSpec, config: Config, fetcher: Fetcher) -> Resolution:
-    """What the registry says about one version of a package. Downloads no package."""
-    packument = fetch_packument(
-        spec.name,
-        registry=config.registry,
-        fetcher=fetcher,
-        max_bytes=config.limits.max_packument_mb * MB,
-        max_parts=config.limits.max_packument_parts,
-    )
-    return resolve(spec, packument)
+    """What the registry says about one version of a package. Downloads no package.
+
+    If the document with all versions is over a limit, this asks for the one version. Otherwise a
+    publisher could keep the code of a package from being scanned by making that document large.
+    """
+    source = {
+        "registry": config.registry,
+        "fetcher": fetcher,
+        "max_bytes": config.limits.max_packument_mb * MB,
+        "max_parts": config.limits.max_packument_parts,
+    }
+    try:
+        packument = fetch_packument(spec.name, **source)
+    except ResponseTooLarge as exc:
+        problem = str(exc)
+    else:
+        return resolve(spec, packument)
+    # Not inside the handler above, which would keep the large document in memory.
+    try:
+        manifest = fetch_version(spec, **source)
+    except FetchError as exc:
+        # The same type, because it decides which signal the report has.
+        raise type(exc)(
+            f"{exc}; only {spec} was asked for, "
+            f"as the list of all versions was too large: {problem}"
+        ) from exc
+    return resolve_version(spec, manifest, problem)
 
 
 def _read_release(
     data: bytes, resolution: Resolution, config: Config, deadline: Deadline
 ) -> Reading:
     contents = read_archive(data, config.limits, deadline)
-    mismatch = _identity_mismatch(contents, resolution)
+    problems = []
+    if mismatch := _identity_mismatch(contents, resolution):
+        problems.append(mismatch)
+    history = None
+    if resolution.packument is None:
+        problems.append(_history_unavailable(resolution, config.registry))
+    else:
+        history = package_history(resolution.packument, resolution.version)
     return Reading(
         contents,
-        findings=(mismatch,) if mismatch else (),
-        complete=mismatch is None,
-        history=package_history(resolution.packument, resolution.version),
+        findings=tuple(problems),
+        complete=not problems,
+        history=history,
         manifests=read_manifests(contents, resolution),
+    )
+
+
+def _history_unavailable(resolution: Resolution, registry: str) -> PluginFinding:
+    url = packument_url(registry, resolution.name)
+    return PluginFinding(
+        plugin_id=ACQUISITION_PLUGIN_ID,
+        plugin_version=ACQUISITION_VERSION,
+        status="finding",
+        signal_id="acquisition.history_unavailable",
+        severity=Severity.INFO,  # not checked is not the same as risky; the scan is incomplete
+        confidence=1.0,
+        evidence=(Evidence("url", url, resolution.problem),),
+        explanation=(
+            "What the registry says about all versions of this package is over a size limit. Only "
+            "the scanned version was looked up, so nothing was compared with earlier ones."
+        ),
     )
 
 
