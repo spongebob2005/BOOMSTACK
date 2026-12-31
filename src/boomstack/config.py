@@ -62,6 +62,7 @@ class Limits:
     connect_timeout_s: int
     read_timeout_s: int
     max_packument_mb: int
+    max_packument_parts: int
     max_tarball_mb: int
     max_members: int
     max_declared_total_mb: int

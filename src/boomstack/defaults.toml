@@ -25,8 +25,11 @@ parallel_scans = 4
 connect_timeout_s = 5
 read_timeout_s = 30         # the longest wait for the next bytes, not for the whole answer
 # The index entry of a package, with all of its versions. renovate had 79 MB and @prisma/client 69 MB in
-# Dec 2026; reading the latter took 1 s and 350 MB of memory.
+# Dec 2026; reading the former took 2.5 s and 420 MB of memory.
 max_packument_mb = 128
+# What it can take to read depends more on how many values it has, and several are read at the same time.
+# This counts the characters { [ , and : in it. renovate had 5.4 million.
+max_packument_parts = 10_000_000
 # One download, held in memory. The wheel of torch for Windows had 126 MB in Dec 2026; those for
 # Linux with GPU libraries, up to 860 MB, stay out of reach.
 max_tarball_mb = 200

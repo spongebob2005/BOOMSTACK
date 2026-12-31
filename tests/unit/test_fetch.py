@@ -1,4 +1,5 @@
 import itertools
+import json
 import threading
 import time
 
@@ -13,6 +14,7 @@ from boomstack.acquisition.fetch import (
     RequestsFetcher,
     ResponseTooLarge,
     UrlRefused,
+    check_json_parts,
 )
 from boomstack.deadline import NO_DEADLINE, Deadline
 
@@ -256,3 +258,17 @@ def test_an_unusable_content_length_is_ignored_and_the_body_still_capped(header)
     large = FakeResponse(body=b"x" * 50, headers={"Content-Length": header})
     with pytest.raises(ResponseTooLarge):
         fetcher(FakeSession(large)).get(f"{REGISTRY}/a", accept="x", max_bytes=10)
+
+
+def test_json_is_measured_by_its_parts_and_not_only_by_its_size():
+    body = b'{"a":[1,2],"b":{}}'  # two braces, one bracket, two colons and two commas
+    check_json_parts(body, 7)
+    with pytest.raises(ResponseTooLarge, match="7 JSON parts, over the 6 cap"):
+        check_json_parts(body, 6)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-32"])
+def test_json_in_another_encoding_is_measured_too(encoding):
+    # The parser accepts these as well.
+    with pytest.raises(ResponseTooLarge):
+        check_json_parts(json.dumps([[]] * 100).encode(encoding), 100)

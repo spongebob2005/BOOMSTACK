@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from ...acquisition.fetch import Fetcher, NotFound
+from ...acquisition.fetch import Fetcher, NotFound, check_json_parts
 from ...untrusted import parse_json
 from ..errors import PackageNotFound, RegistryError, VersionNotFound
 from .spec import PackageSpec, encode_name, is_exact_version
@@ -38,7 +38,7 @@ def packument_url(registry: str, name: str) -> str:
 
 
 def fetch_packument(
-    name: str, *, registry: str, fetcher: Fetcher, max_bytes: int
+    name: str, *, registry: str, fetcher: Fetcher, max_bytes: int, max_parts: int
 ) -> dict[str, Any]:
     try:
         body = fetcher.get(
@@ -46,6 +46,7 @@ def fetch_packument(
         )
     except NotFound as exc:
         raise PackageNotFound(f"package not found on {registry}: {name}") from exc
+    check_json_parts(body, max_parts)
     try:
         document = parse_json(body)
     except ValueError as exc:

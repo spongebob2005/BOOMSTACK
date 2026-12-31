@@ -135,6 +135,7 @@ def look_up(spec: PackageSpec, config: Config, fetcher: Fetcher) -> Resolution:
         registry=config.registry,
         fetcher=fetcher,
         max_bytes=config.limits.max_packument_mb * MB,
+        max_parts=config.limits.max_packument_parts,
     )
     return resolve(spec, packument)
 

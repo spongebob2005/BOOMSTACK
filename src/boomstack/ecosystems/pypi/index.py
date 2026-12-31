@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from ...acquisition.fetch import Fetcher, NotFound
+from ...acquisition.fetch import Fetcher, NotFound, check_json_parts
 from ...untrusted import parse_json
 from ..errors import PackageNotFound, RegistryError
 from .spec import canonical_name, normalise
@@ -57,11 +57,12 @@ def project_url(name: str) -> str:
     return f"{PYPI}/simple/{normalise(name)}/"
 
 
-def fetch_project(name: str, *, fetcher: Fetcher, max_bytes: int) -> Project:
+def fetch_project(name: str, *, fetcher: Fetcher, max_bytes: int, max_parts: int) -> Project:
     try:
         body = fetcher.get(project_url(name), accept=_ACCEPT, max_bytes=max_bytes)
     except NotFound as exc:
         raise PackageNotFound(f"project not found on {PYPI}: {name}") from exc
+    check_json_parts(body, max_parts)
     try:
         document = parse_json(body)
     except ValueError as exc:

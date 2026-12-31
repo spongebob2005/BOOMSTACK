@@ -1,3 +1,4 @@
+import dataclasses
 import hashlib
 import json
 import os
@@ -239,6 +240,15 @@ def test_registry_failures_keep_their_own_signal(config, error, signal):
     result = acquire_registry(parse_spec("express"), config, fetcher)
     assert not result.complete
     assert [f.signal_id for f in result.findings] == [signal]
+
+
+def test_an_entry_with_too_many_parts_is_an_incomplete_scan(config):
+    fetcher = _serve_doc(_benign_doc())
+    limits = dataclasses.replace(config.limits, max_packument_parts=5)
+    small = dataclasses.replace(config, limits=limits)
+    result = acquire_registry(parse_spec("bs-fixture-benign"), small, fetcher)
+    assert not result.complete
+    assert [f.signal_id for f in result.findings] == ["archive.limit_exceeded"]
 
 
 @pytest.mark.parametrize(

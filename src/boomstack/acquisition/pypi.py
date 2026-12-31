@@ -155,7 +155,12 @@ def _acquire(
 
 
 def _fetch(name: str, config: Config, fetcher: Fetcher) -> Project:
-    return fetch_project(name, fetcher=fetcher, max_bytes=config.limits.max_packument_mb * MB)
+    return fetch_project(
+        name,
+        fetcher=fetcher,
+        max_bytes=config.limits.max_packument_mb * MB,
+        max_parts=config.limits.max_packument_parts,
+    )
 
 
 def _scope(found: Resolution, chosen: str) -> str:
