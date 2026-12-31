@@ -16,6 +16,7 @@ from boomstack.installers import npm_install
 from boomstack.installers.gate import InstallError
 from boomstack.installers.plan import InstallPlan
 from boomstack.models import InstallExecution, PostCheck
+from boomstack.plugins import store
 from tests.conftest import FakeFetcher, StaticAdvisories
 from tests.fixtures.npm_registry import (
     HAS_NPM,
@@ -28,6 +29,7 @@ from tests.fixtures.npm_registry import (
     write_project,
 )
 from tests.fixtures.npm_trees import read
+from tests.unit.test_added_plugins import FOUND, plugin
 from tests.unit.test_tree_report import scanned
 
 needs_npm = pytest.mark.skipif(not HAS_NPM, reason="there is no npm")
@@ -152,6 +154,27 @@ def test_a_clean_tree_is_installed_once(run, npm, project, audit_log):
     assert files_below(project) == after
     first, second, third = (event["install"] for event in events(audit_log))
     assert (first["attempted"], second["attempted"], third) == (False, True, None)
+
+
+def check_added_plugin(run, registry, project, tmp_path, plugin_folder) -> None:
+    """A plugin of the user that warns about a dependency only stops the install of the tree."""
+    registry.publish("helper", "1.0.0")
+    registry.publish("app-lib", "1.0.0", dependencies={"helper": "1.0.0"})
+    body = f"if context.identity.name == 'helper':\n    yield {FOUND}"
+    store.add(plugin(tmp_path, body), plugin_folder)
+    before = files_below(project)
+    done = run("app-lib", "--execute", "--json")
+    assert done.exit_code == 3, done.output
+    assert files_below(project) == before
+    decision = json.loads(done.stdout)["decision"]
+    assert (decision["action"], decision["decided_by"]["name"]) == ("warn", "helper")
+    store.remove("my-check", plugin_folder)
+    assert run("app-lib", "--execute").exit_code == 0
+
+
+@needs_npm
+def test_an_added_plugin_checks_the_dependencies_too(run, npm, project, tmp_path, plugin_folder):
+    check_added_plugin(run, npm, project, tmp_path, plugin_folder)
 
 
 @needs_npm

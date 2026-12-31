@@ -76,6 +76,10 @@ def downloads(result, kind=KIND_PY_REMOTE_CODE):
             [("setup.py", 2, "cargo")],
         ),
         (
+            {"setup.py": "from subprocess import run\nrun(['cmake', '.'])\n"},
+            [("setup.py", 2, "cmake")],
+        ),
+        (
             {"pyproject.toml": backend("other", "[tool.versioningit]\nx-command = 'make'\n")},
             [("pyproject.toml", 0, "other"), ("pyproject.toml", 5, "make")],
         ),

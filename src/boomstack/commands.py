@@ -7,7 +7,7 @@ import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -40,6 +40,7 @@ from .installers.pip_plan import plan_install
 from .installers.plan import InstallPlan
 from .models import Mode, PackageManager
 from .plugins import store
+from .plugins.base import Plugin
 from .plugins.external import ExternalPlugin
 from .plugins.registry import builtin_plugins
 from .policy.engine import Policy, PolicyError, detect_mode, load_policy
@@ -717,9 +718,10 @@ def _store_errors() -> Iterator[None]:
 @plugin.command("add")
 @click.argument("file", type=click.Path(path_type=Path))
 @click.option(
-    "--mandatory",
-    is_flag=True,
-    help="Leave a scan incomplete if the plugin fails or does not cover the package.",
+    "--mandatory/--optional",
+    default=None,
+    help="Whether a scan is incomplete if the plugin fails or does not cover the package. Without "
+    "either, a plugin that is replaced stays what it was, and a new one is optional.",
 )
 @click.option("--yes", is_flag=True, help="Add it without asking.")
 def plugin_add(file, mandatory, yes):
@@ -735,12 +737,19 @@ def plugin_add(file, mandatory, yes):
     with _store_errors():
         folder = store.default_folder()
         new = store.read_plugin(
-            file, mandatory=mandatory, timeout_s=load_config().limits.plugin_timeout_s
+            file, mandatory=bool(mandatory), timeout_s=load_config().limits.plugin_timeout_s
         )
+        old = store.find(new.id, folder)
+        # An option that was left out must not switch off a check that scans rely on.
+        if old is not None and mandatory is None:
+            new = replace(new, mandatory=old.mandatory)
         click.echo(f"{s(new.id)} {s(new.version)}: {s(new.summary)}")
         click.echo(f"  checks:  {', '.join(sorted(new.ecosystems))} packages")
-        click.echo(f"  kind:    {'mandatory' if mandatory else 'optional'}")
+        click.echo(f"  kind:    {_kind(new)}")
         click.echo(f"  sha256:  {new.sha256}")
+        if old is not None:
+            version = s(old.version) if old.version else "a copy that can no longer be used"
+            click.echo(f"  replaces: {version}, {_kind(old)}")
         click.echo(
             "It will run in every scan. It gets a process of its own and a time limit, but that is "
             "no sandbox:\nit can read your files and use the network. Only add code that you have "
@@ -753,6 +762,10 @@ def plugin_add(file, mandatory, yes):
             _fail(EXIT_USAGE_ERROR, "the plugin was not added")
         store.add(new, folder)
     click.echo(f"Added {s(new.id)}. `boomstack plugin remove {s(new.id)}` takes it out again.")
+
+
+def _kind(item: Plugin | store.Added) -> str:
+    return "mandatory" if item.mandatory else "optional"
 
 
 @plugin.command("remove")
@@ -771,9 +784,8 @@ def plugin_list():
         added = _added_plugins(load_config())
         for origin, plugins in (("built-in", builtin_plugins()), ("added", added)):
             for item in plugins:
-                kind = "mandatory" if item.mandatory else "optional"
                 click.echo(
-                    f"{item.id:<18} {item.version:<8} {origin:<9} {kind:<10} "
+                    f"{item.id:<18} {item.version:<8} {origin:<9} {_kind(item):<10} "
                     f"{terminal_safe(item.summary)}"
                 )
     click.echo(

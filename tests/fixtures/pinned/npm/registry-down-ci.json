@@ -176,7 +176,8 @@
       "policy_sha256": "9729ce8ce0491a9af69055762f638b10448a2ad66e74b8470c133c227c04ff01",
       "exception_id": null,
       "confirmed_by_user": null,
-      "effective_action": "block"
+      "effective_action": "block",
+      "decided_by": null
     },
     "install": null,
     "limitations": [
@@ -187,7 +188,12 @@
       "The package contents were not analysed because acquisition did not finish."
     ],
     "exit_code": 4,
-    "duration_ms": 0
+    "duration_ms": 0,
+    "dependencies": null,
+    "already_installed": null,
+    "replaced": null,
+    "conflicts": null,
+    "for_other_systems": null
   },
   "text": [
     "BOOM STACK scan: bs-fixture-benign@1.0.0 (npm, registry, ci mode)",

@@ -32,6 +32,8 @@ RULE_IDS: tuple[str, ...] = (
     "startup_runs_hidden_code",
     "build_or_startup_uses_network",
     "build_names_startup_file",
+    "install_or_startup_sends_secrets",
+    "import_sends_secrets",
     "encoded_eval_same_file",
     "integrity_mismatch",
 )
@@ -60,6 +62,7 @@ class Limits:
     connect_timeout_s: int
     read_timeout_s: int
     max_packument_mb: int
+    max_packument_parts: int
     max_tarball_mb: int
     max_members: int
     max_declared_total_mb: int

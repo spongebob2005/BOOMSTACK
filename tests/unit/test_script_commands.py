@@ -43,14 +43,20 @@ SCRIPTS = {"go": "node p.js", "with-config": "$npm_package_config_run p.js"}
 SCRIPTS |= {"predone": "node p.js", "done": "true"}
 
 
-def observe(hook, files=FILES, **manifest):
+def observe(hook, files=FILES, *, in_index=None, **manifest):
     manifest = {"scripts": {**SCRIPTS, "postinstall": hook}, "config": {"run": "node"}} | manifest
     manifest = {"name": "@scope/name", "bin": {"own": "own.js", "../s": "./s.sh"}} | manifest
     files = {**files, "package.json": json.dumps(manifest)}
     copies = {f"package/{name}": [Copy(f"package/{name}", text)] for name, text in files.items()}
     files = PackageFiles("package", copies, name="@scope/name")
     return analyse_scripts(
-        manifest, json.dumps(manifest), "package/package.json", "package", files, False
+        manifest,
+        json.dumps(manifest),
+        "package/package.json",
+        "package",
+        files,
+        False,
+        in_index=in_index,
     )
 
 
@@ -353,6 +359,29 @@ def test_code_that_is_not_in_the_package_is_reported(hook, shown):
 def test_the_commands_of_the_package_itself_are_followed(hook):
     """npm makes them before it runs the hooks, and a shell looks there first."""
     assert "own.js" in followed(observe(hook))
+
+
+@pytest.mark.parametrize("hook", ["evil", "./node_modules/.bin/evil", "npx evil", "sh -c evil"])
+@pytest.mark.parametrize("name", ["evil", "Evil", "evil.cmd", "evil.ps1", "evil.js"])
+def test_a_program_in_the_folder_for_commands_is_followed(hook, name):
+    """npm and Bun unpack this folder like any other, and a shell looks there first."""
+    path = f"node_modules/.bin/{name}"
+    assert path in followed(observe(hook, {**FILES, path: "echo"}))
+
+
+def test_a_setting_can_have_another_value_than_in_the_file():
+    """npm takes it from the registry's entry, and the short form of that has none."""
+    hook, harmless = "$npm_package_config_run", {"run": "echo"}
+    assert not followed(observe(hook, config=harmless))
+    in_index = {"config": {"run": "node p.js"}}
+    assert "p.js" in followed(observe(hook, config=harmless, in_index=in_index))
+    hook = "$npm_package_config_run node p.js"
+    assert "p.js" in followed(observe(hook, config=harmless))
+
+
+def test_only_the_folder_for_commands_of_the_package_itself_counts():
+    for path in ("node_modules/evil", "node_modules/dep/node_modules/.bin/evil", ".bin/evil"):
+        assert path not in followed(observe("evil", {**FILES, path: "echo"}))
 
 
 def test_other_names_for_commands_of_the_package():

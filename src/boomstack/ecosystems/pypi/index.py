@@ -8,13 +8,14 @@ file pip would install.
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from ...acquisition.fetch import Fetcher, NotFound
+from ...acquisition.fetch import Fetcher, NotFound, check_json_parts
 from ...untrusted import parse_json
 from ..errors import PackageNotFound, RegistryError
 from .spec import canonical_name, normalise
@@ -41,6 +42,8 @@ class IndexFile:
     requires_python: str | None
     yanked: bool
     yanked_reason: str | None
+    metadata_sha256: str | None = None  # of the METADATA that the index has as a separate file
+    build_record: bool | None = None  # whether the index has a signed record of how it was built
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,16 +57,27 @@ def project_url(name: str) -> str:
     return f"{PYPI}/simple/{normalise(name)}/"
 
 
-def fetch_project(name: str, *, fetcher: Fetcher, max_bytes: int) -> Project:
+def fetch_project(name: str, *, fetcher: Fetcher, max_bytes: int, max_parts: int) -> Project:
     try:
         body = fetcher.get(project_url(name), accept=_ACCEPT, max_bytes=max_bytes)
     except NotFound as exc:
         raise PackageNotFound(f"project not found on {PYPI}: {name}") from exc
+    check_json_parts(body, max_parts)
     try:
         document = parse_json(body)
     except ValueError as exc:
         raise RegistryError(f"PyPI returned invalid JSON for {name}") from exc
     return read_project(name, document)
+
+
+def fetch_metadata(file: IndexFile, *, fetcher: Fetcher, max_bytes: int) -> str:
+    """The METADATA of a wheel, without the wheel. Raises ``FetchError`` or ``RegistryError``."""
+    if file.metadata_sha256 is None:
+        raise RegistryError(f"PyPI lists no metadata for {file.name}")
+    body = fetcher.get(f"{file.url}.metadata", accept="*/*", max_bytes=max_bytes)
+    if hashlib.sha256(body).hexdigest() != file.metadata_sha256:
+        raise RegistryError(f"the metadata of {file.name} does not match the hash that PyPI lists")
+    return body.decode("utf-8", "replace")
 
 
 def read_project(name: str, document: Any) -> Project:
@@ -131,7 +145,14 @@ def _read_file(entry: Any, project: str) -> IndexFile:
         requires_python=requires_python or None,
         yanked=bool(yanked),
         yanked_reason=yanked if isinstance(yanked, str) and yanked else None,
+        metadata_sha256=_metadata_sha256(entry),
+        build_record=entry["provenance"] is not None if "provenance" in entry else None,
     )
+
+
+def _metadata_sha256(entry: Mapping[str, Any]) -> str | None:
+    value = _table(entry.get("core-metadata")).get("sha256")
+    return value.lower() if isinstance(value, str) else None
 
 
 def _file_name_in(url: str) -> str | None:

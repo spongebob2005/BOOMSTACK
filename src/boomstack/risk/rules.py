@@ -14,6 +14,8 @@ configuration (``[risk.rules]``).
 | startup_runs_hidden_code | Python code that runs at every start of Python is hidden |
 | build_or_startup_uses_network | code that the build or any start of Python runs uses the network |
 | build_names_startup_file | code that the build runs names a file that Python runs at its start |
+| install_or_startup_sends_secrets | code that runs by itself has secrets and uses the network |
+| import_sends_secrets | Python code does the same as soon as it is imported |
 | encoded_eval_same_file | one file carries an encoded payload and runs strings as code |
 | integrity_mismatch | the downloaded bytes differ from the registry's record |
 
@@ -34,6 +36,12 @@ _LINE_SUFFIX_RE = re.compile(r":\d+$")
 
 # What else runs at the installation is an install script of npm, which has rules of its own.
 _BUILDS_PYTHON_PACKAGE = frozenset({"hooks.runs_python", "hooks.runs_other_build"})
+
+# Not a single token, which many installers use so that their download is not refused. For these
+# signals the secret and the network are in the same file.
+_HAS_SECRETS = frozenset(
+    {"secrets.credentials", "secrets.all_variables", "secrets.several_services"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +133,23 @@ def fired_rules(
         fire(
             "build_names_startup_file",
             "code that runs at the build names a file that Python runs whenever it starts: "
+            + _some(files),
+        )
+
+    runs_by_itself = [f for f in findings if f.in_script or f.at_start]
+    if sending := [f for f in runs_by_itself if f.signal_id in _HAS_SECRETS]:
+        places = {_LINE_SUFFIX_RE.sub("", e.location) for f in sending for e in f.evidence}
+        fire(
+            "install_or_startup_sends_secrets",
+            "code that runs by itself has secrets at hand and can use the network: "
+            + _some(places),
+        )
+
+    # Thieves wait for the import as well, but so do libraries that log in to a service.
+    if files := _files_with(findings, lambda s: s == "secrets.at_import"):
+        fire(
+            "import_sends_secrets",
+            "code that runs when it is imported has secrets at hand and can use the network: "
             + _some(files),
         )
 

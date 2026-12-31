@@ -15,6 +15,7 @@ decides what a call means (``py_lookups``), so loading one of them is not report
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Iterator, Mapping, Sequence
 
@@ -103,6 +104,8 @@ _NAMES: Mapping[Capability, Sequence[str]] = {
         "multiprocessing.connection",
         *("requests", "urllib3", "httpx", "aiohttp", "httplib2", "pycurl", "curl_cffi", "niquests"),
         *("websocket", "websockets", "paramiko", "dns", "tornado.httpclient"),
+        *("asyncssh", "pysftp", "aiosmtplib", "yagmail", "requests_toolbelt", "treq", "scapy"),
+        *("telebot", "telegram", "discord", "slack_sdk", "boto3", "botocore", "socketio"),
     ],
     Capability.ENVIRONMENT: [
         *(name for module in _OS_MODULES for name in _below(module, "environ environb")),
@@ -244,6 +247,43 @@ UNREPORTED_MODULES = frozenset(name for name in KNOWN - CAPABILITIES.keys() if "
     "types",
 }
 MAX_PARTS = max(name.count(".") + 1 for name in KNOWN)
+# What ``from requests import *`` brings in, besides the names that are listed or tell on their own.
+_OF_REQUESTS = ("get", "post", "put", "patch", "delete", "head", "options", "request")
+COMMON_PARTS: Mapping[str, Sequence[str]] = {
+    "subprocess": ("run", "call"),
+    "requests": (*_OF_REQUESTS, "Session", "session"),
+    "httpx": (*_OF_REQUESTS, "stream", "Client", "AsyncClient"),
+}
+# What code can take from a module for the network or for programs without reaching anybody: errors,
+# constants, helpers and classes for values. Nothing that opens a connection or starts a program is
+# here, nor anything that can give one that does.
+_VALUES = (
+    "error timeout gaierror herror has_ipv6 inet_aton inet_ntoa inet_pton inet_ntop "
+    "htons htonl ntohs ntohl AddressFamily SocketKind "
+    "SSLContext SSLObject MemoryBIO TLSVersion VerifyMode VerifyFlags Purpose "
+    "create_default_context match_hostname get_default_verify_paths "
+    "Request PreparedRequest Response BaseAdapter HTTPResponse BaseHTTPResponse "
+    "HTTPMessage HTTPHeaderDict RequestField Timeout ClientTimeout Retry "
+    "exceptions codes responses parse_url make_headers disable_warnings util "
+    "getproxies proxy_bypass parse_http_list "
+    "SSHConfig PKey RSAKey ECDSAKey Ed25519Key AutoAddPolicy "
+    "PIPE STDOUT DEVNULL TimeoutExpired CompletedProcess list2cmdline STARTUPINFO "
+    "Structure Union POINTER byref sizeof addressof create_string_buffer "
+    "__version__ __doc__ __name__ __file__ __module__"
+)
+# Of these, the ones that only take a text apart or put one together. What they give is not from
+# the network, although a library for the network has them.
+TEXT_HELPERS = frozenset(
+    {"url2pathname", "pathname2url", "quote", "unquote", "urlencode", "urlparse", "urljoin"}
+    | {"urlsplit", "compat_shell_split"}
+)
+_REACHES_NOBODY = frozenset(_VALUES.split()) | TEXT_HELPERS
+_REACHES_NOBODY_RE = re.compile(
+    r"\w+(?:Error|Exception|Warning)|c_[a-z0-9_]+"
+    # AF_INET is a constant, and SMTP_SSL a class for connections.
+    r"|(?!(?:SMTP|FTP|IMAP4|POP3|NNTP)_)[A-Z][A-Z0-9]*+_[A-Z0-9_]+",
+    re.ASCII,
+)
 _MAX_NORMALISED = 1000
 
 # Modules that others load and so have as an attribute: ``shutil.os`` is os. Names that are common
@@ -330,6 +370,11 @@ def spellings(parts: Sequence[str]) -> Iterator[list[str]]:
     for at in range(1, len(parts)):
         if parts[at] in _REACHED_THROUGH_OTHERS or parts[at - 1] in _VENDOR_FOLDERS:
             yield list(parts[at : at + MAX_PARTS])
+
+
+def reaches_nobody(name: str) -> bool:
+    """Whether a part of a module is only an error, a constant or a value."""
+    return name in _REACHES_NOBODY or _REACHES_NOBODY_RE.fullmatch(name) is not None
 
 
 def members(module: str) -> Iterator[str]:

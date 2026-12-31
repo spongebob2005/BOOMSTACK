@@ -55,6 +55,8 @@ def test_capability_families_count_as_one_group(config):
         finding("net.outbound", Severity.LOW),
         finding("os.fingerprint", Severity.LOW),
         finding("env.read", Severity.LOW),
+        finding("secrets.credentials", Severity.LOW),
+        finding("persist.autostart", Severity.LOW),
     ]
     result = run(config, findings)
     assert result.risk_index == pytest.approx(0.10)
@@ -177,6 +179,44 @@ def test_a_build_that_names_a_startup_file_is_never_only_logged(config):
     assert result.band == "high"
     for marks in ({}, {"at_start": True}):
         assert run(config, [build, replace(named, **marks)]).rules_fired == ()
+
+
+@pytest.mark.parametrize("marks", [{"in_script": True}, {"at_start": True}])
+@pytest.mark.parametrize(
+    ("signal", "fires"),
+    [
+        ("secrets.credentials", True),
+        ("secrets.all_variables", True),
+        ("secrets.several_services", True),
+        ("secrets.token_variable", False),
+        ("secrets.spread", False),
+        ("persist.autostart", False),
+        ("persist.agent_settings", False),
+    ],
+)
+def test_code_that_runs_by_itself_and_can_send_secrets_is_blocked(config, signal, fires, marks):
+    item = finding(signal, Severity.HIGH)
+    result = run(config, [replace(item, **marks)])
+    assert result.rules_fired == (("install_or_startup_sends_secrets",) if fires else ())
+    assert result.band == ("critical" if fires else "high")
+    assert run(config, [item]).rules_fired == ()
+
+
+def test_code_that_can_send_secrets_at_import_is_a_warning(config):
+    item = finding("secrets.at_import", Severity.MEDIUM)
+    result = run(config, [item])
+    assert result.rules_fired == ("import_sends_secrets",)
+    assert result.band == "high"
+    assert result.risk_index == pytest.approx(0.4)  # where the warnings start
+
+
+def test_the_rule_about_secrets_names_the_places(config):
+    item = replace(
+        finding("secrets.credentials", Severity.HIGH, location="package/a.js:7"), in_script=True
+    )
+    script = Evidence("manifest_field", "package/package.json", "curl")
+    result = run(config, [replace(item, evidence=(*item.evidence, script))])
+    assert result.reasons[0].endswith(": package/a.js, package/package.json")
 
 
 def test_encoded_eval_rule_needs_the_same_file(config):

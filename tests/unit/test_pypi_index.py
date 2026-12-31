@@ -19,10 +19,11 @@ from tests.strategies import json_values
 URL = "https://pypi.org/simple/requests/"
 SDIST = "requests-2.0.tar.gz"
 WHEEL = "requests-2.0-py3-none-any.whl"
+LIMITS = {"max_bytes": 10**6, "max_parts": 10**6}
 
 
 def fetch(body, name="requests"):
-    return fetch_project(name, fetcher=FakeFetcher({URL: body}), max_bytes=10**6)
+    return fetch_project(name, fetcher=FakeFetcher({URL: body}), **LIMITS)
 
 
 def test_files_are_read_in_the_order_of_the_index():
@@ -45,7 +46,7 @@ def test_the_address_uses_the_canonical_name():
 
 def test_an_unknown_project_is_reported():
     with pytest.raises(PackageNotFound, match="not found"):
-        fetch_project("requests", fetcher=FakeFetcher(), max_bytes=10**6)
+        fetch_project("requests", fetcher=FakeFetcher(), **LIMITS)
 
 
 def test_network_errors_pass_through_for_the_caller_to_report():

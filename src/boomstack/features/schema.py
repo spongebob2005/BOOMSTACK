@@ -85,6 +85,12 @@ class Capability(StrEnum):
     CAPTURE_ADDRESS = "capture_address"  # name a place that collects whatever is sent to it
     REMOTE_SHELL = "remote_shell"  # let another computer use a shell
     HIDDEN_COMMAND = "hidden_command"  # start a command so that nobody sees it
+    CREDENTIALS = "credentials"  # name a place where logins or keys are kept, or what prints them
+    SECRET_VARIABLE = "secret_variable"  # noqa: S105  # name one that holds a token or a password
+    ALL_VARIABLES = "all_variables"  # gather all environment variables, whatever they hold
+    PUBLISH = "publish"  # upload a package or a repository
+    AUTOSTART = "autostart"  # name a place whose contents a shell, the system or a tool runs
+    AGENT_SETTINGS = "agent_settings"  # name what tells an AI assistant what to do
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +111,11 @@ class Observation:
     # It runs when the file is loaded. Only known for Python; if false, it is in a function that
     # nothing seems to call by then.
     at_import: bool = field(default=False, kw_only=True)
+    # The same, but only what that code plainly calls. ``at_import`` also covers every function it
+    # names and every method that shares a name with one it uses: nearly all of a large library.
+    called_at_import: bool = field(default=False, kw_only=True)
+    # It is in the index's entry for the version. ``path`` then says where in that, and not a file.
+    from_index: bool = field(default=False, kw_only=True)
     # None if it only feeds a feature, or is an install step. It has no default because an
     # observation built without it would silently be ignored by the plugins that judge code.
     capability: Capability | None = field(kw_only=True)
@@ -118,6 +129,12 @@ class Observation:
 KIND_CAPTURE_ADDRESS = "text.capture_address"  # detail = the service
 KIND_REMOTE_SHELL = "text.remote_shell"
 KIND_HIDDEN_COMMAND = "text.hidden_command"
+# detail = what the place belongs to, e.g. "AWS"
+KIND_CREDENTIALS = "text.credentials"
+KIND_AUTOSTART = "text.autostart"
+KIND_AGENT_SETTINGS = "text.agent_settings"
+KIND_SECRET_VARIABLE = "text.secret_variable"  # noqa: S105  # detail = its name
+KIND_ALL_VARIABLES = "text.all_variables"  # detail = what they are given to
 
 # JavaScript observations
 KIND_MODULE = "js.module"  # detail = normalised module name
@@ -137,6 +154,7 @@ KIND_DYNAMIC_NAME = "js.dynamic_name"  # loads a file or module; detail = what l
 KIND_REMOTE_COMMAND = "js.remote_command"  # runs a command that downloads something and runs it
 KIND_RECEIVED_CODE = "js.received_code"  # detail = what runs it
 KIND_SOCKET_SHELL = "js.socket_shell"  # what comes from elsewhere goes to a program
+KIND_NETWORK_CALL = "js.network_call"  # without loading a module; detail = e.g. "fetch"
 
 # What package.json asks for; detail = the name of the dependency
 KIND_DEPENDENCY_ADDRESS = "npm.dependency_address"  # any place on the web
@@ -155,7 +173,8 @@ KIND_PY_ESCAPED_TEXT = "py.escaped_text"
 KIND_PY_PAYLOAD = "py.encoded_payload"  # detail = the encoding and what is in it
 KIND_PY_REMOTE_CODE = "py.remote_code"  # detail = what runs it
 KIND_PY_REMOTE_COMMAND = "py.remote_command"
-KIND_PY_FETCH_COMMAND = "py.fetch_command"  # a shell command that downloads something
+KIND_PY_FETCH_COMMAND = "py.fetch_command"  # a shell command that uses the network
+KIND_PY_PUBLISH_COMMAND = "py.publish_command"  # one that uploads a package or a repository
 KIND_PY_AT_START = "py.at_start"  # makes Python run code whenever it starts; detail = how
 KIND_PY_BUILD_DOWNLOAD = "py.build_download"  # detail = what the build fetches, with the address
 KIND_PY_COMPILED = "py.compiled"  # Python runs it; detail = what is odd about its source
@@ -168,7 +187,8 @@ KIND_PY_HIDDEN_FILE = "py.hidden_file"  # its name hides it on some systems
 KIND_PY_OTHER_BUILD = "py.other_build"  # detail = the tool that runs files of its own kind
 KIND_PY_REPOSITORY = "py.repository"  # settings of git and others, which can name commands
 
-# Install-script observations; detail = hook name
+# What the text of an install script itself shows; detail = hook name. If one of these has a
+# capability, it is for plugins that connect it with what other code does.
 KIND_HOOK = "script.hook"
 KIND_SCRIPT_NETWORK = "script.network"
 KIND_SCRIPT_REMOTE_EXEC = "script.remote_exec"

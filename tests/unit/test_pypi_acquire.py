@@ -368,3 +368,12 @@ def test_the_time_limit_holds_while_the_planned_file_is_compared(config):
     fetcher = serve_pypi("demo", {WHEEL_NAME: WHEEL, NEWER_SDIST: SDIST})
     result = acquire_plan(config, fetcher, deadline=ExpiresAfter(1))
     assert signals(result) == ["acquisition.out_of_time"]
+
+
+def test_an_index_entry_with_too_many_parts_is_an_incomplete_scan(config):
+    limits = dataclasses.replace(config.limits, max_packument_parts=5)
+    small = dataclasses.replace(config, limits=limits)
+    fetcher = serve_pypi("demo", {WHEEL_NAME: WHEEL})
+    result = acquire_pypi(parse_spec("demo"), small, fetcher, TARGET)
+    assert not result.complete
+    assert [f.signal_id for f in result.findings] == ["archive.limit_exceeded"]

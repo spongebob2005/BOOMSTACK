@@ -60,8 +60,13 @@ _SENSITIVE_RE = re.compile("|".join(re.escape(p) for p in SENSITIVE_PATHS), re.I
 # Download tools and download calls only: a URL on its own (printed by echo, say) is recorded but
 # is not a download.
 DOWNLOAD_RE = re.compile(
-    r"\b(?:curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|certutil|bitsadmin|nc|ncat|"
-    r"netcat|ftp|tftp|scp|start-bitstransfer|downloadstring|downloadfile|downloaddata|"
+    # Not "curl-config", "curl/lib/x.c" and "scp.c", but Debian has a "nc.traditional". The last
+    # part is for lists of programs that a Makefile builds, as in "scp$(EXEEXT) ssh$(EXEEXT)".
+    r"\b(?:(?:curl|wget|nc|ncat|netcat|ftp|tftp|scp)"
+    r"(?![-/\\]|\.(?!(?:exe|traditional|openbsd)\b)\w|"
+    r"\.?\$\((?:EXE|OBJ)EXT\)[ \t]*+(?:$|[:\\]|[\w.-]++\$\((?:EXE|OBJ)EXT\)))|"
+    r"invoke-webrequest|invoke-restmethod|iwr|irm|"
+    r"certutil|bitsadmin|start-bitstransfer|downloadstring|downloadfile|downloaddata|"
     r"net\.webclient|urlopen|urlretrieve)\b|\bgit\s+(?:clone|fetch|pull)\b|/dev/(?:tcp|udp)/",
     re.IGNORECASE,
 )
@@ -83,6 +88,71 @@ _FETCH_RE = re.compile(
     r"downloaddata|net\.webclient)\b|/dev/(?:tcp|udp)/",
     re.IGNORECASE,
 )
+# A command that sends something away. Release tools push to git and upload packages, so these are
+# left out.
+_SEND_RE = re.compile(
+    r"(?:^|[;&|(`'\"\n])[ \t]*+(?:sudo[ \t]++)?"
+    r"(?:(?:scp|rsync|nslookup|ncat|netcat)(?:\.exe)?(?=[ \t])|"
+    r"(?:nc|dig|ftp|sftp|tftp)[ \t]++[^\n;|&]{0,200}[.$@]|"
+    r"gh[ \t]++(?:api|gist|repo[ \t]++create)\b)"
+)
+# A command that shows all environment variables.
+_LISTS_VARIABLES_RE = re.compile(
+    r"(?:^|[;&|(`'\"\n]|\s-c\s|/c\s)[ \t]*+"
+    r"(?:env(?:[ \t]++-0)?+|printenv(?:[ \t]++-0)?+|(?P<set>set)|export[ \t]++-p|"
+    r"(?:declare|typeset)[ \t]++-[px]{1,2}|compgen[ \t]++-[ev])[ \t]*+"
+    r"(?:$|[|>;&)`'\"\n])"
+    r"|\b(?:get-childitem|gci|dir|ls)\s++env:"
+    # node -p "JSON.stringify(process.env)"
+    r"|\([ \t]*+(?:process\.env|os\.environ)[ \t]*+\)",
+    re.IGNORECASE,
+)
+# The same in Perl, Ruby and PHP.
+_LISTS_IN_CODE_RE = re.compile(
+    r"%ENV\b(?![{%])|\bENV\.(?:to_\w++|each\w*+|map|inspect|collect)\b|"
+    r"\$_(?:ENV|SERVER)\b(?!\s*+\[)|\bgetenv\(\s*+\)"
+)
+# How every "configure" that autoconf makes writes its cache: "set" lists all variables, and "sed"
+# lets only the results of its own checks through, which have "_cv_" in their name. Compared line by
+# line, without comments, and also as it stands in the quotes of a "trap".
+_NAMES_OF_VARIABLES = (
+    r"for ac_var in `(set) 2>&1 | sed -n 's/^\([a-zA-Z_][a-zA-Z0-9_]*\)=.*/\1/p'`; do",
+    r"eval ac_val=\$$ac_var",
+    "case $ac_val in #(",
+    "*${as_nl}*)",
+    "case $ac_var in #(",
+    '*_cv_*) { $as_echo "$as_me:${as_lineno-$LINENO}: WARNING: '
+    'cache variable $ac_var contains a newline" >&5',
+    '$as_echo "$as_me: WARNING: cache variable $ac_var contains a newline" >&2;} ;;',
+    "esac",
+    "case $ac_var in #(",
+    "_ | IFS | as_nl) ;; #(",
+    "BASH_ARGV | BASH_SOURCE) eval $ac_var= ;; #(",
+    "*) { eval $ac_var=; unset $ac_var;} ;;",
+    "esac ;;",
+    "esac",
+    "done",
+)
+_CACHE_OF_CONFIGURE = (
+    "(set) 2>&1 |",
+    "case $as_nl`(ac_space=' '; set) 2>&1` in #(",
+    r"*${as_nl}ac_space=\ *)",
+    "sed -n \\",
+    r""""s/'/'\\\\''/g;""",
+    r"s/^\\([_$as_cr_alnum]*_cv_[_$as_cr_alnum]*\\)=\\(.*\\)/\\1='\\2'/p" + '"',
+    ";; #(",
+    "*)",
+    'sed -n "/^[_$as_cr_alnum]*_cv_[_$as_cr_alnum]*=/p"',
+    ";;",
+    "esac |",
+)
+_AUTOCONF_TEXTS = tuple(
+    tuple(line.replace("'", quote) for line in lines)
+    for lines in (_NAMES_OF_VARIABLES, _CACHE_OF_CONFIGURE)
+    for quote in ("'", r"'\''")
+)
+# Microsoft's compiler gives its settings as variables. Build tools run this and list them.
+_COMPILER_SETTINGS_RE = re.compile(r"\b(?:vcvars|vsdevcmd|vsvars32)", re.IGNORECASE)
 # "pip install ." builds what is there already.
 _INSTALL_RE = re.compile(
     r"(?:\b(?:pip[0-9.]*|conda|mamba|npm|pipx)(?:\.exe)?|-m[ \t]++pip|\buv(?:[ \t]++pip)?)[ \t]++"
@@ -183,6 +253,47 @@ def download_commands(text: str) -> list[str]:
 
 def has_fetch_command(text: str) -> bool:
     return bool(_FETCH_RE.search(text))
+
+
+def has_send_command(text: str) -> bool:
+    return bool(_SEND_RE.search(text))
+
+
+def lists_variables(command: str) -> bool:
+    settings = _COMPILER_SETTINGS_RE.search(command)
+    return any(
+        not (settings and match["set"] and settings.end() <= match.start())
+        for match in _LISTS_VARIABLES_RE.finditer(command)
+    )
+
+
+def without_autoconf_lists(text: str) -> tuple[str, list[int]]:
+    """The text without the lines where a "configure" of autoconf lists all variables to find its
+    own, and the numbers of the first of them."""
+    if "(set) 2>&1" not in text:
+        return text, []
+    text = text.replace(r'printf "%s\n" "$as_me', '$as_echo "$as_me')  # since autoconf 2.70
+    lines = [
+        (number, stripped)
+        for number, line in enumerate(text.splitlines(), 1)
+        if (stripped := line.strip()) and not stripped.startswith("#")
+    ]
+    taken: set[int] = set()
+    found: list[int] = []
+    for index, (_, first) in enumerate(lines):
+        for expected in _AUTOCONF_TEXTS:
+            if first == expected[0]:
+                part = lines[index : index + len(expected)]
+                if tuple(line for _, line in part) == expected:
+                    taken.update(number for number, _ in part)
+                    found.append(part[0][0])
+    kept = ("" if n in taken else line for n, line in enumerate(text.splitlines(), 1))
+    return ("\n".join(kept), sorted(set(found))) if found else (text, [])
+
+
+def lists_variables_in_code(code: str) -> bool:
+    """The same for code in Perl, Ruby or PHP."""
+    return _LISTS_IN_CODE_RE.search(code) is not None
 
 
 def capture_addresses(text: str) -> list[str]:

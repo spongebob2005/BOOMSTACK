@@ -87,6 +87,51 @@ def test_near_misses_are_not_dangerous(command):
     assert KIND_HOOK in found
 
 
+# Many packages load their install script like this, so that a failure of it does not matter.
+@pytest.mark.parametrize(
+    "command",
+    [
+        "node -e \"require('./x')\"",
+        "node -e \"try{require('./x')}catch(e){}\"",
+        "node --eval 'try { require(\"./x.js\"); } catch { }' || exit 0",
+        "node.exe -e \"require('./x');\" && echo done",
+    ],
+)
+def test_inline_code_that_only_loads_a_file_is_not_hidden(command):
+    manifest = {"scripts": {"postinstall": command}}
+    files = {"package/x.js": "require('child_process')"}
+    found = analyse_scripts(manifest, "", "package/package.json", "package", files, False)
+    kinds_found = {o.kind for o in found}
+    assert KIND_SCRIPT_INLINE not in kinds_found
+    assert KIND_SCRIPT_RUNS_JS in kinds_found
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "node -e \"require('x')\"",
+        "node -e \"require('./x'); run()\"",
+        "node -e \"require('./x')(1)\"",
+        "node -e \"try{require('./x')}catch(e){run()}\"",
+        "node -e \"require('./x')\"';run()'",
+        "node -e \"require('./x')\"$MORE",
+        'node -e "require(\'./x\')" -e "run()"',
+        'node -e "require(\'./x\')" -p "run()"',
+        'node -e "require(\'./x\')" && node -e "run()"',
+        "node -e \"require('./$NAME')\"",
+        "node -e \"require('./`name`')\"",
+        "node -p \"require('./x')\"",
+    ],
+)
+def test_other_inline_code_is_reported(command):
+    assert KIND_SCRIPT_INLINE in kinds({"postinstall": command})
+
+
+def test_a_file_that_inline_code_loads_and_that_is_missing_is_reported():
+    found = kinds({"postinstall": "node -e \"try{require('./gone')}catch(e){}\""})
+    assert KIND_SCRIPT_RUNS_EXTERNAL in found
+
+
 def test_url_alone_is_recorded_but_is_not_a_download():
     found = kinds({"postinstall": "echo https://example.test"})
     assert KIND_SCRIPT_URL in found
@@ -144,6 +189,13 @@ def test_binding_gyp_without_install_hooks_is_an_implicit_hook():
     assert KIND_IMPLICIT_GYP in kinds({}, gyp=True)
     assert KIND_IMPLICIT_GYP in kinds({"postinstall": "echo hi"}, gyp=True)
     assert KIND_IMPLICIT_GYP not in kinds({"install": "node-gyp rebuild"}, gyp=True)
+
+
+@pytest.mark.parametrize("hook", ["install", "preinstall"])
+def test_an_empty_script_does_not_hide_that_npm_builds(hook):
+    # To npm, an empty script is none, so it still runs node-gyp.
+    assert kinds({hook: ""}, gyp=True) == kinds({}, gyp=True)
+    assert KIND_HOOK not in kinds({hook: ""})
 
 
 def test_hook_line_points_at_the_last_scripts_entry():
@@ -232,7 +284,7 @@ def test_deeply_nested_shell_commands_do_not_recurse_without_bound():
     observe({"postinstall": command}, JS)  # must return, not raise RecursionError
 
 
-_PIECES = [*"ab=/$-\"' \t\r\n\x0b\xa0;&|<>()", '\\"', "\\'", "\\ "]
+_PIECES = [*"ab=/$-\"' \t\r\x0b\xa0;&|<>()", '\\"', "\\'", "\\ "]
 
 
 @given(st.lists(st.sampled_from(_PIECES), max_size=40).map("".join))
@@ -247,6 +299,16 @@ def test_commands_are_split_as_shlex_splits_them(command):
         assert lex(command) == [re.sub("[\"']", "", word) for word in words]
     else:
         assert lex(command) == expected
+
+
+@given(st.lists(st.sampled_from([*_PIECES, "'a\nb'", '"\n"']), max_size=40).map("".join))
+def test_the_end_of_a_line_ends_a_command(command):
+    try:
+        shlex.split(command, posix=True)
+    except ValueError:  # a quote or a backslash that goes on in the next line
+        return
+    assert lex(f"{command}\n{command}") == [*lex(command), ";", *lex(command)]
+    assert lex(f"{command} \\\n {command}") == lex(f"{command}   {command}")
 
 
 def test_other_backslashes_can_be_a_part_of_a_path_and_stay():
@@ -308,6 +370,21 @@ def test_a_script_of_many_commands_gives_a_limited_number_of_observations():
     assert counts[KIND_SCRIPT_NETWORK] == counts[KIND_SCRIPT_RUNS_EXTERNAL] == 100
     # What comes after them is still followed.
     assert counts[KIND_SCRIPT_SECRETS] == 1
+
+
+def test_many_commands_for_one_secret_do_not_hide_another():
+    script = "cat ~/.netrc\necho $NPM_TOKEN\n" * 200 + "cat ~/.pypirc\necho $VAULT_TOKEN\n"
+    observations = analyse_scripts(
+        {"scripts": {"install": "sh a.sh"}},
+        "{}",
+        "package/package.json",
+        "package",
+        {"package/a.sh": script},
+        False,
+    )
+    counts = Counter(o.detail for o in observations)
+    assert counts["netrc"] == counts["NPM_TOKEN"] == 100
+    assert counts["PyPI"] == counts["VAULT_TOKEN"] == 1
 
 
 # Options of node decide which code runs. Every command here was run with Node.

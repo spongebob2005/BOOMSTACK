@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from packaging.version import Version
@@ -17,19 +17,29 @@ from ..ecosystems.pypi.core_metadata import (
     metadata_findings,
     missing_metadata,
     read_core_metadata,
+    required_by,
 )
 from ..ecosystems.pypi.filenames import ArchiveType, archive_type, parse_file_name
-from ..ecosystems.pypi.history import package_history
-from ..ecosystems.pypi.index import PYPI, Project, fetch_project
+from ..ecosystems.pypi.history import first_wheel, package_history, version_before_this
+from ..ecosystems.pypi.index import PYPI, Project, fetch_metadata, fetch_project
+from ..ecosystems.pypi.manifest import dependencies_of, read_manifests
 from ..ecosystems.pypi.sdist import read_sdist
 from ..ecosystems.pypi.select import Resolution, resolve
 from ..ecosystems.pypi.spec import ProjectSpec, canonical_name, is_exact_version, is_valid_name
 from ..ecosystems.pypi.target import PythonTarget
 from ..ecosystems.pypi.wheel import read_wheel
 from ..installers.plan import PlannedPackage
-from ..models import ArchiveContents, PackageIdentity, PluginFinding, Severity
+from ..models import (
+    ArchiveContents,
+    EarlierVersion,
+    Manifests,
+    PackageHistory,
+    PackageIdentity,
+    PluginFinding,
+    Severity,
+)
 from .archive import MB, finding
-from .fetch import Fetcher, FetchTimedOut
+from .fetch import Fetcher, FetchError, FetchTimedOut
 from .integrity import sha256_sri, verify_sha256
 from .pipeline import (
     UNKNOWN,
@@ -137,7 +147,7 @@ def _acquire(
             described_as=_DESCRIBED_AS[found.kind],
             resolved=choice.explained,
             check=lambda data: verify_sha256(data, found.file.sha256),
-            read=lambda data: _read_release(data, choice, target, config, deadline),
+            read=lambda data: _read_release(data, choice, target, config, fetcher, deadline),
             findings=_index_findings(found),
         )
 
@@ -145,7 +155,12 @@ def _acquire(
 
 
 def _fetch(name: str, config: Config, fetcher: Fetcher) -> Project:
-    return fetch_project(name, fetcher=fetcher, max_bytes=config.limits.max_packument_mb * MB)
+    return fetch_project(
+        name,
+        fetcher=fetcher,
+        max_bytes=config.limits.max_packument_mb * MB,
+        max_parts=config.limits.max_packument_parts,
+    )
 
 
 def _scope(found: Resolution, chosen: str) -> str:
@@ -209,25 +224,58 @@ def _read_release(
     choice: _Choice,
     target: PythonTarget,
     config: Config,
+    fetcher: Fetcher,
     deadline: Deadline,
 ) -> Reading:
     found = choice.found
     contents, metadata = _read(data, archive_type(found.file.name), config, deadline)
     problems = metadata_findings(contents, metadata, found, target)
-    history = None
+    history, manifests = None, Manifests()
     try:
+        manifests = read_manifests(contents, metadata, found, deadline)
         history = package_history(choice.project, found, metadata, deadline)
+        earlier = _earlier_version(choice.project, history, config, fetcher, deadline)
+        history = replace(history, earlier=earlier)
     except OutOfTime:
-        problems.append(
-            finding(
-                "analysis.out_of_time",
-                Severity.INFO,  # not checked is not the same as risky; the scan is incomplete
-                "files",
-                "The time limit for the scan was reached before the project's history was read.",
-            )
-        )
+        problems.append(_out_of_time())
     build = (_BUILD_NOTE,) if found.kind == "sdist" else ()
-    return Reading(contents, tuple(problems), not problems, history, (*choice.notes, *build))
+    notes = (*choice.notes, *build)
+    return Reading(contents, tuple(problems), not problems, history, notes, manifests)
+
+
+def _earlier_version(
+    project: Project,
+    history: PackageHistory,
+    config: Config,
+    fetcher: Fetcher,
+    deadline: Deadline,
+) -> EarlierVersion | None:
+    """The index does not say what a version depends on, so this asks for one more small file.
+
+    Without it, the scan of this version is as complete as before. Raises ``OutOfTime``.
+    """
+    version = version_before_this(history)
+    if version is None:
+        return None
+    wheel = first_wheel(project, version)
+    if wheel is None:
+        return EarlierVersion(version, None, "files", "PyPI lists no metadata of a wheel for it")
+    source = f"files[{wheel.name}].core-metadata"
+    try:
+        text = fetch_metadata(wheel, fetcher=fetcher, max_bytes=config.limits.max_file_mb * MB)
+    except (FetchError, RegistryError) as exc:
+        return EarlierVersion(version, None, source, str(exc))
+    return EarlierVersion(version, dependencies_of(required_by(text), deadline), source)
+
+
+def _out_of_time() -> PluginFinding:
+    return finding(
+        "analysis.out_of_time",
+        Severity.INFO,  # not checked is not the same as risky; the scan is incomplete
+        "files",
+        "The time limit for the scan was reached before everything that is said about the project "
+        "was read.",
+    )
 
 
 def acquire_local_pypi(path: Path, config: Config, deadline: Deadline = NO_DEADLINE) -> Acquisition:
@@ -241,8 +289,13 @@ def acquire_local_pypi(path: Path, config: Config, deadline: Deadline = NO_DEADL
     def read(data: bytes) -> tuple[Reading, str, str]:
         contents, metadata = _read(data, file_type, config, deadline)
         problems = missing_metadata(contents) if metadata is None else []
+        manifests = Manifests()
+        try:
+            manifests = read_manifests(contents, metadata, None, deadline)
+        except OutOfTime:
+            problems.append(_out_of_time())
         notes = (_BUILD_NOTE,) if file_type.kind == "sdist" else ()
-        reading = Reading(contents, tuple(problems), not problems, notes=notes)
+        reading = Reading(contents, tuple(problems), not problems, notes=notes, manifests=manifests)
         return reading, *_claimed_identity(metadata)
 
     return acquire_file(path, "pip", config, read)

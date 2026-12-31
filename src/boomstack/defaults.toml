@@ -24,7 +24,12 @@ parallel_scans = 4
 # Network
 connect_timeout_s = 5
 read_timeout_s = 30         # the longest wait for the next bytes, not for the whole answer
-max_packument_mb = 64       # vite's full packument was 39 MB and next's 32 MB in Dec 2026
+# The index entry of a package, with all of its versions. renovate had 79 MB and @prisma/client 69 MB in
+# Dec 2026; reading the former took 2.5 s and 420 MB of memory.
+max_packument_mb = 128
+# What it can take to read depends more on how many values it has, and several are read at the same time.
+# This counts the characters { [ , and : in it. renovate had 5.4 million.
+max_packument_parts = 10_000_000
 # One download, held in memory. The wheel of torch for Windows had 126 MB in Dec 2026; those for
 # Linux with GPU libraries, up to 860 MB, stay out of reach.
 max_tarball_mb = 200
@@ -81,5 +86,7 @@ build_runs_hidden_code = 0.8
 startup_runs_hidden_code = 0.8
 build_or_startup_uses_network = 0.4
 build_names_startup_file = 0.4
+install_or_startup_sends_secrets = 0.8
+import_sends_secrets = 0.4
 encoded_eval_same_file = 0.6
 integrity_mismatch = 1.0

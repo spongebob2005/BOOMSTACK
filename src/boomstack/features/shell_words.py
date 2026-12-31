@@ -28,9 +28,10 @@ _QUOTED = r""""((?:[^"\\]|\\.)*+)"|'([^']*)'"""
 # A run of operators, or a word, in which quoted parts can stand anywhere. What is left is a quote
 # that is never closed.
 _PIECE_RE = re.compile(
-    rf"""[();<>|&]++|(?:(?:[^ \t\r\n"'();<>|&\\]|\\["' ]?)++|{_QUOTED})++|["']""", re.DOTALL
+    rf"""[();<>|&]++|\n|(?:(?:[^ \t\r\n"'();<>|&\\]|\\["' ]?)++|{_QUOTED})++|["']""", re.DOTALL
 )
 _QUOTED_PART_RE = re.compile(rf"""\\(["' ])|{_QUOTED}""", re.DOTALL)
+_CONTINUED_RE = re.compile(r"\\\r?\n")
 _ESCAPED_RE = re.compile(r"""\\(["$`\\])""")  # what a backslash changes in double quotes
 KEYWORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc"})
 _WRAPPERS = KEYWORDS | {"cross-env", "env", "sudo", "exec", "nohup", "time", "command", "builtin"}
@@ -38,6 +39,7 @@ _WRAPPERS |= {"nice", "call", "shx", "start"}
 _WRAPPER_VALUE_OPTIONS = frozenset({"-a", "-u", "-g", "-C", "-f", "-o"})
 _SET_VARIABLES = frozenset({"export", "set", "declare", "typeset", "local", "readonly", "setx"})
 _FOLDER_OPTIONS = frozenset({"--cwd", "--prefix", "--dir", "--chdir", "-C", "-workingdirectory"})
+_FOLDER_OPTIONS |= {"--directory"}
 _FOLDER_OPTIONS |= {"-wd", "--workspace", "-w"}
 # Their arguments are text, or files that they do not run.
 _RUN_NOTHING = frozenset(
@@ -107,20 +109,26 @@ class Segment:
 
 
 def lex(command: str) -> list[str]:
-    """Split a command as a shell does: into words, without their quotes, and operators.
+    """Split a command as a shell does: into words, without their quotes, and operators. The end of
+    a line is a ";".
 
     Backslashes stay literal: Windows paths use them, and continuation lines are joined before
     this. ``shlex`` can be set up to give the same pieces, but it reads one character at a time
     and needs half a minute for a script line of 1 MB.
     """
     pieces: list[str] = []
+    if "\n" in command:
+        command = _CONTINUED_RE.sub(" ", command)
     for match in _PIECE_RE.finditer(command):
         piece = match.group()
+        if piece == "\n":
+            pieces.append(";")
+            continue
         if '"' in piece or "'" in piece or "\\ " in piece:
             if piece in ('"', "'"):  # unbalanced: split on whitespace and operators instead
                 return [
-                    word.replace('"', "").replace("'", "")
-                    for word in re.findall(r"[;&|()<>]+|[^\s;&|()<>]+", command)
+                    word.replace('"', "").replace("'", "").replace("\n", ";")
+                    for word in re.findall(r"[;&|()<>]+|\n|[^\s;&|()<>]+", command)
                 ]
             piece = _unquoted(piece)
         pieces.append(piece)

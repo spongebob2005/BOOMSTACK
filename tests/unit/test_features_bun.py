@@ -3,7 +3,9 @@
 import pytest
 
 from boomstack.features.js_ast import analyse_js
+from boomstack.features.known_places import KEYCHAIN
 from boomstack.features.schema import (
+    KIND_CREDENTIALS,
     KIND_DYNAMIC_FUNCTION,
     KIND_DYNAMIC_NAME,
     KIND_ENV,
@@ -44,7 +46,10 @@ def seen(source, name="a.js", for_bun=True, **options):
         ("Bun.gunzipSync(x)", {(KIND_MODULE, "zlib")}),
         ("Bun.env.TOKEN", {(KIND_ENV, "")}),
         ("import.meta.env.TOKEN", {(KIND_ENV, "")}),
-        ("Bun.secrets.get({})", {(KIND_SENSITIVE_PATH, "Bun.secrets")}),
+        (
+            "Bun.secrets.get({})",
+            {(KIND_SENSITIVE_PATH, "Bun.secrets"), (KIND_CREDENTIALS, KEYCHAIN)},
+        ),
         ("Bun.plugin({})", {(KIND_DYNAMIC_FUNCTION, "Bun.plugin")}),
         ("new ShadowRealm().evaluate(x)", {(KIND_DYNAMIC_FUNCTION, "ShadowRealm")}),
         # Nothing worth a note.
@@ -181,6 +186,12 @@ def test_they_only_count_in_a_scan_for_bun(source):
     assert seen(source, for_bun=False) == set()
     assert seen(source, use_tree=False) != set()
     assert seen(source, use_tree=False, for_bun=False) == set()
+
+
+@pytest.mark.parametrize("use_tree", [True, False])
+def test_the_passwords_of_the_system_are_logins(use_tree):
+    found = seen("await Bun.secrets.get({})", use_tree=use_tree)
+    assert found == {(KIND_SENSITIVE_PATH, "Bun.secrets"), (KIND_CREDENTIALS, KEYCHAIN)}
 
 
 @pytest.mark.parametrize("call", ["Bun.$", "$"])

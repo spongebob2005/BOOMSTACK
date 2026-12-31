@@ -5,7 +5,8 @@ called. Three moments are told apart, because code that nobody has to call reach
 
 - installation: what a source distribution makes pip run to build it (``in_script``);
 - every start of Python: ``.pth`` and ``.start`` files, ``sitecustomize`` (``at_start``);
-- loading a file: what is outside of functions, and the functions that this calls (``at_import``).
+- loading a file: what is outside of functions, and the functions that this calls (``at_import``,
+  and ``called_at_import`` for those it plainly calls).
 
 What has none of these marks runs when something calls it, as far as the code shows. Code that runs
 by itself but cannot be read, such as compiled Python, is reported.
@@ -44,6 +45,7 @@ from .schema import (
     KIND_PY_BUILD_DOWNLOAD,
     KIND_PY_COMPILED,
     KIND_PY_COMPILED_COPY,
+    KIND_PY_NAME,
     KIND_PY_OTHER_BUILD,
     KIND_PY_PAYLOAD,
     KIND_PY_REPOSITORY,
@@ -528,6 +530,7 @@ class _Package:
                 ("in_script", reach.run(self._loaded)),
                 ("at_start", reach.run(self._startup, by_framework=True)),
                 ("at_import", reach.on_import()),
+                ("called_at_import", reach.called_on_import()),
             ]
         except OutOfTime:
             self.unfinished |= {source.analysis.path for source in sources}
@@ -597,14 +600,20 @@ class _Package:
                 self._extra += self._unread_from(source, mark)
         if "in_script" in marks:
             self._tools += self._tools_started_by(source, marks["in_script"])
+        idle = analysis.only_name
+        makes_client = analysis.makes_client
+        if makes_client and not analysis.can_use_client(marks.get("called_at_import", ())):
+            idle |= makes_client
         marked = []
         for found in analysis.observations:
             block = outline.block_of(max(found.line - 1, 0))
             # Something that is not shown may run by itself, so what is shown stands for it.
             runs = {
-                mark: block in blocks or (analysis.is_cut and mark != "at_import")
+                mark: block in blocks or (analysis.is_cut and mark in ("in_script", "at_start"))
                 for mark, blocks in marks.items()
             }
+            if found.kind == KIND_PY_NAME and found.line - 1 in idle:
+                runs["called_at_import"] = False
             marked.append(replace(found, line=source.line or found.line, **runs))
         analysis.observations = marked
 

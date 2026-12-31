@@ -33,6 +33,7 @@ class CoreMetadata:
     versions: tuple[str, ...]
     requires_python: tuple[str, ...]
     project_urls: tuple[tuple[str, str], ...]  # label and address
+    requires_dist: tuple[str, ...] = ()
 
 
 def read_core_metadata(
@@ -62,7 +63,13 @@ def read_core_metadata(
         requires_python=values("Requires-Python"),
         # Old tools wrote "UNKNOWN" for a field that was left empty.
         project_urls=tuple(pair for pair in addresses if pair[1] not in ("", "UNKNOWN")),
+        requires_dist=values("Requires-Dist"),
     )
+
+
+def required_by(metadata: str) -> tuple[str, ...]:
+    """The ``Requires-Dist`` lines of a METADATA that is not in an archive."""
+    return tuple(map(str, HeaderParser().parsestr(metadata).get_all("Requires-Dist", [])))
 
 
 def _wheel_metadata_path(contents: ArchiveContents) -> str:

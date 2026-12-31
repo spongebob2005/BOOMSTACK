@@ -133,10 +133,33 @@ class Timestamp:
 
 
 @dataclass(frozen=True, slots=True)
+class Dependency:
+    """Something else that is installed with a package, or that it can ask for."""
+
+    name: str  # in the form in which the ecosystem compares names
+    wanted: str  # versions or an address, in one spelling for all that mean the same
+    # "optional" may fail to install, "peer" is shared with whoever uses the package, and "extra"
+    # is only installed if somebody asks for that extra.
+    kind: Literal["required", "optional", "peer", "extra"] = "required"
+
+
+@dataclass(frozen=True, slots=True)
 class Release:
     version: str
     published: Timestamp | None = None
     publisher: str | None = None  # the account that published it
+    # Whether the registry has a signed record of how it was built. That is not checked here.
+    build_record: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EarlierVersion:
+    """The version that the scanned one can be compared with."""
+
+    version: str
+    dependencies: tuple[Dependency, ...] | None  # None if they are not known, see ``problem``
+    source: str  # where they are listed, for evidence
+    problem: str = ""  # why they are not known
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +172,7 @@ class HistorySource:
     publisher: str
     maintainers: str
     repository: str
+    build_record: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +190,44 @@ class PackageHistory:
     publisher_is_maintainer: bool | None
     has_repository: bool | None
     source: HistorySource
+    earlier: EarlierVersion | None = None  # None if there is none
+
+
+@dataclass(frozen=True, slots=True)
+class Manifest:
+    """What one document says about a version, in the same terms for every ecosystem.
+
+    Tools rewrite some fields when they publish a package. These have one form here, so that two
+    documents that mean the same are equal. None means that this kind of document does not say.
+    """
+
+    source: str  # where the document is, for evidence
+    name: str | None = None
+    version: str | None = None
+    dependencies: tuple[Dependency, ...] | None = None
+    install_scripts: Mapping[str, str] | None = None  # by the event at which each one runs
+    commands: Mapping[str, str] | None = None  # the file that each one runs, by name
+    settings: Mapping[str, str] | None = None  # that install scripts can ask for
+    sha256: str | None = None  # of the document that installers read
+    # Whether it says that the package has a lockfile for its own dependencies.
+    brings_lockfile: bool | None = None
+    # Whether a build, which a scan does not run, decides what the dependencies are in the end.
+    is_before_build: bool = False
+
+    def __post_init__(self) -> None:
+        for name in ("install_scripts", "commands", "settings"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _frozen_mapping(value))
+
+
+@dataclass(frozen=True, slots=True)
+class Manifests:
+    """The documents that describe the scanned version. Nothing makes them agree."""
+
+    listed: Manifest | None = None  # in the index; None for a local file
+    # In the file. If there are several, an installer keeps the last one, or uses parts of each.
+    packaged: tuple[Manifest, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,11 +291,22 @@ class ArchiveFile:
 
 
 @dataclass(frozen=True, slots=True)
+class FileList:
+    """How the files of a package fit the list of them that comes with it."""
+
+    source: str  # where the list is, for evidence
+    altered: tuple[str, ...] = ()  # files with other contents than the list says
+    unlisted: tuple[str, ...] = ()  # files for which the list has no hash that counts
+    missing: tuple[str, ...] = ()  # names in the list that the package has no file for
+
+
+@dataclass(frozen=True, slots=True)
 class ArchiveContents:
     root: str  # the folder that all files lie in, usually "package"; "" if there is none
     files: tuple[ArchiveFile, ...]
     findings: tuple[PluginFinding, ...] = ()  # problems met while reading the archive
     complete: bool = True  # False if a cap stopped reading before the end
+    file_list: FileList | None = None  # None if this format has none, or it could not be compared
 
     def get(self, path: str) -> ArchiveFile | None:
         """Return the entry for ``path``; if it repeats, the last one, which extraction keeps."""

@@ -11,7 +11,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11+">
-  <img src="https://img.shields.io/badge/version-0.2.0-0B1220" alt="Version 0.2.0">
+  <img src="https://img.shields.io/badge/version-0.3.0-0B1220" alt="Version 0.3.0">
   <img src="https://img.shields.io/badge/status-prototype-FF5A1F" alt="Status: prototype">
   <img src="https://img.shields.io/badge/CLI-Click-4B5563" alt="CLI built with Click">
   <a href="https://www.npmjs.com/"><img src="https://img.shields.io/badge/npm-supported-CB3837?logo=npm&amp;logoColor=white" alt="npm supported"></a>
@@ -46,26 +46,47 @@ allowed stops the whole install.
 **Important:** in an [evaluation](docs/evaluation.md) on real packages, BoomStack warned about or
 blocked 63% of the malicious test packages (95% margin: 57% to 68%), and 1.1% of the harmless ones
 (0% to 2%). These results do not establish reliable detection: the risk weights and thresholds are
-still set by hand. `scan` looks at one package, `install` at every package that it would add. Treat a
+still set by hand. The evaluation is from 26 December 2026, before the checks for secrets, new dependencies,
+build records and `RECORD` were added. `scan` looks at one package, `install` at every package that it would add. Treat a
 decision as a strong hint, not a guarantee.
 
 | Capability | Status |
 | --- | --- |
-| npm package scan with Allow / Warn / Block | Available |
+| npm package scan with Allow / Warn / Block | Available; [known false alarms](docs/real-packages.md#npm) |
 | Known-malicious lookup in OSV for the exact version, before download | Available; a cached answer is used when OSV cannot be reached |
+| Check that the package file and its entry in the registry name the same dependencies, install scripts and commands | Available for npm and Bun; for PyPI, that a wheel has the metadata that PyPI shows |
+| Check every file of a wheel against `RECORD`, the list of files that it comes with | Available; pip and PyPI do not compare the hashes. npm packages have no such list |
+| Flag code that names logins, tokens, start-up files or AI assistant settings and can use the network | Available; logins in code that runs at the installation are blocked, and in Python code that runs at its import they are a warning. It goes by what the code names, not by what it sends |
+| Compare a version with the one before: new dependencies, and a signed build record that is missing now | Available; the signature of a record is not checked |
 | Typosquatting check against 430 popular npm names and 597 popular PyPI names | Available |
 | Install gate for npm (every package scanned, scripts disabled, pinned by hash) | Available |
 | Scan (`--pm bun`) and install gate for Bun, the same as for npm | Available; also reads the TypeScript and JSX files in a package, which Bun runs |
 | Local audit log | Available |
-| [Fixture benchmark](docs/benchmark.md) (decision and scan time per handmade test package) | Available; a small fixture set, not an evaluation |
+| [Fixture benchmark](docs/benchmark.md) for npm, Bun and pip (decision and scan time per handmade test package) | Available; a small fixture set, not an evaluation |
 | [Evaluation](docs/evaluation.md) on 2,317 real packages, malicious and harmless | Available; the thresholds in use are not calibrated yet |
-| PyPI package scan (`--pm pip`) with Allow / Warn / Block | Available; [known false alarms](docs/real-packages.md) |
+| PyPI package scan (`--pm pip`) with Allow / Warn / Block | Available; [known false alarms](docs/real-packages.md#pypi) |
 | Install gate for pip (every package scanned, only wheels, pinned by sha256) | Available; [some popular packages get a Warn](docs/real-packages.md#installs-with-everything-they-add) |
 | Dependency (transitive) scanning | Available for installs with npm, Bun and pip |
 | [Gateway that guards calls to AI services](docs/shadow-ai.md) (`ai serve`, `ai check`) | Available for OpenAI-style and Anthropic-style chat calls |
 | Shadow AI audit of network logs (`ai audit`) | Available |
 | [Dashboard](docs/dashboard.md) for the activity of several machines (`dashboard send`) | Available; a server of your own with Node.js and MongoDB |
 | [Plugins of your own](docs/plugins.md) (`plugin add`) | Available; one Python file, run in a process of its own but not in a sandbox |
+
+### What it does not see
+
+- **Code is read, never run.** Most checks go by what the code names. An address, a path or a command that is
+  only put together while the code runs is not found, and machine code is not analysed.
+- **What is harmless and what is not can look the same.** A tool for uploads reads the same login as a thief.
+  In code that somebody has to call, such things are in the report, but most of them do not lead to a warning.
+- **Code that runs when a package is loaded** is only told apart from other code in Python. A JavaScript
+  package that steals something as soon as it is loaded, without an install script, can be allowed.
+- **A secret in one file and the network in another** are only connected in code that runs by itself.
+- **Destruction is not a finding.** The checks look for stolen secrets, hidden or downloaded code and changed
+  start-up files. An install script that only deletes files gets no warning for that.
+- **Harmless packages can be stopped.** A few popular ones, such as `nx` and `netlify-cli`, are blocked, and
+  packages with very much code get an incomplete scan. [Real packages](docs/real-packages.md) lists those that
+  are known.
+- **A build record counts by being there.** Its signature is not checked.
 
 ## Tutorial
 
@@ -366,7 +387,7 @@ echo "Mail asha.rao@college.example, password: hunter2xyz" | boomstack ai check 
 | `boomstack install pip ... --python PATH` | Install into that Python or virtual environment, not into the active one |
 | `--policy FILE` / `--config FILE` | Use your own policy or override the defaults in `src/boomstack/defaults.toml` |
 | `boomstack plugin list` | List the plugins every scan runs, built-in and added |
-| `boomstack plugin add <file.py> [--mandatory] [--yes]` | Add [a check of your own](docs/plugins.md) to every scan |
+| `boomstack plugin add <file.py> [--mandatory\|--optional] [--yes]` | Add [a check of your own](docs/plugins.md) to every scan |
 | `boomstack plugin remove <id>` | Take out a plugin that was added |
 | `boomstack ai serve [--port N]` | Run the local gateway that checks and guards AI calls |
 | `boomstack ai check <file> [--service ID] [--json]` | Show what the gateway would do with a call, without sending it ([exit codes](docs/shadow-ai.md#exit-codes)) |
@@ -419,9 +440,10 @@ folder, against a package index that the test serves itself; those for npm are
 skipped if there is none. Every test package is handmade and harmless
 (`tests/fixtures/`).
 
-`python -m tools.benchmark` scans every fixture and `express@5.2.1` five times
-each and rewrites [docs/benchmark.md](docs/benchmark.md) with the decisions and
-scan times it measured (`--offline` leaves out express and needs no network).
+`python -m tools.benchmark` scans every fixture, `express@5.2.1` and
+`requests==2.34.2` five times each and rewrites [docs/benchmark.md](docs/benchmark.md)
+with the decisions and scan times it measured (`--offline` leaves out the two real
+packages and needs no network).
 `python -m tools.ai_benchmark` does the same for the AI checks and rewrites
 [docs/ai-benchmark.md](docs/ai-benchmark.md); it needs no network.
 

@@ -58,6 +58,7 @@ def last_line(source):
         "from urllib.request import urlopen as o\nd = o('u')\nexec(d.read())",
         "from six.moves import urllib\nd = urllib.request.urlopen('u').read()\nexec(d)",
         "from requests import get\nr = get('u')\nexec(r.text)",
+        "from requests import *\nexec(get('u').text)",
         "import requests\ns = requests.Session()\nr = s.get('u')\nexec(r.text)",
         "import requests\ndef g(u):\n    return requests.get(u).text\nexec(g('u'))",
         "import requests\ndef g(u):\n    yield requests.get(u).text\nfor x in g('u'):\n    exec(x)",
@@ -85,6 +86,15 @@ def last_line(source):
         f"{GET}import subprocess\nsubprocess.run([r.text, '-v'])",
         f"{GET}import subprocess\nsubprocess.run(['sh'], input=r.content)",
         f"{GET}import subprocess\nsubprocess.run(args=r.text.strip(), shell=True)",
+        f"{GET}from subprocess import run\nrun(r.text, shell=True)",
+        f"{GET}from subprocess import call as c\nc(r.text, shell=True)",
+        f"{GET}from subprocess import *\nrun(r.text, shell=True)",
+        f"{GET}import subprocess\nf = subprocess.run\nf(r.text, shell=True)",
+        # A helper for texts gives what it is given, and its name can stand for something else.
+        f"{GET}from requests.compat import unquote\nexec(unquote(r.text))",
+        f"{GET}exec(r.quote)",
+        "import requests\nrequests.quote = requests.get\nexec(requests.quote('u').text)",
+        "from requests import get as quote\nexec(quote('u').text)",
     ],
 )
 def test_code_from_the_network_is_found_where_it_runs(source):
@@ -111,7 +121,22 @@ def test_code_from_the_network_is_found_where_it_runs(source):
         f"{GET}import subprocess\nsubprocess.run(['git', 'tag', r.json()['v']])",
         f"{GET}import subprocess\nx = unpack(r.content)\nsubprocess.run([x, '--version'])",
         f"{GET}import webbrowser\nwebbrowser.open(r.json()['v'])",
+        # A library for the network also has helpers that reach nobody.
+        (
+            "import subprocess\nfrom botocore.compat import compat_shell_split\n"
+            "subprocess.run(compat_shell_split(command))"
+        ),
+        (
+            "import subprocess\nfrom requests.compat import quote\n"
+            "subprocess.run('git log ' + quote(name), shell=True)"
+        ),
         f"{GET}import subprocess\nsubprocess.run()\nexec()",
+        # Names are not told apart by function, so what a class is made from says too little.
+        (
+            "import requests, subprocess\nclass S(requests.Session): pass\n"
+            "def f():\n    out = S().get('u')\n    return out.text\n"
+            "def g(out):\n    subprocess.run([out, 'get'])"
+        ),
     ],
 )
 def test_other_uses_of_the_network_are_not_taken_for_it(source):

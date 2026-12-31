@@ -35,7 +35,7 @@ from typing import Any
 from ..config import Limits
 from ..deadline import NO_DEADLINE, Deadline, OutOfTime
 from ..ecosystems.npm.spec import is_valid_name
-from ..models import ArchiveContents, Evidence, FeatureSet, FeatureValue
+from ..models import ArchiveContents, Evidence, FeatureSet, FeatureValue, Manifest
 from ..untrusted import parse_json
 from .entry_points import entry_points
 from .extraction import Extraction
@@ -80,7 +80,7 @@ from .schema import (
     PROCESS_MODULES,
     Observation,
 )
-from .scripts import analyse_scripts
+from .scripts import INSTALL_HOOKS, Follower, follow_scripts
 
 JS_SUFFIXES = (".js", ".cjs", ".mjs")
 _BUN_SUFFIXES = (*JS_SUFFIXES, ".ts", ".tsx", ".mts", ".cts", ".jsx")
@@ -100,6 +100,8 @@ class _Manifest:
     path: str
     package_root: str
     observations: list[Observation] = field(default_factory=list)
+    from_index: bool = False
+    follower: Follower | None = None
 
 
 def extract(
@@ -108,7 +110,10 @@ def extract(
     deadline: Deadline = NO_DEADLINE,
     *,
     for_bun: bool = False,
+    only_in_index: Manifest | None = None,
 ) -> Extraction:
+    """``only_in_index`` has what the registry's entry says about scripts and commands, as far as
+    the file does not say the same."""
     root = contents.root
     manifests: list[_Manifest] = []
     unread_manifests: set[str] = set()
@@ -138,32 +143,55 @@ def extract(
         for_bun=for_bun,
     )
 
+    in_index: Mapping[str, Any] = {}
+    if only_in_index is not None:
+        in_index = _fields_of(only_in_index)
+        if only_in_index.install_scripts:
+            manifests.append(_as_in_index(own[-1] if own else {}, only_in_index, root))
+
     unfinished: set[str] = set()
     for item in sorted(manifests, key=lambda m: m.package_root != root):
         has_gyp = files.lookup(f"{item.package_root}/binding.gyp") is not None
-        item.observations = analyse_scripts(
-            item.content, item.text, item.path, item.package_root, files, has_gyp, deadline
+        has_gyp = has_gyp and not item.from_index  # the package.json says it already
+        item.follower = follow_scripts(
+            item.content,
+            item.text,
+            item.path,
+            item.package_root,
+            files,
+            has_gyp,
+            deadline,
+            in_index if item.package_root == root else {},
         )
+        item.observations = item.follower.observations
+        if item.from_index:
+            item.observations = [
+                replace(o, from_index=o.path == item.path) for o in item.observations
+            ]
         if deadline.expired:
             unfinished.add(item.path)
     script_observations = [o for item in manifests for o in item.observations]
-    for_bun = files.for_bun
 
     graph = _CodeGraph(files, limits.max_file_mb * 1024 * 1024, deadline)
     # Every file with the extension of code is analysed, and so is any other file a hook runs with
     # node: node runs it as JavaScript whatever its extension. A .js file with executable magic
     # bytes is still analysed as text; the archive reader reports the disguise separately.
-    hooked = {
-        files.spelled(installed_path(root, o.path))
-        for o in script_observations
-        if o.kind == KIND_SCRIPT_RUNS_JS
-    }
+    hooked = _run_by_node(script_observations, files)
+    graph.follow(sorted(hooked), at_install=True)
+    # They can start other files of the package, which are then install-time code too.
+    followed: set[str] = set()
+    while new := graph.reachable(hooked)[0] - followed:
+        followed |= new
+        started = _started_by(sorted(new), graph, manifests)
+        script_observations += started
+        hooked |= _run_by_node(started, files)
+        graph.follow(sorted(hooked), at_install=True)
+    for_bun = files.for_bun
     code_files = dict.fromkeys(
         files.spelled(installed_path(root, entry.path))
         for entry in contents.files
         if entry.kind == "file" and "/" in entry.path and _is_code_name(entry.path, for_bun)
     )
-    graph.follow(sorted(hooked))
     for item in manifests:
         try:
             graph.follow(sorted(entry_points(item.content, item.package_root, files, deadline)))
@@ -216,8 +244,64 @@ def extract(
     )
 
 
-def extract_for_bun(contents: ArchiveContents, limits: Limits, deadline: Deadline) -> Extraction:
-    return extract(contents, limits, deadline, for_bun=True)
+def extract_for_bun(
+    contents: ArchiveContents,
+    limits: Limits,
+    deadline: Deadline,
+    *,
+    only_in_index: Manifest | None = None,
+) -> Extraction:
+    return extract(contents, limits, deadline, for_bun=True, only_in_index=only_in_index)
+
+
+def _as_in_index(own: Mapping[str, Any], listed: Manifest, root: str) -> _Manifest:
+    """The package.json with the install scripts of the registry's entry instead of its own.
+
+    npm runs those if the entry has any. They can use other scripts and files of the package.
+    """
+    scripts = own.get("scripts")
+    others = scripts.items() if isinstance(scripts, dict) else ()
+    kept = {name: script for name, script in others if name not in INSTALL_HOOKS}
+    content = {**own, "scripts": {**kept, **(listed.install_scripts or {})}}
+    return _Manifest(content, "", listed.source, root, from_index=True)
+
+
+def _fields_of(listed: Manifest) -> Mapping[str, Any]:
+    """What scripts can use of ``listed``, as a package.json says it."""
+    commands = (listed.commands or {}).items()
+    folders = [target for name, target in commands if name.endswith("/*")]  # all files in it
+    return {
+        "bin": {name: target for name, target in commands if not name.endswith("/*")},
+        "directories": {"bin": folders[0]} if folders else {},
+        "config": dict(listed.settings or {}),
+    }
+
+
+def _run_by_node(observations: Iterable[Observation], files: PackageFiles) -> set[str]:
+    return {
+        files.spelled(installed_path(files.root, o.path))
+        for o in observations
+        if o.kind == KIND_SCRIPT_RUNS_JS
+    }
+
+
+def _started_by(
+    paths: Iterable[str], graph: _CodeGraph, manifests: Iterable[_Manifest]
+) -> list[Observation]:
+    """What the commands show that install-time code starts."""
+    # The one with the longest path is that of the package which the file belongs to.
+    by_folder = sorted(manifests, key=lambda item: len(item.package_root), reverse=True)
+    found: list[Observation] = []
+    for path in paths:
+        follower = next(
+            (i.follower for i in by_folder if path.startswith(f"{i.package_root}/") and i.follower),
+            None,
+        )
+        for analysis in graph.analyses([path], only=True) if follower else ():
+            before = len(follower.observations)
+            follower.started_by_file(analysis, path)
+            found += follower.observations[before:]
+    return found
 
 
 def _is_code_name(path: str, for_bun: bool) -> bool:
@@ -260,23 +344,26 @@ class _CodeGraph:
         self._edges: dict[str, set[str]] = {}
         self._outside: dict[str, dict[str, None]] = {}  # files loaded from outside the package
 
-    def follow(self, paths: Iterable[str]) -> None:
-        """Analyse the files, and everything they load in turn, except what already is."""
+    def follow(self, paths: Iterable[str], *, at_install: bool = False) -> None:
+        """Analyse the files, and everything they load in turn, except what already is.
+
+        ``at_install`` is for code that runs then: the commands that it starts are collected.
+        """
         pending = list(paths)[::-1]
         while pending:
             path = pending.pop()
             if path in self._edges:
                 continue
-            self._analyse(path)
+            self._analyse(path, at_install)
             targets = self._edges[path] = self._loaded_by(path)
             pending.extend(t for t in targets if t not in self._edges)
 
-    def analyses(self, first: Iterable[str]) -> list[FileAnalysis]:
+    def analyses(self, first: Iterable[str], *, only: bool = False) -> list[FileAnalysis]:
         """The results for the paths in ``first``, then the others by name."""
-        ordered = dict.fromkeys([*first, *sorted(self._by_path)])
+        ordered = dict.fromkeys([*first, *(() if only else sorted(self._by_path))])
         return [analysis for path in ordered for analysis in self._by_path.get(path, ())]
 
-    def _analyse(self, path: str) -> None:
+    def _analyse(self, path: str, with_commands: bool) -> None:
         found = self._by_path[path] = []
         for copy in self.files.copies(path):
             if not copy.runnable:
@@ -296,6 +383,7 @@ class _CodeGraph:
                     use_tree=len(source.encode("utf-8", "replace")) <= self.max_tree_bytes,
                     deadline=self.deadline,
                     for_bun=self.files.for_bun,
+                    with_commands=with_commands,
                 )
             )
             if self.deadline.expired:

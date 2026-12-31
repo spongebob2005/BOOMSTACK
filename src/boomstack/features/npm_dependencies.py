@@ -27,7 +27,8 @@ _REPOSITORY_RE = re.compile(
     r"|(?![.~/@])[\w.-]+/[\w.-]+(?:#|\Z)",
     re.IGNORECASE,
 )
-_PASSWORD_RE = re.compile(rf"\A([\w+]*+:[/\\]*){_USER}")
+# "npm:other@1" is another package, and what stands before the "@" is its name.
+_PASSWORD_RE = re.compile(rf"\A((?!npm:)[\w+]*+:[/\\]*){_USER}", re.IGNORECASE)
 _MAX_LISTED = 50  # of each kind, so that many of one cannot hide the other
 _MAX_EXCERPT = 200
 
@@ -41,19 +42,23 @@ def dependency_addresses(
         if not isinstance(wanted, dict):
             continue
         for name, version in wanted.items():
-            kind = _kind(version)
+            kind = address_kind(version)
             if kind is None:
                 continue
             listed[kind] += 1
             if listed[kind] > _MAX_LISTED:
                 continue
-            shown = _PASSWORD_RE.sub(r"\1***@", version.strip())
-            excerpt = f"{name}: {shown}"[:_MAX_EXCERPT]
+            excerpt = f"{name}: {without_password(version.strip())}"[:_MAX_EXCERPT]
             line = _line_of(text, section, name)
             yield Observation(kind, path, line, excerpt, detail=name, capability=None)
 
 
-def _kind(version: object) -> str | None:
+def without_password(address: str) -> str:
+    return _PASSWORD_RE.sub(r"\1***@", address)
+
+
+def address_kind(version: object) -> str | None:
+    """None if it is not an address, but for example a range of versions."""
     if not isinstance(version, str):
         return None
     version = version.strip()

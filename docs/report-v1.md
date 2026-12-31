@@ -191,7 +191,7 @@ Suggested page mapping: Verdict badge (`decision.effective_action`) + score gaug
 marks labelled "placeholder"); pipeline from `stages[]`; findings table from `findings[]` (severity,
 signal, location, explanation, excerpt in monospace as text); "Not checked" panel from `limitations[]`.
 
-## Implementation notes (version 0.2.0)
+## Implementation notes (version 0.3.0)
 
 `boomstack scan` and `boomstack install` write reports. How they fill the contract where the
 text above leaves a choice:
@@ -219,8 +219,9 @@ text above leaves a choice:
 - **Scans for Bun.** With `package_manager: "bun"` the TypeScript and JSX files of a package are analysed as well
   (not `.d.ts`, unless something loads one). What only Bun has counts like its counterpart in Node: `Bun.spawn` is
   `exec.child_process`, `Bun.env` is `env.read`, `Bun.plugin` is `code.dynamic_eval`, and `Bun.secrets`, which reads
-  the passwords that the system keeps, is `fs.sensitive_path`. If code hands on all of `Bun`, for example to a
-  function, that counts as `exec.child_process`, because it does not show which parts are used.
+  the passwords that the system keeps, is `fs.sensitive_path` and a login for `secrets.credentials`. If code hands on
+  all of `Bun`, for example to a function, that counts as `exec.child_process`, because it does not show which parts
+  are used.
 - **Installs with pip.** `install pip` scans every package that pip would add (6.10). `argv` has the options
   that pip is given, with `pip` as the program name in a dry run. In an install, `argv[0]` is the full path of
   the Python whose pip ran; the code that BoomStack starts pip with is left out. The files it installs are in
@@ -239,7 +240,7 @@ text above leaves a choice:
   An `integrity` string in which any token of a supported algorithm is malformed is not verified at
   all (`integrity_verified: false`): a sha1 in the same string cannot stand in for the broken one.
 - **Additive field `findings[].group`.** The risk engine counts one finding per *group*: the signal
-  family, except that `exec`, `net`, `env`, `fs` and `os` form one `capability` group.
+  family, except that `exec`, `net`, `env`, `fs`, `os`, `secrets` and `persist` form one `capability` group.
   `counted` and the keys of `risk.family_scores` follow the group.
 - **`in_script`** is true for every `hooks.*` finding (a hook runs at install by definition), and for
   other findings about code that a hook contains, runs or reaches through local requires. For a Python
@@ -281,7 +282,8 @@ text above leaves a choice:
   Python it was chosen for. Additional findings, all info and not scored unless noted: `release.yanked`
   (withdrawn from PyPI), `manifest.identity_mismatch` (high: the file names another project or version),
   `manifest.python_unsupported` (the file asks for another Python than the index says), `manifest.missing`
-  (no metadata; high if pip could not install the file at all) and `archive.unsupported` (a format that is
+  (no metadata; high if pip could not install the file at all), `manifest.invalid` (high: metadata that pip
+  refuses, because it is not UTF-8) and `archive.unsupported` (a format that is
   not read). All but the first leave the scan incomplete.
 - **What runs in a Python package.** `hooks.*` findings are about the build: `hooks.runs_python` (info, since
   nearly every source distribution has a `setup.py`), `hooks.runs_native` (medium),
@@ -323,13 +325,65 @@ text above leaves a choice:
   that they warn on their own and block in an install script or a build. `net.capture_address`: an address
   that collects whatever is sent to it (`webhook.site/…`, `….oastify.com`, a complete Discord or Slack webhook, the
   token of a Telegram bot). `exec.remote_shell`: a command such as `bash -i >& /dev/tcp/…` or `nc … -e /bin/sh`,
-  or JavaScript that gives a shell its input from a socket. `exec.hidden_command`: PowerShell without a window or
-  with an encoded command. `code.received_code` (npm only): `eval` or `Function` with a part of some data, such
+  or JavaScript that gives a shell its input from a socket (the output of another program, as in
+  `a.stdout.pipe(b.stdin)`, does not count, unless the file can put something else in its place).
+  `exec.hidden_command`: PowerShell without a window or with an encoded command. `code.received_code` (npm only): `eval` or `Function` with a part of some data, such
   as `eval(response.data)`. The first three are searched for in strings and install scripts, not in comments. An
   address or a command that the code puts together while it runs is not found.
-- **Dependencies from an address (npm).** `deps.remote_address` (high) is an entry of `dependencies` or
-  `optionalDependencies` that is any place on the web, and `deps.repository_address` (medium) one in a source
-  repository. Nothing at the address is fetched or analysed. A user name or password in it is shown as `***`.
+- **Inline code in an install script.** `hooks.inline_eval` (high) is code in the command itself, such as
+  `node -e "..."`. A command that only loads a file of the package, `node -e "require('./x')"`, also inside
+  `try {} catch {}`, counts as running that file (`hooks.runs_js`), which is analysed like any other.
+- **Places that thieves look into.** `fs.sensitive_path` (low, high if the code runs by itself) and
+  `hooks.sensitive_path` (high) are about code that names a place where logins or keys are kept, such as
+  `~/.aws/credentials`, a file that a shell or the system runs without being asked, such as `.bashrc`, or the settings
+  of an AI assistant, such as `CLAUDE.md`. A path is also recognised if the code joins it from constant parts, as in
+  `path.join(home, ".aws", "credentials")`. `.env` files are not among them, because very many programs read their own.
+- **Secrets that can leave the machine.** The signals of `secret-exfiltration` need two things in the same file:
+  something worth stealing or changing, and a use of the network. They say what code names, not that it sends a secret.
+
+  | Signal | What the file names | When used | Runs by itself |
+  |---|---|---|---|
+  | `secrets.credentials` | a place where logins or keys are kept | low | high, blocks |
+  | `secrets.all_variables` | all environment variables at once | low | high, blocks |
+  | `secrets.several_services` | logins or tokens of three or more services | medium | high, blocks |
+  | `secrets.token_variable` | a variable such as `GITHUB_TOKEN` | info | medium |
+  | `persist.autostart` | what a shell, the system or a tool runs without being asked | low | high |
+  | `persist.agent_settings` | what tells an AI assistant what to do | low | high |
+
+  "Blocks" is the rule `install_or_startup_sends_secrets`. An install script counts together with each file that it
+  runs, because it can hand on what it has read. If code that runs by itself has the secret in one file and the network
+  in another, that is `secrets.spread` (medium), which does not block: a large tool has both somewhere. The same goes
+  for Python code that only loads a module such as `socket`, or takes an error, a constant or a type from it. For code
+  that somebody has to call, different files are not connected at all.
+
+  `secrets.at_import` (medium, Python only) is about files that do one of the first three as soon as they are
+  imported. The rule `import_sends_secrets` turns it into a warning, not a block: many thieves work like that, but some
+  libraries that log in to a service look the same. Only code that an import plainly calls counts here. A function that
+  is just given to another one, or to a decorator, is reported like code that somebody has to call. Neither does it
+  count if the import only makes a client, such as `requests.Session()`, and calls nothing that could send with one.
+
+  The keys of AI services count as one service. The object with all variables is followed through the names, attributes
+  and functions of one file, but not into another file. Going through the names of all variables counts only if the
+  file also reads variables by names that change, and not in a function that is given them, as that is how compiled
+  code copies an object. A command that lists them after Microsoft's compiler settings (`vcvarsall.bat && set`) does
+  not count either: build tools read those settings so.
+- **Dependencies from an address.** `deps.remote_address` (high) is a dependency from any place on the web, and
+  `deps.repository_address` (medium) one from a source repository. For npm these are entries of `dependencies` or
+  `optionalDependencies`, also if only the registry's entry or a lockfile in the package names them. Nothing at the
+  address is fetched or analysed. A user name or password in it is shown as `***`.
+- **New dependencies.** `deps.added` names packages that the version before this one did not depend on, without those
+  on the list of popular names and those of the same npm scope. It is medium if only the third number of the version
+  changed, otherwise low. `deps.lookalike_name` is a dependency with nearly the name of a popular package: high or
+  medium if it is new, and low if no earlier version is known. The earlier version is the highest lower one that was
+  out at least three days before. If its dependencies are not known, `limitations` says so.
+- **A lockfile in an npm package.** `deps.brings_lockfile` (low) is a lockfile that npm up to version 11 follows when
+  it installs the package, and `deps.lockfile_replaces` (high) one that puts another package under the name of a
+  dependency. A package in the lockfile that nothing asks for is not reported on its own. An install scans every
+  package that npm plans, also those.
+- **A build record is missing.** npm and PyPI can show a signed record of how a file was built. `provenance.missing`
+  (medium) means that the version before this one has one and this version has none, and
+  `provenance.missing_for_file` (medium) that other files of the same version have one. Only the presence is
+  checked, not the signature or whom it names. So no finding does not mean that a record is right.
 - **Code from the network.** `code.remote_code` (high, critical if the code runs by itself) covers a download
   that the same file runs, on whichever line, as Python code or as a command, and a command that downloads
   something and runs it in a file of another build tool or in a script that the build starts. A download that
@@ -344,6 +398,23 @@ text above leaves a choice:
   what is loaded, the constructor of a function, and `Function` if it is handed on. A list of types such as
   `{ type: Function }` is only a `code.dynamic_name`. Other names are followed in one file, but not through
   properties.
+- **The index and the file disagree.** What the index says about a version and the manifest in the file are
+  separate documents, which can differ. `manifest.dependencies_differ`, `manifest.scripts_differ`
+  (both high) and `manifest.commands_differ` (medium) name what only one of them has, or both in another way. They
+  are about npm packages, where installers take a part from each. Changes that npm itself makes when it publishes do
+  not count. `manifest.metadata_differs` (high) is a wheel whose `METADATA` is not the one that PyPI offers
+  separately, which pip reads to find dependencies. PyPI has none for source distributions, so there is nothing to
+  compare. `manifest.copies_differ` (high) is a file that describes the package more than once and not in the same
+  way; this is also checked for a local file. An install script that only the index names is analysed like the
+  others: its evidence has the kind `metadata` and the place in the index (`versions.1.0.0`).
+- **A wheel does not fit its own list of files.** `RECORD` in a wheel names every file and its hash.
+  `manifest.files_altered` is a file with another hash, `manifest.files_unlisted` one that the list does not
+  name with a sha256 or stronger, and `manifest.files_missing` a name in the list without a file. All three are high,
+  also for a local wheel, and `evidence` names the first five files. pip installs such a wheel without a word. What
+  the list names is deleted when pip removes or updates the package, also files of other packages, so a name without a
+  file is more than a mistake in a list. A few old wheels of well-known projects have such a list, too. A wheel without
+  `RECORD` is a `manifest.missing`, and one that pip cannot read, because of its encoding or an empty line, a
+  `manifest.invalid` (both high, and the scan is incomplete).
 - **Compiled binaries.** All of a package are one `archive.binary_file` finding (info), whose `explanation`
   has their number and whose `evidence` names the first five.
 - **Which files are analysed.** For npm, every `.js`, `.cjs` and `.mjs` file, and under any name the files that
@@ -358,16 +429,28 @@ text above leaves a choice:
   too. So are files that hold more options for `node` or Bun, such as one with `NODE_OPTIONS` for
   `--env-file`, or a `bunfig.toml`. Code that an install script loads from outside the package is a
   `hooks.runs_external` finding (medium).
-- **What an install script runs.** Files, `npm run` scripts, the commands of the package itself (`bin`) and code
-  on the command line are followed from command to command, also behind shell keywords, in `$(...)`, and behind
-  programs such as `timeout` that start another one. The commands are only read, so nobody knows which of them
-  run. A file is therefore looked for in every folder that the script can be in by then (`cd`, `--cwd`,
-  `npm --prefix`), a variable stands for every value that the script gives it, and a copy stands for the file that
-  it is made from. If what runs cannot be known, as in `node $X` where nothing sets `X`, or for a file that the
-  script itself generates, this is a `hooks.runs_unreadable` finding (high) and a `hooks.runs_external` one.
-  Windows looks for programs in the current folder first, so a `node.cmd` or `setup.bat` of the package counts as
-  what `node` or `setup` starts, whatever system the scan runs on. Programs that JavaScript or a `binding.gyp`
-  starts, and the modules that a Python, Perl, Ruby or PHP file loads, are not followed.
+- **What an install script runs.** Files, `npm run` scripts, the commands of the package itself (`bin`) and code on
+  the command line are followed from command to command, also behind shell keywords, in `$(...)`, and behind programs
+  such as `timeout` that start another one. Files that the package has in `node_modules/.bin` count as commands too.
+  The commands are only read, so nobody knows which of them run. A file is therefore looked for in every folder that
+  the script can be in by then (`cd`, `--cwd`, `npm --prefix`), a variable stands for every value that the script
+  gives it, and a copy stands for the file that it is made from. `start`, `Start-Process`, `open` and tools that
+  install a package of the system, such as `dpkg -i`, run the file that they are given. If what runs cannot be known,
+  as in `node $X` where nothing sets `X`, or for a file that the script itself generates, this is a
+  `hooks.runs_unreadable` finding (high) and a `hooks.runs_external` one. Windows looks for programs in the current
+  folder first, so a `node.cmd` or `setup.bat` of the package counts as what `node` or `setup` starts, whatever system
+  the scan runs on.
+- **What an installation runs in other ways.** npm runs the commands in a `binding.gyp` even without an install
+  script, and install-time JavaScript starts programs. Both are followed like the commands of a script, for every
+  value that the file gives to a variable. Builds and installers start other programs all the time, so a program that
+  is not from the package is no finding there. What counts is a file of the package that they run, a download that is
+  run, and what reads or sends secrets. A shell script that they run is judged like one that a hook runs. A Python
+  file is also analysed as Python, together with the modules beside it. A Makefile is read with what it includes, and
+  with all of its targets, whichever one `make` is asked for. Not followed are code that JavaScript pipes into a
+  program, a command that code reads from another file, and the modules that a Perl, Ruby or PHP file loads.
+- **Commands that send.** `hooks.network_fetch` is about tools for the network in either direction: `curl`, but also
+  `ssh`, `openssl s_client`, `mail`, or `nslookup` for a name that the script puts together. `git push`,
+  `npm publish` and the like count in code that runs by itself. Elsewhere they are what release tools do.
 - **Stages.** Reading the archive is part of `acquisition`. `rules` is timed together with `risk`, so
   its `duration_ms` is 0. Stages that could not run because an earlier one failed are `skipped`.
   `audit` is `ok` when the CLI wrote the audit event (its `detail` names the event id) and `failed`

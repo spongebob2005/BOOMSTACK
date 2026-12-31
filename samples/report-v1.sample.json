@@ -3,7 +3,7 @@
   "generated_at": "2026-12-09T12:00:00.000Z",
   "tool": {
     "name": "boomstack",
-    "version": "0.2.0"
+    "version": "0.3.0"
   },
   "command": "scan",
   "mode": "developer",
@@ -74,7 +74,7 @@
       "label": "Plugins",
       "status": "ok",
       "duration_ms": 0,
-      "detail": "4 ran, 0 skipped, 0 failed; 10 findings"
+      "detail": "8 ran, 0 skipped, 0 failed; 10 findings"
     },
     {
       "id": "rules",
@@ -173,6 +173,33 @@
       "sha256": null
     },
     {
+      "id": "secret-exfiltration",
+      "version": "0.1.0",
+      "mandatory": true,
+      "status": "no_finding",
+      "duration_ms": 0,
+      "error": null,
+      "sha256": null
+    },
+    {
+      "id": "manifest-integrity",
+      "version": "0.1.0",
+      "mandatory": true,
+      "status": "no_finding",
+      "duration_ms": 0,
+      "error": null,
+      "sha256": null
+    },
+    {
+      "id": "dependency-risk",
+      "version": "0.1.0",
+      "mandatory": true,
+      "status": "no_finding",
+      "duration_ms": 0,
+      "error": null,
+      "sha256": null
+    },
+    {
       "id": "typosquat",
       "version": "0.1.0",
       "mandatory": false,
@@ -186,6 +213,15 @@
       "version": "0.1.0",
       "mandatory": false,
       "status": "finding",
+      "duration_ms": 0,
+      "error": null,
+      "sha256": null
+    },
+    {
+      "id": "provenance",
+      "version": "0.1.0",
+      "mandatory": false,
+      "status": "no_finding",
       "duration_ms": 0,
       "error": null,
       "sha256": null
@@ -279,7 +315,7 @@
       "at_start": false,
       "counted": false,
       "suppressed_by": null,
-      "explanation": "An install script uses a download tool.",
+      "explanation": "An install script uses a tool that downloads or sends something.",
       "evidence": [
         {
           "kind": "manifest_field",

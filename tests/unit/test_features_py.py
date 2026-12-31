@@ -1,5 +1,6 @@
 import gc
 import time
+from collections import Counter
 from contextlib import suppress
 
 import pytest
@@ -18,6 +19,7 @@ from boomstack.features.py_ast import (
 from boomstack.features.py_flow import Load
 from boomstack.features.py_names import CAPABILITIES
 from boomstack.features.schema import (
+    KIND_CREDENTIALS,
     KIND_PY_FETCH_COMMAND,
     KIND_PY_IMPORT,
     KIND_PY_IP,
@@ -62,8 +64,10 @@ def details(source, use_tree=True):
         ("open('x')", Capability.FILE_SYSTEM),
         ("import zlib", Capability.CRYPTO),
         ("host = '192.0.2.1'", Capability.IP_LITERAL),
-        ("path = '~/.ssh/id_rsa'", Capability.SENSITIVE_PATH),
-        ("path = '~/.pypirc'", Capability.SENSITIVE_PATH),
+        ("path = '/etc/hosts'", Capability.SENSITIVE_PATH),
+        ("path = '~/.kube/config'", Capability.CREDENTIALS),
+        ("path = '~/.config/fish/config.fish'", Capability.AUTOSTART),
+        ("path = '~/.cursorrules'", Capability.AGENT_SETTINGS),
     ],
 )
 def test_each_capability_is_recognised(source, capability, use_tree):
@@ -80,7 +84,7 @@ def test_each_capability_is_recognised(source, capability, use_tree):
         "from .compat import platform\nplatform.system()",
         "from .compat import host\nhost.system()",
         "import urllib.parse, http, asyncio, logging.handlers",
-        "import socketio, requests_mock, subprocess32x",
+        "import socketlib, requests_mock, subprocess32x",
         "x.open_file(1)",
         "host = '127.0.0.1'",
         "version = '1.2.3'",
@@ -193,6 +197,128 @@ def test_other_ways_to_a_known_name(source, detail, use_tree):
     assert detail in details(source, use_tree)
 
 
+def uses(source, use_tree=True):
+    """The last line of the source, as what it uses besides loading a module."""
+    last = source.count("\n") + 1
+    found = analyse(source, use_tree).observations
+    return {o.detail for o in found if o.line == last and o.kind == KIND_PY_NAME}
+
+
+@both_passes
+@pytest.mark.parametrize(
+    ("source", "module"),
+    [
+        ("from requests import post\npost(u)", "requests"),
+        ("from requests import post as p\np(u)", "requests"),
+        ("from requests import post as Response\nResponse(u)", "requests"),
+        ("from requests import post as Response\nResponse.__call__(u)", "requests"),
+        ("from requests import adapters\nadapters.HTTPAdapter()", "requests"),
+        ("from smtplib import SMTP\nSMTP(a)", "smtplib"),
+        ("from smtplib import SMTP_SSL\nSMTP_SSL(a)", "smtplib"),
+        ("from ctypes import CDLL\nCDLL(a)", "ctypes"),
+        ("from paramiko import SSHClient\nSSHClient()", "paramiko"),
+        ("import requests\np = requests.post\np(u)", "requests"),
+        ("import requests as r\np = r.api\nq = p.post\nq(u)", "requests"),
+        ("from subprocess import run\nrun(a)", "subprocess"),
+        ("import subprocess\nr = subprocess.run\nr(a)", "subprocess"),
+        ("from requests import *", "requests"),
+        ("from subprocess import *\nrun(a)", "subprocess"),
+        ("from subprocess import *\ncall(a)", "subprocess"),
+        ("import subprocess\ndef f(p: subprocess.Popen): pass", "subprocess"),
+        ("import requests\nrequests.exceptions.requests.post(u)", "requests"),
+        ("import requests\nf(requests.exceptions.socket)", "requests"),
+    ],
+)
+def test_what_is_taken_out_of_a_module_is_as_good_as_the_module(source, module, use_tree):
+    assert module in uses(source, use_tree)
+
+
+@both_passes
+@pytest.mark.parametrize("start", ["from socket import gethostname as g", "g = socket.gethostname"])
+def test_the_name_of_the_computer_is_not_the_network(start, use_tree):
+    source = f"import socket\n{start}\nf(g())"
+    assert uses(source, use_tree) == {"socket.gethostname"}
+
+
+@both_passes
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import requests\nraise requests.HTTPError(a)",
+        "import requests\nraise requests.exceptions.Timeout",
+        "import requests\na == requests.codes.ok",
+        "import requests\nf(requests.Request('GET', u).prepare())",
+        "from requests import exceptions, Response\nf(Response(), exceptions.HTTPError)",
+        "import socket\nf(socket.inet_aton(a), socket.AF_INET, socket.AddressFamily.AF_INET)",
+        "import ssl\nssl.create_default_context()",
+        "from subprocess import PIPE, CalledProcessError\nf(PIPE, CalledProcessError)",
+        "from ctypes import Structure, c_int\nf(Structure, c_int)",
+        "from socket import timeout as t\nf(t)",
+        "from botocore import BOTOCORE_ROOT\nf(BOTOCORE_ROOT)",
+        "import requests\np = requests.post\nf(p.__doc__, requests.__version__)",
+    ],
+)
+def test_errors_constants_and_values_reach_nobody(source, use_tree):
+    assert uses(source, use_tree) == set()
+
+
+@pytest.mark.parametrize(
+    ("source", "is_use"),
+    [
+        ("def f(a: requests.Session) -> requests.Session: pass", False),
+        ("a: Session | None = None", False),
+        ("a: typing.Optional[requests.Session]", False),
+        ("a: Callable[[Session], dict[str, requests.Session]]", False),
+        ("class A(requests.Session): pass", False),
+        ("class A(Session, B): pass", False),
+        # Python works these out, and they can call what they are given.
+        ("a: requests.get(u)", True),
+        ("a: [f(u) for f in [requests.get]]", True),
+        ("a: [requests.get for f in b]", True),
+        ("a: b[lambda: requests.get]", True),
+        ("a: (lambda f: f(u))(requests.get)", True),
+        ("class A(f(requests.Session)): pass", True),
+        ("A[requests.get]", True),
+        # So can code that asks what the types are.
+        ("def f(a: Session): f.__annotations__['a']().get(u)", True),
+        ("class A:\n    def __class_getitem__(cls, f): f(u)\na: A[requests.get]", True),
+    ],
+)
+def test_a_type_or_a_base_class_uses_no_network(source, is_use):
+    assert uses(f"import requests\nfrom requests import Session\n{source}") == (
+        {"requests"} if is_use else set()
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "is_use"),
+    [
+        ("class A(requests.Session): pass\nA()", True),
+        ("class A(requests.Session): pass\nf(A)", True),
+        ("class B(A): pass\nclass A(requests.Session): pass\nB().get(u)", True),
+        ("class A(B): pass\nclass B(A, requests.Session): pass\nA()", True),
+        ("class A(requests.Session): pass\ndef f(a: A): pass", False),
+        ("class A(requests.HTTPError): pass\nraise A()", False),
+        ("class A(requests.Session): pass\nb()", False),
+    ],
+)
+def test_a_class_made_from_a_connection_is_one(source, is_use):
+    assert uses(f"import requests\n{source}") == ({"requests"} if is_use else set())
+
+
+def test_very_many_classes_made_from_each_other_take_linear_time():
+    def seconds(count):
+        source = "import requests\nclass A0(requests.Session): pass\n" + "".join(
+            f"class A{n + 1}(A{n}, A{n // 2}): pass\n" for n in range(count)
+        )
+        started = time.perf_counter()
+        assert "requests" in uses(f"{source}A{count}()")
+        return time.perf_counter() - started
+
+    seconds(100)
+    assert seconds(16_000) < 12 * seconds(4_000)
+
+
 def test_a_star_import_shows_one_name_for_each_capability():
     observations = analyse("from os import *\n").observations
     assert [o.detail for o in observations] == ["os.system", "os.environ", "os.uname", "os.open"]
@@ -222,8 +348,8 @@ def test_asking_about_a_module_does_not_give_it_away():
     ],
 )
 def test_a_string_is_compared_by_its_value(literal):
-    (observation,) = analyse(f"p = {literal}").observations
-    assert (observation.kind, observation.detail) == (KIND_PY_SENSITIVE_PATH, ".ssh/")
+    found = {(o.kind, o.detail) for o in analyse(f"p = {literal}").observations}
+    assert found == {(KIND_PY_SENSITIVE_PATH, ".ssh/"), (KIND_CREDENTIALS, "SSH")}
 
 
 def test_a_raw_string_has_no_escapes():
@@ -261,6 +387,7 @@ def test_a_file_over_the_size_limit_gets_the_patterns():
     result = analyse("p = '\\x2essh/'\nimport socket  # comment\n", use_tree=False)
     assert (result.method, result.uncertain) == ("regex", True)
     assert [(o.kind, o.line) for o in result.observations] == [
+        (KIND_CREDENTIALS, 1),
         (KIND_PY_SENSITIVE_PATH, 1),
         (KIND_PY_IMPORT, 2),
     ]
@@ -317,7 +444,7 @@ def test_what_an_import_loads_and_from_where(source, level, module, name, use_tr
 
 
 def test_a_repeated_name_is_kept_a_few_times():
-    for source in ("os.system('x')\n", "a = '~/.aws/credentials'\n"):
+    for source in ("os.system('x')\n", "a = '/etc/hosts'\n", "a = '~/.kube/config'\n"):
         assert len(analyse(source * 50).observations) == MAX_OBSERVATIONS_PER_DETAIL
 
 
@@ -330,7 +457,8 @@ def test_the_limit_for_a_file_never_hides_a_capability():
         result.add(KIND_PY_NAME, 1000, "", capability.value, capability)
     result.close()
     assert {o.capability for o in result.observations} == set(Capability)
-    assert len(result.observations) < MAX_OBSERVATIONS_PER_FILE + len(Capability)
+    counts = Counter(o.capability for o in result.observations)
+    assert counts[Capability.PROCESS] == MAX_OBSERVATIONS_PER_FILE
     assert not result.is_cut
 
 

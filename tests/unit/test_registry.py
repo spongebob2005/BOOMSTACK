@@ -9,6 +9,7 @@ from boomstack.ecosystems.npm.spec import parse_spec
 from tests.conftest import REGISTRY, FakeFetcher, packument
 
 DOC = packument("express", {"4.21.2": b"four", "5.2.1": b"five"}, latest="5.2.1")
+LIMITS = {"max_bytes": 10**6, "max_parts": 10**6}
 
 
 def test_scoped_packument_url_is_encoded():
@@ -17,25 +18,25 @@ def test_scoped_packument_url_is_encoded():
 
 def test_fetch_packument_parses_json():
     fetcher = FakeFetcher({f"{REGISTRY}/express": json.dumps(DOC).encode()})
-    assert fetch_packument("express", registry=REGISTRY, fetcher=fetcher, max_bytes=10**6) == DOC
+    assert fetch_packument("express", registry=REGISTRY, fetcher=fetcher, **LIMITS) == DOC
 
 
 def test_unknown_package_is_reported():
     with pytest.raises(PackageNotFound):
-        fetch_packument("no-such-pkg", registry=REGISTRY, fetcher=FakeFetcher(), max_bytes=10**6)
+        fetch_packument("no-such-pkg", registry=REGISTRY, fetcher=FakeFetcher(), **LIMITS)
 
 
 @pytest.mark.parametrize("body", [b"not json", b"[1, 2]"])
 def test_bad_packument_is_a_registry_error(body):
     fetcher = FakeFetcher({f"{REGISTRY}/express": body})
     with pytest.raises(RegistryError):
-        fetch_packument("express", registry=REGISTRY, fetcher=fetcher, max_bytes=10**6)
+        fetch_packument("express", registry=REGISTRY, fetcher=fetcher, **LIMITS)
 
 
 def test_network_errors_pass_through_for_the_caller_to_report():
     fetcher = FakeFetcher({f"{REGISTRY}/express": FetchError("network error: ConnectionError")})
     with pytest.raises(FetchError):
-        fetch_packument("express", registry=REGISTRY, fetcher=fetcher, max_bytes=10**6)
+        fetch_packument("express", registry=REGISTRY, fetcher=fetcher, **LIMITS)
 
 
 def test_resolve_exact_version_and_tags():
@@ -90,4 +91,4 @@ def test_entry_that_contradicts_its_own_key_is_refused(field, value):
 def test_deeply_nested_packument_is_a_registry_error():
     fetcher = FakeFetcher({f"{REGISTRY}/express": b"[" * 100_000})
     with pytest.raises(RegistryError):
-        fetch_packument("express", registry=REGISTRY, fetcher=fetcher, max_bytes=10**6)
+        fetch_packument("express", registry=REGISTRY, fetcher=fetcher, **LIMITS)

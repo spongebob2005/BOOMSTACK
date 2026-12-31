@@ -21,7 +21,7 @@ from tests.fixtures.npm_registry import (
     serving,
     write_project,
 )
-from tests.unit.test_install_npm import BAD, NOW, events, fetcher_for
+from tests.unit.test_install_npm import BAD, NOW, check_added_plugin, events, fetcher_for
 
 needs_bun = pytest.mark.skipif(BUN is None, reason="there is no Bun")
 
@@ -129,6 +129,11 @@ def test_a_clean_tree_is_installed_once(run, bun, project, audit_log):
     assert (again.exit_code, json.loads(again.stdout)["install"]) == (0, None)
     assert files_below(project) == after
     assert {event["package_manager"] for event in events(audit_log)} == {"bun"}
+
+
+@needs_bun
+def test_an_added_plugin_checks_the_dependencies_too(run, bun, project, tmp_path, plugin_folder):
+    check_added_plugin(run, bun, project, tmp_path, plugin_folder)
 
 
 @needs_bun

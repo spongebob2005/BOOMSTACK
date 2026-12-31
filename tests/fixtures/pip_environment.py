@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .zip_builder import ZipMember, make_zip
+from .zip_builder import ZipMember, make_wheel_archive
 
 HAS_PIP = importlib.util.find_spec("pip") is not None
 CONFIGURATION = "pip.ini" if os.name == "nt" else "pip.conf"
@@ -84,7 +84,8 @@ def make_wheel(
     """A wheel with one module, or with ``files``."""
     folder = f"{name}-{version}.dist-info"
     contents = {f"{name}.py": b"ANSWER = 42\n"} if files is None else files
-    return make_zip(
+    return make_wheel_archive(
+        folder,
         [
             *(ZipMember(path, content) for path, content in contents.items()),
             ZipMember(f"{folder}/METADATA", metadata(name, version, *needs, extras=extras)),
@@ -92,8 +93,7 @@ def make_wheel(
                 f"{folder}/WHEEL",
                 b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
             ),
-            ZipMember(f"{folder}/RECORD", b""),
-        ]
+        ],
     )
 
 

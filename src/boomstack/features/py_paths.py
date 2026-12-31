@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 
 from tree_sitter import Node
@@ -115,10 +115,13 @@ class FilePaths:
 
     # What follows from it, once all strings are known
 
-    def close(self) -> None:
+    def close(self) -> Iterator[tuple[PythonCode, Node, str]]:
+        """Every path that is put together, with "/" in front if that is not its beginning."""
         for code, node in self._joined:
-            if path := self._end_of(code, node, 0)[0]:
+            path, start = self._end_of(code, node, 0)
+            if path:
                 self.named.add(path)
+                yield code, node, path if start is None else f"/{path}"
 
     def read_by(self, code: PythonCode, node: Node, depth: int = 0) -> str | None:
         """The end of the path of the file whose whole text the expression gives."""

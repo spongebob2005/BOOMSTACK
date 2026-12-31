@@ -28,6 +28,7 @@ from ..models import (
     ArchiveContents,
     Ecosystem,
     Evidence,
+    Manifests,
     PackageHistory,
     PackageIdentity,
     PluginFinding,
@@ -66,6 +67,7 @@ class AnalysisContext:
     extraction: Extraction
     history: PackageHistory | None  # None for a local file
     now: datetime  # timezone-aware; injected so results are reproducible
+    manifests: Manifests = Manifests()
 
 
 class Plugin(Protocol):
@@ -129,6 +131,8 @@ def make_finding(
 
 def evidence_of(observation: Observation) -> Evidence:
     kind = "manifest_field" if observation.path.endswith("/package.json") else "file"
+    if observation.from_index:
+        kind = "metadata"
     return Evidence(kind, observation.location, observation.excerpt)
 
 

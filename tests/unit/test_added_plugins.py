@@ -2,6 +2,7 @@
 
 import json
 import multiprocessing
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from boomstack.acquisition.unpack import read_archive
 from boomstack.asked import AskedPip
 from boomstack.ecosystems.pypi.spec import parse_spec
 from boomstack.features.npm_extract import extract
-from boomstack.models import PackageIdentity, Severity
+from boomstack.models import Dependency, Manifest, Manifests, PackageIdentity, Severity
 from boomstack.plugins import store
 from boomstack.plugins.base import AnalysisContext, run_plugins
 from boomstack.plugins.registry import builtin_plugins
@@ -98,6 +99,22 @@ yield finding(self, "seen", Severity.INFO, 1, [], repr((
             len(context.extraction.features.values),
             2026,
         )
+    )
+
+
+def test_it_sees_what_the_index_and_the_file_say(tmp_path, context):
+    listed = Manifest("index", dependencies=(Dependency("a", "^1"),))
+    packaged = Manifest("file", install_scripts={"install": "x"}, commands={"p": "p.js"})
+    body = """
+listed, (packaged,) = context.manifests.listed, context.manifests.packaged
+yield finding(self, "seen", Severity.INFO, 1, [], repr((
+    [(d.name, d.wanted, d.kind) for d in listed.dependencies], listed.commands,
+    dict(packaged.install_scripts), dict(packaged.commands))))
+"""
+    manifests = Manifests(listed, (packaged,))
+    run, _ = outcome(plugin(tmp_path, body), replace(context, manifests=manifests))
+    assert run.findings[0].explanation == repr(
+        ([("a", "^1", "required")], None, {"install": "x"}, {"p": "p.js"})
     )
 
 
@@ -218,6 +235,39 @@ def test_a_value_that_makes_no_sense_is_refused(tmp_path, context, name, value):
     assert run.findings == ()
 
 
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("confidence", "Decimal('0.5')"),
+        ("explanation", "Decimal('0.5')"),
+        ("signal_id", "b'x_my_check.seen'"),
+        ("in_script", "{1}"),
+    ],
+)
+def test_a_value_that_json_cannot_hold_is_named(tmp_path, context, name, value):
+    body = f"""
+from decimal import Decimal
+item = {FOUND}
+object.__setattr__(item, {name!r}, {value})
+yield item
+"""
+    run, result = outcome(plugin(tmp_path, body), context)
+    assert result.status == "error"
+    assert f"{name} has to be a plain value, got {value}" in result.detail
+    assert run.findings == ()
+
+
+def test_evidence_that_json_cannot_hold_is_named(tmp_path, context):
+    body = f"""
+from pathlib import PurePosixPath
+item = {FOUND}
+object.__setattr__(item.evidence[0], "location", PurePosixPath("a.js"))
+yield item
+"""
+    _, result = outcome(plugin(tmp_path, body), context)
+    assert "location has to be a plain value, got PurePosixPath('a.js')" in result.detail
+
+
 def test_what_it_prints_does_not_reach_the_answer(tmp_path, context, capfd):
     body = f"""
 import os, sys
@@ -331,6 +381,17 @@ def test_it_is_kept_replaced_and_removed(tmp_path):
         store.remove("my-check", folder)
 
 
+def test_what_a_new_version_would_replace_is_known(tmp_path):
+    folder = tmp_path / "store"
+    assert store.find("my-check", folder) is None
+    added = plugin(tmp_path, "return []", mandatory=True)
+    store.add(added, folder)
+    assert store.find("my-check", folder) == store.Added("1.2.3", True)
+    assert store.find("other", folder) is None
+    (folder / f"{added.sha256}.py").unlink()
+    assert store.find("my-check", folder) == store.Added(None, True)
+
+
 def test_a_changed_or_missing_copy_is_never_skipped_silently(tmp_path):
     folder = tmp_path / "store"
     added = plugin(tmp_path, "return []")
@@ -417,6 +478,67 @@ def test_nothing_is_added_without_a_yes(run, tmp_path, plugin_folder, monkeypatc
     assert plugin_folder.exists()
 
 
+def test_a_plugin_that_is_added_again_stays_mandatory(run, tmp_path, plugin_folder):
+    def kept():
+        return store.find("my-check", plugin_folder)
+
+    first = write(tmp_path, source("return []"))
+    second = write(tmp_path, source("return []").replace("1.2.3", "2.0.0"), "second.py")
+    done = run("plugin", "add", first, "--yes")
+    assert "replaces" not in done.stdout
+    assert not kept().mandatory
+    run("plugin", "add", first, "--yes", "--mandatory")
+
+    done = run("plugin", "add", second, "--yes")
+    assert "kind:    mandatory" in done.stdout
+    assert "replaces: 1.2.3, mandatory" in done.stdout
+    assert kept() == store.Added("2.0.0", True)
+
+    done = run("plugin", "add", first, "--yes", "--optional")
+    assert "kind:    optional" in done.stdout
+    assert "replaces: 2.0.0, mandatory" in done.stdout
+    assert kept() == store.Added("1.2.3", False)
+
+
+def test_a_mandatory_plugin_with_a_changed_copy_can_be_added_again(run, tmp_path, plugin_folder):
+    path = write(tmp_path, source("return []"))
+    run("plugin", "add", path, "--yes", "--mandatory")
+    next(plugin_folder.glob("*.py")).write_text("", encoding="utf-8")
+    done = run("plugin", "add", path, "--yes")
+    assert done.exit_code == 0
+    assert "replaces: a copy that can no longer be used, mandatory" in done.stdout
+    assert store.find("my-check", plugin_folder) == store.Added("1.2.3", True)
+
+
+def test_a_plugin_whose_id_became_that_of_a_built_in_one(
+    run, tmp_path, benign, plugin_folder, monkeypatch
+):
+    path = write(tmp_path, source("return []"))
+    run("plugin", "add", path, "--yes", "--mandatory")
+    # As after an update that brings a check with this id.
+    taken = store._taken_ids() | {"my-check"}
+    monkeypatch.setattr(store, "_taken_ids", lambda: taken)
+    for command in (("scan", benign), ("plugin", "list")):
+        done = run(*command)
+        assert (done.exit_code, done.stdout) == (2, "")
+        assert "BoomStack now has itself" in done.stderr
+        assert "`boomstack plugin remove my-check`" in done.stderr
+        assert "add it again with another id and `--mandatory`" in done.stderr
+    done = run("plugin", "add", path, "--yes")
+    assert done.exit_code == 2
+    assert "give yours another one" in done.stderr
+    assert run("plugin", "remove", "my-check").exit_code == 0
+    assert run("scan", benign).exit_code == 0
+
+
+def test_a_kept_file_that_can_no_longer_be_used_says_how_to_go_on(tmp_path, monkeypatch):
+    folder = tmp_path / "store"
+    store.add(plugin(tmp_path, "return []"), folder)
+    monkeypatch.setattr(store, "_MAX_SUMMARY", 3)  # as if a newer version wanted something else
+    with pytest.raises(store.PluginStoreError, match="summary.*plugin remove my-check"):
+        store.load_added(folder, timeout_s=5)
+
+
 def test_a_failing_plugin_is_named_in_the_report(run, tmp_path, benign):
     path = write(tmp_path, source("raise RuntimeError('boom')"))
     run("plugin", "add", path, "--yes")
@@ -460,7 +582,9 @@ def test_the_report_says_that_not_all_findings_are_listed(run, tmp_path, benign)
     report = json.loads(result.stdout)
     assert report["risk"]["complete"]
     assert report["risk"]["family_scores"]["x_my_check"] == pytest.approx(0.44)
-    assert any("Not all findings of the my-check plugin" in n for n in report["limitations"])
+    assert any(
+        "What the my-check plugin reports is not complete" in n for n in report["limitations"]
+    )
 
 
 def test_there_is_no_scan_with_a_plugin_that_was_changed(run, tmp_path, benign, plugin_folder):

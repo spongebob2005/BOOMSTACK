@@ -51,6 +51,14 @@ class _Entry:
     mandatory: bool
 
 
+@dataclass(frozen=True, slots=True)
+class Added:
+    """What is known about a plugin that is in use, even if it could not be run."""
+
+    version: str | None  # None if its copy is gone, was changed or cannot be used
+    mandatory: bool
+
+
 def default_folder() -> Path:
     return Path.home() / ".boomstack" / "plugins"
 
@@ -83,6 +91,18 @@ def add(plugin: ExternalPlugin, folder: Path) -> None:
         raise PluginStoreError(f"cannot write to {folder}: {exc.strerror}") from exc
 
 
+def find(plugin_id: str, folder: Path) -> Added | None:
+    """The plugin that one with the same id would replace, or None if there is none."""
+    entry = _read_index(folder).get(plugin_id)
+    if entry is None:
+        return None
+    try:
+        version = _load(folder, plugin_id, entry, timeout_s=0).version
+    except PluginStoreError:
+        version = None  # to add it again is the way out, so this must not stop it
+    return Added(version, entry.mandatory)
+
+
 def remove(plugin_id: str, folder: Path) -> None:
     index = _read_index(folder)
     if plugin_id not in index:
@@ -104,7 +124,16 @@ def load_added(folder: Path, *, timeout_s: int) -> tuple[ExternalPlugin, ...]:
 
 
 def _load(folder: Path, plugin_id: str, entry: _Entry, timeout_s: int) -> ExternalPlugin:
-    advice = f"add it again, or run `boomstack plugin remove {plugin_id}`"
+    remove_it = f"run `boomstack plugin remove {plugin_id}`"
+    # A newer BoomStack can have a check of its own with an id that was free before.
+    if plugin_id in _taken_ids():
+        # With another id it is a new plugin, which would be optional.
+        option = " and `--mandatory`" if entry.mandatory else ""
+        raise PluginStoreError(
+            f"the added plugin {plugin_id!r} has the id of a check that BoomStack now has itself; "
+            f"{remove_it}, and to keep yours, add it again with another id{option}"
+        )
+    advice = f"add it again, or {remove_it}"
     try:
         source = _file(folder, entry.sha256).read_bytes()
     except OSError as exc:
@@ -113,7 +142,10 @@ def _load(folder: Path, plugin_id: str, entry: _Entry, timeout_s: int) -> Extern
         ) from exc
     if hashlib.sha256(source).hexdigest() != entry.sha256:
         raise PluginStoreError(f"the added plugin {plugin_id!r} was changed on disk; {advice}")
-    plugin = _describe(source, f"plugin {plugin_id}", entry.mandatory, timeout_s)
+    try:
+        plugin = _describe(source, f"plugin {plugin_id}", entry.mandatory, timeout_s)
+    except PluginStoreError as exc:  # this version of BoomStack or Python can want more of a file
+        raise PluginStoreError(f"{exc}; {remove_it}, or add a file that can be used") from exc
     if plugin.id != plugin_id:
         raise PluginStoreError(
             f"the added plugin {plugin_id!r} calls itself {plugin.id!r}; {advice}"
@@ -144,7 +176,9 @@ def _describe(source: bytes, origin: str, mandatory: bool, timeout_s: int) -> Ex
             f"characters, got {plugin_id!r}"
         )
     if plugin_id in _taken_ids():
-        raise PluginStoreError(f"{origin}: {plugin_id!r} is the id of a built-in check")
+        raise PluginStoreError(
+            f"{origin}: {plugin_id!r} is the id of a built-in check; give yours another one"
+        )
     if not _VERSION_RE.match(version):
         raise PluginStoreError(f"{origin}: {version!r} is not a version such as '1.0.0'")
     if not summary.isprintable() or len(summary) > _MAX_SUMMARY:

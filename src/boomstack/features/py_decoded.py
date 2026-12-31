@@ -761,6 +761,8 @@ class Decoded:
             name, of = "__str__", next(iter(call.positional), None)
         else:
             name, of = "__call__", call.value.node.child_by_field_name("function")
+        if name not in self._named:  # the class can have it from one that is not in this file
+            return ""
         if of is not None and of.type == "call":
             made_by = {_called(code, of)}
         else:

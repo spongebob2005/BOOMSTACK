@@ -71,7 +71,8 @@ _SIGNALS: dict[str, tuple[Capability, Severity, Severity, str]] = {
         Capability.SENSITIVE_PATH,
         Severity.LOW,
         Severity.HIGH,
-        "The code names a credential or shell start-up file.",
+        "The code names a place with credentials, a start-up file or the settings of an AI "
+        "assistant.",
     ),
     # Tools that measure or patch programs write such a file. At a build, a rule decides.
     "fs.startup_file": (
@@ -201,6 +202,12 @@ _UNREAD_SIGNALS: dict[str, tuple[str, Severity, str]] = {
         "the code names or a command in another language.",
     ),
 }
+# Further capabilities that a signal is about.
+_ALSO: dict[str, frozenset[Capability]] = {
+    "fs.sensitive_path": frozenset(
+        {Capability.CREDENTIALS, Capability.AUTOSTART, Capability.AGENT_SETTINGS}
+    ),
+}
 _PER_FILE_FAMILIES = ("code.", "obf.")
 _MAX_EVIDENCE = 5
 _MAX_FILES_PER_SIGNAL = 25
@@ -214,11 +221,17 @@ class CodeBehaviourPlugin:
     summary = "Code behaviour: processes, network, environment, dynamic code, obfuscation"
 
     def analyse(self, context: AnalysisContext) -> Iterable[PluginFinding]:
-        observations = [o for o in context.extraction.observations if o.capability is not None]
+        # What the text of an install script shows is for another plugin to report.
+        observations = [
+            o
+            for o in context.extraction.observations
+            if o.capability is not None and not o.kind.startswith("script.")
+        ]
         always_shown = _always_shown(observations)
         special = _PYTHON_SEVERITIES if context.identity.ecosystem == "pypi" else {}
         for signal, (capability, severity, own_severity, explanation) in _SIGNALS.items():
-            matched = [o for o in observations if o.capability == capability]
+            wanted = {capability, *_ALSO.get(signal, ())}
+            matched = [o for o in observations if o.capability in wanted]
             if not matched:
                 continue
             # What runs by itself first: it is what decides the severity.

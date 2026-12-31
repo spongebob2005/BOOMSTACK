@@ -55,6 +55,21 @@ def test_module_loading_forms(use_tree):
     assert {"https", "axios", "child_process", "@scope/pkg"} <= modules(source, use_tree)
 
 
+@pytest.mark.parametrize("use_tree", [True, False])
+@pytest.mark.parametrize(
+    ("name", "is_mangled"),
+    [
+        ("_0x71n", False),  # the number 0x71n in libraries for cryptography
+        ("_0x71", True),
+        ("_0x4f2ab1", True),
+        ("_0x71na", True),
+        ("_0x71nn", True),
+    ],
+)
+def test_a_constant_named_after_its_value_is_not_mangled(name, is_mangled, use_tree):
+    assert (KIND_MANGLED in kinds(f"const {name} = 1;", use_tree)) is is_mangled
+
+
 def test_comments_and_strings_are_not_code():
     source = (
         "// require('child_process'); eval(x)\n"
@@ -104,7 +119,11 @@ def test_each_observation_fires(source, kind):
         ("s = '\\x63\\x6f\\x6e\\x73';", Capability.ESCAPED_TEXT),
         (f"p = '{PAYLOAD}';", Capability.ENCODED_PAYLOAD),
         ("h = '192.0.2.1';", Capability.IP_LITERAL),
-        ("p = '/home/u/.ssh/id_rsa';", Capability.SENSITIVE_PATH),
+        ("p = '/etc/hosts';", Capability.SENSITIVE_PATH),
+        ("p = '/home/u/.kube/config';", Capability.CREDENTIALS),
+        ("p = '/home/u/.config/fish/config.fish';", Capability.AUTOSTART),
+        ("p = '/home/u/.cursorrules';", Capability.AGENT_SETTINGS),
+        ("fetch(u);", Capability.NETWORK),
         # Seen and used as features, but nothing a plugin judges.
         ("require('left-pad');", None),
         ("Buffer.from(x, 'hex');", None),
@@ -127,6 +146,7 @@ def test_every_capability_is_recognised_in_javascript():
 
     known = {*js_ast._MODULE_CAPABILITIES.values(), *js_ast._KIND_CAPABILITIES.values()}
     only_python = {Capability.REMOTE_COMMAND, Capability.STARTUP_FILE}
+    only_python |= {Capability.PUBLISH}  # JavaScript that starts such a command uses the network
     assert known == set(Capability) - only_python
 
 

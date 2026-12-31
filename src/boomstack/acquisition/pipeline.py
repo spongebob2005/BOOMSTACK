@@ -29,6 +29,7 @@ from ..ecosystems.errors import PackageNotFound, RegistryError, VersionNotFound
 from ..models import (
     ArchiveContents,
     Evidence,
+    Manifests,
     PackageArtifact,
     PackageHistory,
     PackageIdentity,
@@ -65,6 +66,7 @@ class Reading:
     complete: bool = True  # False if something other than the contents was left unchecked
     history: PackageHistory | None = None
     notes: tuple[str, ...] = ()  # what the scan does not cover, in plain sentences
+    manifests: Manifests = Manifests()
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +97,7 @@ class Acquisition:
     advisories: AdvisoryResult | None = None  # None when no lookup ran
     history: PackageHistory | None = None  # None for a local file, or when nothing was read
     notes: tuple[str, ...] = ()
+    manifests: Manifests = Manifests()
 
 
 class _Stages:
@@ -250,6 +253,7 @@ def acquire_release(
         advisories=advisory,
         history=reading.history,
         notes=reading.notes,
+        manifests=reading.manifests,
     )
 
 
@@ -329,4 +333,5 @@ def acquire_file(
         tuple(stages.done),
         complete,
         notes=reading.notes,
+        manifests=reading.manifests,
     )

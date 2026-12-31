@@ -3,11 +3,13 @@
 import io
 import os
 import struct
+import tracemalloc
 import zipfile
 import zlib
 
 import pytest
 
+from boomstack.acquisition import zip_entries
 from boomstack.acquisition.archive import UnreadableArchive
 from boomstack.acquisition.zip_entries import ZipEntries, looks_like_zip
 from boomstack.deadline import NO_DEADLINE, OutOfTime
@@ -51,8 +53,34 @@ def test_a_name_without_a_stated_encoding_is_read_as_python_reads_it():
 def test_the_start_of_an_entry_is_read_without_the_rest():
     data = make_zip([ZipMember("a.dll", b"MZ" + bytes(10_000_000), method=DEFLATED), GOOD])
     first, second = ZipEntries(data, NO_DEADLINE)
+    tracemalloc.start()
     assert first.read(4) == b"MZ\0\0"
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 200_000
     assert second.read(6) == b"A = 1\n"
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+def test_a_large_entry_can_be_read_in_pieces(method):
+    data = bytes(3_500_000) + b"end"
+    entries = ZipEntries(make_zip([ZipMember("a.bin", data, method=method)]), NO_DEADLINE)
+    (entry,) = entries
+    pieces = list(entry.pieces())
+    assert b"".join(pieces) == data
+    assert max(map(len, pieces)) <= 1024 * 1024
+    assert entries.doubts == []
+
+
+def test_the_rest_of_the_output_is_not_lost_when_the_input_is_used_up(monkeypatch):
+    """The last symbols of the input can stand for more than fits into a piece."""
+    monkeypatch.setattr(zip_entries, "_MAX_UNPACKED_BYTES", 1000)
+    content = bytes(range(200, 204)) * 251  # the last symbols are in one byte with those before
+    inflater = zlib.decompressobj(-zlib.MAX_WBITS)
+    assert len(inflater.decompress(deflate(content), 1000)) == 1000
+    assert not inflater.unconsumed_tail and not inflater.eof
+    member = ZipMember("a", content, method=DEFLATED)
+    assert read(make_zip([member])) == ({"a": content}, [])
 
 
 NAMED_TWICE = struct.pack("<HHBL", 0x7075, 9, 1, zlib.crc32(b"pkg/a.py")) + b"b.py"
@@ -98,10 +126,29 @@ def test_an_entry_that_tools_read_differently_is_doubted(member, doubt):
     assert files["pkg/a.py"] == GOOD.data and files["pkg/b.py"] == OTHER.data
 
 
-def test_data_that_goes_on_after_the_declared_size_is_cut_off():
-    files, doubts = read(make_zip([ZipMember("a.py", bytes(10**6), size=10, method=DEFLATED)]))
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+def test_data_that_goes_on_after_the_declared_size_is_cut_off(method):
+    data = make_zip([ZipMember("a.py", bytes(5_000_000), size=10, method=method)])
+    files, doubts = read(data)
     assert files == {"a.py": bytes(10)}
     assert doubts
+    entries = ZipEntries(data, NO_DEADLINE)
+    (entry,) = entries
+    assert list(entry.pieces()) == [bytes(10)]
+    assert entries.doubts == doubts
+
+
+def test_data_after_a_compressed_entry_is_doubted_wherever_it_ends():
+    for size in (65_530, 65_531, 65_532):  # with its header, the second one fills a piece of input
+        content = bytes(size)
+        packed = b"\x01" + struct.pack("<2H", size, size ^ 0xFFFF) + content
+        whole = ZipMember("a.bin", content, method=DEFLATED, packed=packed)
+        assert read(make_zip([whole])) == ({"a.bin": content}, [])
+        longer = ZipMember("a.bin", content, method=DEFLATED, packed=packed + b"more")
+        assert read(make_zip([longer])) == (
+            {"a.bin": content},
+            ["the data of an entry does not match its header"],
+        )
 
 
 @pytest.mark.parametrize(
@@ -166,6 +213,15 @@ def test_a_nested_archive_is_ordinary_data():
 def test_reading_stops_at_the_deadline():
     with pytest.raises(OutOfTime):
         read(make_zip([GOOD, OTHER]), ExpiresAfter(checks=1))
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+def test_the_deadline_is_checked_within_a_large_entry(method):
+    deadline = ExpiresAfter(checks=10_000)
+    (entry,) = ZipEntries(make_zip([ZipMember("a", bytes(5_000_000), method=method)]), deadline)
+    before = deadline.checked
+    assert sum(map(len, entry.pieces())) == 5_000_000
+    assert deadline.checked - before >= 5
 
 
 def test_a_zip_archive_is_recognised_wherever_it_starts():

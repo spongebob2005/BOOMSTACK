@@ -49,6 +49,18 @@ class FetchTimedOut(FetchError):
     signal_id = "acquisition.out_of_time"
 
 
+def check_json_parts(body: bytes, max_parts: int) -> None:
+    """Raise ``ResponseTooLarge`` for JSON that would take far more memory than its size suggests.
+
+    An empty list has two bytes in the text and more than fifty in memory, so the byte cap alone
+    does not bound what a hostile document takes. Counting is much faster than parsing. It includes
+    the same characters inside strings, so it can only be too high.
+    """
+    parts = sum(body.count(character) for character in (b"{", b"[", b",", b":"))
+    if parts > max_parts:
+        raise ResponseTooLarge(f"response has {parts} JSON parts, over the {max_parts} cap")
+
+
 class Fetcher(Protocol):
     def get(self, url: str, *, accept: str, max_bytes: int) -> bytes:
         """Return the full body of ``url`` or raise ``FetchError``."""

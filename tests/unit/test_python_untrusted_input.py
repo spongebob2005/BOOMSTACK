@@ -25,7 +25,13 @@ from boomstack.features.py_source import read_source
 from boomstack.features.py_startup import read_pth, read_start
 from boomstack.features.python_extract import extract
 from boomstack.features.python_files import PythonFiles
-from boomstack.models import ArchiveContents, ArchiveFile, PackageIdentity
+from boomstack.models import (
+    ArchiveContents,
+    ArchiveFile,
+    Manifest,
+    Manifests,
+    PackageIdentity,
+)
 from boomstack.plugins.base import AnalysisContext, run_plugins
 from boomstack.plugins.registry import builtin_plugins
 from boomstack.policy.engine import decide, load_policy
@@ -185,7 +191,8 @@ def wheel(files):
 
 def decision(contents):
     extraction = extract(contents, CONFIG.limits)
-    context = AnalysisContext(IDENTITY, contents, extraction, None, NOW)
+    manifests = Manifests(packaged=(Manifest("METADATA"),))
+    context = AnalysisContext(IDENTITY, contents, extraction, None, NOW, manifests)
     findings = run_plugins(builtin_plugins(), context)
     assert findings.complete
     assessment = assess(

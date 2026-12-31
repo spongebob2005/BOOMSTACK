@@ -21,6 +21,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from itertools import chain as chained
 from sys import intern
 
 from .py_flow import CALLED, CALLED_EMPTY, EXPRESSIONS, ITEM, Chain, Load
@@ -90,6 +91,10 @@ class Outline:
         self._bound: dict[tuple[str, int], set[str]] = {}
         self._uses: dict[int, set[str]] = {}
         self._used: list[str] = [""]
+        self._calls: dict[int, set[str]] = {}
+        self._called: list[str] = [""]
+        self._call_rows: list[tuple[int, int]] = []  # the first and last of each
+        self.idle_calls: set[int] = set()  # rows of calls that do nothing by themselves
         self._starts: list[int] = [0]
         self._at: list[int] = [TOP]
         self._in_class: list[bool] = [False]
@@ -111,6 +116,15 @@ class Outline:
         """A name that is called or given to something, with its attributes."""
         names = self._uses.setdefault(row, set())
         names.update(_parts(chain))
+
+    def call(self, chain: Chain, first: int, last: int, *, is_idle: bool = False) -> None:
+        """What a call on these rows calls, or gives to a function that calls it."""
+        self._calls.setdefault(first, set()).add(_last_name(chain))
+        if is_idle:
+            self.idle_calls.add(first)
+            return
+        if not self._call_rows or last > self._call_rows[-1][1] or first < self._call_rows[-1][0]:
+            self._call_rows.append((first, last))  # and not those inside of the one before
 
     def read(self, chain: Chain, row: int) -> None:
         """A chain that is only given another name, or a line of its own."""
@@ -155,6 +169,7 @@ class Outline:
         for first, others in rows.items():
             for row in others:
                 self._uses.setdefault(row, set()).update(self._uses.get(first, ()))
+                self._calls.setdefault(row, set()).update(self._calls.get(first, ()))
                 for name in bound.get(first, ()):
                     self._bound.setdefault((name, row), set()).update(self._bound[name, first])
 
@@ -176,14 +191,19 @@ class Outline:
         used: list[set[str]] = [set() for _ in self.blocks]
         for row, names in self._uses.items():
             used[self.block_of(row)] |= names
+        called: list[set[str]] = [set() for _ in self.blocks]
+        for row, names in self._calls.items():
+            called[self.block_of(row)] |= names
         if not is_whole:
             self._keep_bound(used)
             self._find_uses_in_classes(used)
         self._uses.clear()
         self._bound.clear()
         self._assigned.clear()
+        self._calls.clear()
         # One text for each block takes a fraction of the memory of the sets.
         self._used = [" ".join(sorted(names)) for names in used]
+        self._called = [" ".join(sorted(names)) for names in called]
 
     def use_all(self, names: Iterable[str]) -> None:
         self._uses.setdefault(0, set()).update(names)
@@ -238,6 +258,29 @@ class Outline:
 
     def used_in(self, block: int) -> Iterator[str]:
         return iter(self._used[block].split())
+
+    def given_names_in(self, block: int) -> Iterator[str]:
+        """What its variables stand for."""
+        return chained.from_iterable(self.blocks[block].names.values())
+
+    def called_in(self, block: int) -> Iterator[str]:
+        return iter(self._called[block].split())
+
+    def outside_of_calls(self, rows: Iterable[int]) -> frozenset[int]:
+        """Those of the rows on which nothing is called or given to a call, idle calls aside. Can be
+        asked once."""
+        found = set()
+        calls = iter(sorted(self._call_rows))
+        self._call_rows = []
+        end = -1
+        first, last = next(calls, (None, -1))
+        for row in sorted(rows):
+            while first is not None and first <= row:
+                end = max(end, last)
+                first, last = next(calls, (None, -1))
+            if row > end:
+                found.add(row)
+        return frozenset(found)
 
     def _nest(self) -> None:
         """Find the block of every row, what is around it, and the class of every method."""

@@ -571,6 +571,7 @@ def test_the_walk_goes_on_in_the_file_after_a_text_was_read():
         ("sys.modules[bytes.fromhex('6f73').decode()]", ("py.hidden_name", "os")),
         ("__import__(bytes.fromhex('6f73').decode())", ("py.hidden_name", "os")),
         ("exec('import o' + 's')", ("py.hidden_name", "os")),
+        ("a = 'importlib.a' + 'bc'", ("py.hidden_name", "importlib.abc")),
         (f"a = {in_pieces(ENCODED)}", ("py.encoded_payload", "base64, text")),
         (f"a = {in_pieces(PACKED)}", ("py.encoded_payload", "zlib")),
         ("_0x3f2a = 1", ("py.hidden_name", "_0x3f2a")),
@@ -623,6 +624,7 @@ def test_a_method_that_python_calls_by_itself_is_used():
         "f(os)\ndef popen(a): pass\npopen('x')",
         "from importlib.metadata import EntryPoint\na: list[EntryPoint]",
         "a = [101, 118, 97, 108]",  # "eval", but only four numbers
+        "from base64 import *\nassert b64decode('YWJj') == b'abc'",
         "a = [" + "99999999999, " * 30 + "]",
         "getattr(os, 'O_BINARY', 0)",
         "getattr(os, 'O_' + flag)",
