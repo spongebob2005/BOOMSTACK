@@ -1,8 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 
 const now = new Date().toISOString();
-const today = now.slice(0, 10);
-const usage = { calls: 3, inputTokens: 1000, outputTokens: 200, bytes: 900 };
+// The browser of these tests runs in this time zone, where the day changes before it does in UTC.
+const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", dateStyle: "short" }).format(new Date(now));const usage = { calls: 3, inputTokens: 1000, outputTokens: 200, bytes: 900 };
 const by = (name: string | null) => ({ name, ...usage, guarded: 1, rerouted: 0, blocked: 1, unguarded: 0 });
 const HOSTILE = `<img src=x onerror="document.title='hacked'">${"x".repeat(250)}`;
 const summary = {
