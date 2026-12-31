@@ -67,7 +67,7 @@ What `context` holds:
 | `extraction.manifest` | The `package.json` of an npm package |
 | `manifests.listed` | What the index says about the version: `dependencies`, `install_scripts`, `commands`, `sha256`. A field is None if this index does not say, as for the first three on PyPI. None for a local file |
 | `manifests.packaged` | The same from each manifest in the file. There can be several, and nothing makes them agree |
-| `history` | Releases, publisher, age and signed build records, and in `earlier` what the version before this one depended on. None for a local file |
+| `history` | Releases, publisher, age and signed build records, and in `earlier` what the version before this one depended on. None for a local file, and if it could not be read, which leaves the scan incomplete; `context.is_local` tells the two apart |
 | `now` | The time of the scan. Use it instead of the clock |
 
 All text in it comes from the package and can be hostile. Never run it, and beware of regular expressions

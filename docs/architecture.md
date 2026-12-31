@@ -36,6 +36,13 @@ version that OSV lists as malicious is not downloaded, and bytes that do not mat
 not read. The ecosystem's module (`acquisition/acquire.py` for npm, `acquisition/pypi.py`) says which file
 a request leads to, how to check its bytes and how to read them.
 
+The registry's document about an npm package grows with every version, and its publisher decides by how much. One that
+is over the limits must not keep the code from being scanned, so `look_up` in `acquisition/acquire.py` then asks for
+the document of the one version. That is only done at a limit. An answer that is malformed or contradicts itself is a
+failed stage, because a second answer from the same place would not make it right. Without the history, there is no
+`PackageHistory` at all: one with a single version in it would look like that of a new package. The scan is incomplete.
+For PyPI a limit still ends the scan: its index only lists files and stays far below it.
+
 ## The file pip would install
 
 A version on PyPI is a set of files, and a scan is only worth something for the one that gets installed.

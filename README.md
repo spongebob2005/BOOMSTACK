@@ -155,6 +155,10 @@ runs at install time is analysed first. A scan that was cut off is incomplete: t
 built-in policy warns, or blocks in CI. Set `scan_timeout_s` and `python_s_per_mb` under
 `[limits]` in a `--config` file to change the limit.
 
+The registry's entry for an npm package lists all of its versions. If it is larger than the limits
+(`max_packument_mb` and `max_packument_parts`), only the entry of the requested version is read. The code
+is then scanned as usual, but nothing is compared with earlier versions, so the scan is incomplete.
+
 A local tarball is scanned by its path, for example
 `boomstack scan ./some-package-1.0.0.tgz`; its name and version are then only
 what its own `package.json` claims, so it is not looked up in OSV.
