@@ -1,7 +1,10 @@
 """The time limit one scan has, and the helper that stops waiting for a step."""
 
+import contextlib
+import gc
 import threading
 import time
+import weakref
 
 import pytest
 
@@ -57,6 +60,26 @@ def test_a_result_or_an_error_comes_back_from_the_thread():
 
     with pytest.raises(KeyError, match="boom"):
         run_until(NO_DEADLINE, fail, name="step")
+
+
+def test_what_failed_work_had_read_is_not_kept_with_its_error():
+    class Document:
+        pass
+
+    seen = []
+
+    def fail():
+        document = Document()
+        seen.append(weakref.ref(document))
+        raise ValueError("too large")
+
+    gc.disable()  # it would hide that something is kept
+    try:
+        with contextlib.suppress(ValueError):
+            run_until(NO_DEADLINE, fail, name="step")
+        assert seen[0]() is None
+    finally:
+        gc.enable()
 
 
 def test_waiting_ends_at_the_deadline_though_the_work_does_not():
