@@ -60,14 +60,22 @@ class PartialFindings(Exception):  # noqa: N818 (a signal, not an error)
         self.decisive = decisive
 
 
+# For a package from a registry. Whatever kept its history from being read left the scan incomplete.
+HISTORY_NOT_READ = "the history of the package in the registry was not read"
+
+
 @dataclass(frozen=True, slots=True)
 class AnalysisContext:
     identity: PackageIdentity
     contents: ArchiveContents
     extraction: Extraction
-    history: PackageHistory | None  # None for a local file
+    history: PackageHistory | None  # None for a local file, or if it was not read
     now: datetime  # timezone-aware; injected so results are reproducible
     manifests: Manifests = Manifests()
+
+    @property
+    def is_local(self) -> bool:
+        return not self.identity.registry
 
 
 class Plugin(Protocol):

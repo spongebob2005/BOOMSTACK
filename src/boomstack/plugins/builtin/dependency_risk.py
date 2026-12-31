@@ -30,7 +30,13 @@ from ...features.npm_dependencies import address_kind, without_password
 from ...features.package_files import installed_path
 from ...features.schema import KIND_DEPENDENCY_ADDRESS, KIND_DEPENDENCY_REPOSITORY
 from ...models import ArchiveFile, Dependency, EarlierVersion, Evidence, PluginFinding, Severity
-from ..base import AnalysisContext, PartialFindings, evidence_of, make_finding
+from ..base import (
+    HISTORY_NOT_READ,
+    AnalysisContext,
+    PartialFindings,
+    evidence_of,
+    make_finding,
+)
 from .typosquat import find_lookalike, popular_names
 
 _MAX_EVIDENCE = 5
@@ -84,7 +90,11 @@ class DependencyRiskPlugin:
         history = context.history
         earlier = history.earlier if history else None
         if history is None:
-            problems.append("a local file has no earlier version to compare its dependencies with")
+            problems.append(
+                "a local file has no earlier version to compare its dependencies with"
+                if context.is_local
+                else HISTORY_NOT_READ
+            )
         elif earlier and earlier.dependencies is None:
             problems.append(f"what {earlier.version} depends on is not known: {earlier.problem}")
 

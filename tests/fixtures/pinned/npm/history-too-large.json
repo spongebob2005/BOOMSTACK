@@ -1,0 +1,432 @@
+{
+  "report": {
+    "schema": "boomstack.report/v1",
+    "generated_at": "2026-12-09T12:00:00.000Z",
+    "tool": {
+      "name": "boomstack",
+      "version": "0.0.0"
+    },
+    "command": "scan",
+    "mode": "developer",
+    "package_manager": "npm",
+    "target": {
+      "kind": "registry",
+      "spec": "bs-fixture-dependencies@1.0.0",
+      "path": null
+    },
+    "package": {
+      "ecosystem": "npm",
+      "name": "bs-fixture-dependencies",
+      "version": "1.0.0",
+      "registry": "https://registry.npmjs.org",
+      "tarball_url": "https://registry.npmjs.org/bs-fixture-dependencies/-/bs-fixture-dependencies-1.0.0.tgz",
+      "integrity": "sha512-IoEyA7gLRR5Nht0t3d6qKd38nYZ22eb9cTjV348Jl9QK97Q6UV4f++9LkxXKNL20YrREY5VaXZDytuSIBFjywg==",
+      "integrity_source": "registry",
+      "integrity_verified": true,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 1000,
+      "file_count": 1
+    },
+    "stages": [
+      {
+        "id": "interception",
+        "label": "Interception",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "scan bs-fixture-dependencies@1.0.0"
+      },
+      {
+        "id": "resolution",
+        "label": "Resolution",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "bs-fixture-dependencies@1.0.0 -> 1.0.0"
+      },
+      {
+        "id": "advisories",
+        "label": "Advisory lookup",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "OSV: no advisories for bs-fixture-dependencies@1.0.0"
+      },
+      {
+        "id": "acquisition",
+        "label": "Acquisition",
+        "status": "warn",
+        "duration_ms": 0,
+        "detail": "1000 bytes downloaded; 1 file read in memory, nothing written to disk"
+      },
+      {
+        "id": "integrity",
+        "label": "Integrity",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "sha512: verified"
+      },
+      {
+        "id": "features",
+        "label": "Features",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "0 JavaScript files analysed, 28 features"
+      },
+      {
+        "id": "plugins",
+        "label": "Plugins",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "6 ran, 2 skipped, 0 failed; 3 findings"
+      },
+      {
+        "id": "rules",
+        "label": "Rule engine",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "none fired"
+      },
+      {
+        "id": "ml",
+        "label": "ML model",
+        "status": "disabled",
+        "duration_ms": 0,
+        "detail": "no trained model in this build"
+      },
+      {
+        "id": "risk",
+        "label": "Risk scoring",
+        "status": "warn",
+        "duration_ms": 0,
+        "detail": "score 0.55, band unknown, scan incomplete"
+      },
+      {
+        "id": "policy",
+        "label": "Policy",
+        "status": "ok",
+        "duration_ms": 0,
+        "detail": "warn by rule incomplete-scan"
+      },
+      {
+        "id": "install",
+        "label": "Install gate",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "scan does not install"
+      },
+      {
+        "id": "audit",
+        "label": "Audit log",
+        "status": "skipped",
+        "duration_ms": 0,
+        "detail": "no audit event written"
+      }
+    ],
+    "features": {
+      "schema": "npm-features-v1",
+      "extractor_version": "0.1.0",
+      "values": {
+        "hasInstallScript": false,
+        "useFileSystem": false,
+        "useFileSystemInScript": false,
+        "containSuspicousString": false,
+        "includeIP": false,
+        "includeDomain": 0,
+        "includeDomainInScript": 0,
+        "useNetwork": false,
+        "useNetworkInScript": false,
+        "useProcess": false,
+        "useProcessInScript": false,
+        "useProcessEnv": false,
+        "useProcessEnvInScript": false,
+        "useOperatingSystem": false,
+        "useEval": false,
+        "includeObfuscatedCode": false,
+        "includeBase64String": false,
+        "includeBase64StringInScript": false,
+        "includeByteString": false,
+        "useBase64Conversion": false,
+        "useBase64ConversionInScript": false,
+        "useBuffer": false,
+        "useEncryptAndEncode": false,
+        "hasImplicitInstallScript": false,
+        "scriptRemoteExec": false,
+        "scriptInlineNode": false,
+        "scriptReadsSecrets": false,
+        "useDynamicFunction": false
+      }
+    },
+    "plugins": [
+      {
+        "id": "install-hooks",
+        "version": "0.1.0",
+        "mandatory": true,
+        "status": "no_finding",
+        "duration_ms": 0,
+        "error": null,
+        "sha256": null
+      },
+      {
+        "id": "code-behaviour",
+        "version": "0.1.0",
+        "mandatory": true,
+        "status": "no_finding",
+        "duration_ms": 0,
+        "error": null,
+        "sha256": null
+      },
+      {
+        "id": "secret-exfiltration",
+        "version": "0.1.0",
+        "mandatory": true,
+        "status": "no_finding",
+        "duration_ms": 0,
+        "error": null,
+        "sha256": null
+      },
+      {
+        "id": "manifest-integrity",
+        "version": "0.1.0",
+        "mandatory": true,
+        "status": "no_finding",
+        "duration_ms": 0,
+        "error": null,
+        "sha256": null
+      },
+      {
+        "id": "dependency-risk",
+        "version": "0.1.0",
+        "mandatory": true,
+        "status": "finding",
+        "duration_ms": 0,
+        "error": null,
+        "sha256": null
+      },
+      {
+        "id": "typosquat",
+        "version": "0.1.0",
+        "mandatory": false,
+        "status": "no_finding",
+        "duration_ms": 0,
+        "error": null,
+        "sha256": null
+      },
+      {
+        "id": "metadata-anomaly",
+        "version": "0.1.0",
+        "mandatory": false,
+        "status": "skipped",
+        "duration_ms": 0,
+        "error": null,
+        "sha256": null
+      },
+      {
+        "id": "provenance",
+        "version": "0.1.0",
+        "mandatory": false,
+        "status": "skipped",
+        "duration_ms": 0,
+        "error": null,
+        "sha256": null
+      }
+    ],
+    "findings": [
+      {
+        "id": "f1",
+        "plugin_id": "dependency-risk",
+        "plugin_version": "0.1.0",
+        "signal_id": "deps.remote_address",
+        "family": "deps",
+        "group": "deps",
+        "severity": "high",
+        "confidence": 1.0,
+        "weight": 0.55,
+        "contribution": 0.55,
+        "in_script": false,
+        "at_start": false,
+        "counted": true,
+        "suppressed_by": null,
+        "explanation": "Installing the package also installs something from an address on the web instead of the registry. That code was not analysed here, and it can change at any time.",
+        "evidence": [
+          {
+            "kind": "manifest_field",
+            "location": "package/package.json:5",
+            "excerpt": "helper: http://192.0.2.1/helper.tgz"
+          }
+        ]
+      },
+      {
+        "id": "f2",
+        "plugin_id": "dependency-risk",
+        "plugin_version": "0.1.0",
+        "signal_id": "deps.repository_address",
+        "family": "deps",
+        "group": "deps",
+        "severity": "medium",
+        "confidence": 1.0,
+        "weight": 0.3,
+        "contribution": 0.3,
+        "in_script": false,
+        "at_start": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "Installing the package also installs something from a source repository instead of the registry. That code was not analysed here.",
+        "evidence": [
+          {
+            "kind": "manifest_field",
+            "location": "package/package.json:6",
+            "excerpt": "tools: git+https://git.example/tools.git"
+          }
+        ]
+      },
+      {
+        "id": "f3",
+        "plugin_id": "dependency-risk",
+        "plugin_version": "0.1.0",
+        "signal_id": "deps.lookalike_name",
+        "family": "deps",
+        "group": "deps",
+        "severity": "low",
+        "confidence": 0.8,
+        "weight": 0.1,
+        "contribution": 0.08,
+        "in_script": false,
+        "at_start": false,
+        "counted": false,
+        "suppressed_by": null,
+        "explanation": "The package depends on a package with nearly the name of a popular one.",
+        "evidence": [
+          {
+            "kind": "metadata",
+            "location": "versions.1.0.0",
+            "excerpt": "chalkk vs chalk"
+          }
+        ]
+      },
+      {
+        "id": "f4",
+        "plugin_id": "acquisition",
+        "plugin_version": "0.1.0",
+        "signal_id": "meta.history_unavailable",
+        "family": "meta",
+        "group": "meta",
+        "severity": "info",
+        "confidence": 1.0,
+        "weight": 0.0,
+        "contribution": 0.0,
+        "in_script": false,
+        "at_start": false,
+        "counted": true,
+        "suppressed_by": null,
+        "explanation": "What the registry says about all versions of this package is over a size limit. Only the scanned version was looked up, so nothing was compared with earlier ones.",
+        "evidence": [
+          {
+            "kind": "url",
+            "location": "https://registry.npmjs.org/bs-fixture-dependencies",
+            "excerpt": "response exceeded the 1000 byte cap"
+          }
+        ]
+      }
+    ],
+    "risk": {
+      "score": 0.55,
+      "band": "unknown",
+      "complete": false,
+      "incomplete_reasons": [
+        "the registry's entry for the package is too large, so its history was not read"
+      ],
+      "components": {
+        "s_rule": 0.0,
+        "s_plugin": 0.55,
+        "s_ml": null
+      },
+      "aggregation": "max(s_rule, s_plugin)",
+      "ml": {
+        "enabled": false,
+        "reason": "no trained model in this build"
+      },
+      "family_scores": {
+        "deps": 0.55,
+        "meta": 0.0
+      },
+      "rules_fired": [],
+      "thresholds": {
+        "medium": 0.2,
+        "t1": 0.4,
+        "t2": 0.75,
+        "calibrated": false
+      },
+      "reasons": [
+        "deps.remote_address (high) at package/package.json:5",
+        "the scan is incomplete: some checks did not finish"
+      ]
+    },
+    "decision": {
+      "action": "warn",
+      "rule_id": "incomplete-scan",
+      "policy_version": "default-0.2",
+      "policy_source": "builtin",
+      "policy_sha256": "9729ce8ce0491a9af69055762f638b10448a2ad66e74b8470c133c227c04ff01",
+      "exception_id": null,
+      "confirmed_by_user": null,
+      "effective_action": "block",
+      "decided_by": null
+    },
+    "install": null,
+    "limitations": [
+      "The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
+      "No machine-learning model is used in this version: the score comes from rules and plugins only.",
+      "Only this package was checked; its dependencies were not scanned.",
+      "Nothing was installed: scan only downloads and reads the package.",
+      "The metadata-anomaly plugin was skipped: the history of the package in the registry was not read.",
+      "The provenance plugin was skipped: the history of the package in the registry was not read.",
+      "What the dependency-risk plugin reports is not complete: the history of the package in the registry was not read."
+    ],
+    "exit_code": 3,
+    "duration_ms": 0,
+    "dependencies": null,
+    "already_installed": null,
+    "replaced": null,
+    "conflicts": null,
+    "for_other_systems": null
+  },
+  "text": [
+    "BOOM STACK scan: bs-fixture-dependencies@1.0.0 (npm, registry, developer mode)",
+    "Integrity: sha512 verified against registry.npmjs.org",
+    "Advisory:  OSV: no advisories for bs-fixture-dependencies@1.0.0",
+    "Verdict:   WARN -> BLOCK (not confirmed: scan does not install)   rule incomplete-scan, policy default-0.2 (builtin)",
+    "Risk:      0.55 of 1, band unknown   (warn at 0.40, block at 0.75; placeholder thresholds)",
+    "           s_rule 0.00   s_plugin 0.55   s_ml disabled   (s = max(s_rule, s_plugin))",
+    "           incomplete: the registry's entry for the package is too large, so its history was not read",
+    "Pipeline:  interception ok > resolution ok > advisories ok > acquisition warn > integrity ok >",
+    "           features ok > plugins ok > rules ok > ml disabled > risk warn > policy ok >",
+    "           install skipped > audit skipped",
+    "",
+    "Findings: 4 (2 counted in the score)",
+    "  HIGH     deps.remote_address  package/package.json:5",
+    "           Installing the package also installs something from an address on the web instead of the registry. That code was not analysed here, and it can change at any time.",
+    "           > helper: http://192.0.2.1/helper.tgz",
+    "  MEDIUM   deps.repository_address  package/package.json:6  [not counted]",
+    "           Installing the package also installs something from a source repository instead of the registry. That code was not analysed here.",
+    "           > tools: git+https://git.example/tools.git",
+    "  LOW      deps.lookalike_name  versions.1.0.0  [not counted]",
+    "           The package depends on a package with nearly the name of a popular one.",
+    "           > chalkk vs chalk",
+    "  INFO     meta.history_unavailable  https://registry.npmjs.org/bs-fixture-dependencies",
+    "           What the registry says about all versions of this package is over a size limit. Only the scanned version was looked up, so nothing was compared with earlier ones.",
+    "           > response exceeded the 1000 byte cap",
+    "",
+    "Top reasons:",
+    "  - deps.remote_address (high) at package/package.json:5",
+    "  - the scan is incomplete: some checks did not finish",
+    "",
+    "Limitations:",
+    "  - The risk weights and the t1 and t2 thresholds are placeholders that have not been calibrated on labelled data.",
+    "  - No machine-learning model is used in this version: the score comes from rules and plugins only.",
+    "  - Only this package was checked; its dependencies were not scanned.",
+    "  - Nothing was installed: scan only downloads and reads the package.",
+    "  - The metadata-anomaly plugin was skipped: the history of the package in the registry was not read.",
+    "  - The provenance plugin was skipped: the history of the package in the registry was not read.",
+    "  - What the dependency-risk plugin reports is not complete: the history of the package in the registry was not read.",
+    "",
+    "Exit code 3: warn not confirmed"
+  ]
+}

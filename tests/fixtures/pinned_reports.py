@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from boomstack.acquisition.fetch import FetchError
+from boomstack.acquisition.fetch import FetchError, ResponseTooLarge
 from boomstack.acquisition.integrity import compute_sri
 from boomstack.advisories import Advisory, AdvisoryResult
 from boomstack.config import load_config
@@ -125,6 +125,7 @@ class Case:
     change: Callable[[dict[str, Any]], None] | None = None  # edits the registry document
     advisories: AdvisoryResult | None = None
     failure: Exception | None = None  # what fetching the registry document raises
+    is_too_large: bool = False  # the registry document, but not that of the one version
 
 
 def _settled(doc: dict[str, Any], version: str) -> None:
@@ -202,6 +203,7 @@ CASES: dict[str, Case] = {
         _BENIGN, mode="ci", failure=FetchError("network error: ConnectionError")
     ),
     "typosquat-ci": Case("expresz", mode="ci"),
+    "history-too-large": Case("bs-fixture-dependencies", is_too_large=True),
 }
 
 
@@ -215,6 +217,10 @@ def _registry(case: Case, data: bytes) -> FakeFetcher:
         _settled(doc, case.version)
     if case.change is not None:
         case.change(doc)
+    if case.is_too_large:
+        alone = json.dumps(doc["versions"][case.version]).encode()
+        cap = ResponseTooLarge("response exceeded the 1000 byte cap")
+        return FakeFetcher({url: cap, f"{url}/{case.version}": alone, tarball: data})
     return FakeFetcher({url: json.dumps(doc).encode(), tarball: data})
 
 
