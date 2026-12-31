@@ -256,7 +256,7 @@ def test_a_package_with_too_large_a_document_is_still_read(config, selector):
     assert not result.complete
     assert result.history is None
     [finding] = result.findings
-    assert (finding.signal_id, finding.severity) == ("meta.history_unavailable", "info")
+    assert (finding.signal_id, finding.severity) == ("acquisition.history_unavailable", "info")
     assert finding.evidence[0].excerpt == "too big"
 
 
@@ -269,8 +269,30 @@ def test_too_many_parts_are_too_large_too(config):
     limits = dataclasses.replace(config.limits, max_packument_parts=500)
     small = dataclasses.replace(config, limits=limits)
     result = acquire_registry(parse_spec("bs-fixture-benign"), small, fetcher)
-    assert [f.signal_id for f in result.findings] == ["meta.history_unavailable"]
+    assert [f.signal_id for f in result.findings] == ["acquisition.history_unavailable"]
     assert "over the 500 cap" in result.findings[0].evidence[0].excerpt
+    assert result.contents is not None
+
+
+def test_the_large_document_is_gone_before_the_small_one_is_asked_for(config):
+    gone = []
+
+    class Document(bytes):
+        def __del__(self):
+            gone.append(True)
+
+    class Registry(FakeFetcher):
+        def get(self, url, **options):
+            if url.endswith("/bs-fixture-benign"):
+                return Document(b"," * 1000)
+            if url.endswith("/latest"):
+                assert gone
+            return super().get(url, **options)
+
+    fetcher = Registry(serve_too_large("bs-fixture-benign", {"1.0.0": BENIGN}).responses)
+    limits = dataclasses.replace(config.limits, max_packument_parts=500)
+    small = dataclasses.replace(config, limits=limits)
+    result = acquire_registry(parse_spec("bs-fixture-benign"), small, fetcher)
     assert result.contents is not None
 
 
@@ -280,7 +302,7 @@ def test_a_file_that_names_another_package_is_reported_beside_the_missing_histor
     fetcher = serve_too_large("bs-fixture-benign", {"1.0.0": tarball})
     result = acquire_registry(parse_spec("bs-fixture-benign"), config, fetcher)
     signals = [f.signal_id for f in result.findings]
-    assert signals == ["manifest.identity_mismatch", "meta.history_unavailable"]
+    assert signals == ["manifest.identity_mismatch", "acquisition.history_unavailable"]
 
 
 @pytest.mark.parametrize(
@@ -451,7 +473,7 @@ def test_the_planned_file_is_read_without_the_history_too(config, kind):
     assert result.contents is not None
     assert result.artifact.integrity_verified
     assert not result.complete
-    assert [f.signal_id for f in result.findings] == ["meta.history_unavailable"]
+    assert [f.signal_id for f in result.findings] == ["acquisition.history_unavailable"]
 
 
 def test_the_document_of_a_version_has_to_confirm_the_planned_hash_too(config):

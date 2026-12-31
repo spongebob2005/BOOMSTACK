@@ -305,9 +305,9 @@
         "id": "f4",
         "plugin_id": "acquisition",
         "plugin_version": "0.1.0",
-        "signal_id": "meta.history_unavailable",
-        "family": "meta",
-        "group": "meta",
+        "signal_id": "acquisition.history_unavailable",
+        "family": "acquisition",
+        "group": "acquisition",
         "severity": "info",
         "confidence": 1.0,
         "weight": 0.0,
@@ -344,8 +344,8 @@
         "reason": "no trained model in this build"
       },
       "family_scores": {
-        "deps": 0.55,
-        "meta": 0.0
+        "acquisition": 0.0,
+        "deps": 0.55
       },
       "rules_fired": [],
       "thresholds": {
@@ -410,7 +410,7 @@
     "  LOW      deps.lookalike_name  versions.1.0.0  [not counted]",
     "           The package depends on a package with nearly the name of a popular one.",
     "           > chalkk vs chalk",
-    "  INFO     meta.history_unavailable  https://registry.npmjs.org/bs-fixture-dependencies",
+    "  INFO     acquisition.history_unavailable  https://registry.npmjs.org/bs-fixture-dependencies",
     "           What the registry says about all versions of this package is over a size limit. Only the scanned version was looked up, so nothing was compared with earlier ones.",
     "           > response exceeded the 1000 byte cap",
     "",

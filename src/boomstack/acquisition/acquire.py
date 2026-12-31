@@ -159,7 +159,8 @@ def look_up(spec: PackageSpec, config: Config, fetcher: Fetcher) -> Resolution:
     except FetchError as exc:
         # The same type, because it decides which signal the report has.
         raise type(exc)(
-            f"{exc}; asked for {spec} alone, because of all versions: {problem}"
+            f"{exc}; only {spec} was asked for, "
+            f"as the list of all versions was too large: {problem}"
         ) from exc
     return resolve_version(spec, manifest, problem)
 
@@ -191,7 +192,7 @@ def _history_unavailable(resolution: Resolution, registry: str) -> PluginFinding
         plugin_id=ACQUISITION_PLUGIN_ID,
         plugin_version=ACQUISITION_VERSION,
         status="finding",
-        signal_id="meta.history_unavailable",
+        signal_id="acquisition.history_unavailable",
         severity=Severity.INFO,  # not checked is not the same as risky; the scan is incomplete
         confidence=1.0,
         evidence=(Evidence("url", url, resolution.problem),),

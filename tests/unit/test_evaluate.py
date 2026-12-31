@@ -233,6 +233,19 @@ def _hook_package():
     )
 
 
+def test_an_exception_for_the_metadata_does_not_cover_a_missing_history(config, tmp_path):
+    policy_path = tmp_path / "policy.toml"
+    policy_path.write_text(_TEAM_POLICY, encoding="utf-8")
+    fetcher = serve_too_large("bs-fixture-hook", {"1.0.0": _hook_package()})
+    acquisition = acquire_registry(parse_spec("bs-fixture-hook@1.0.0"), config, fetcher)
+    result = evaluate(acquisition, config, load_policy(policy_path), "developer", now=NOW)
+    waived = {finding.signal_id for finding, _ in result.exceptions.waived}
+    kept = {f.signal_id for f in result.assessment.findings}
+    assert "hooks.runs_js" in waived
+    assert "acquisition.history_unavailable" in kept
+    assert result.assessment.band == "unknown"
+
+
 def test_exception_waives_a_reviewed_hook_for_one_version(config, tmp_path):
     policy_path = tmp_path / "policy.toml"
     policy_path.write_text(_TEAM_POLICY.replace(_TRUSTED_RULE, ""), encoding="utf-8")
