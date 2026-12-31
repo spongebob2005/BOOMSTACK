@@ -352,3 +352,28 @@ def test_both_sides_of_a_long_value_are_shown(config):
     (finding,) = run(config, Manifests(listed, (packaged,))).findings
     assert "aaa" in finding.evidence[0].excerpt
     assert "bbb" in finding.evidence[0].excerpt
+
+
+@pytest.mark.parametrize(
+    ("folder", "expected"),
+    [
+        ("foo_bar-1.0.dist-info", None),
+        ("foo-bar-1.0.dist-info", "name 'foo-bar'; foo-bar-1.0.dist-info: 'foo'"),
+    ],
+)
+def test_the_folder_of_a_wheel_is_read_like_pip_does(config, tmp_path, folder, expected):
+    # The format wants the first spelling. From the second, pip gets the name foo, which is not
+    # the one in METADATA.
+    members = [
+        ZipMember("foo_bar.py", b""),
+        ZipMember(f"{folder}/METADATA", b"Metadata-Version: 2.1\nName: foo-bar\nVersion: 1.0\n"),
+        ZipMember(f"{folder}/WHEEL", b"Wheel-Version: 1.0\n"),
+    ]
+    path = tmp_path / "foo_bar-1.0-py3-none-any.whl"
+    path.write_bytes(make_wheel_archive(folder, members))
+    found = about_manifest(report_on(config, str(path), "pip"))
+    if expected is None:
+        assert found == {}
+    else:
+        evidence = found["manifest.copies_differ"]["evidence"]
+        assert expected in [e["excerpt"] for e in evidence]

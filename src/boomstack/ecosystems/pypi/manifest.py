@@ -94,7 +94,9 @@ def _packaged(
 ) -> Iterator[Manifest]:
     folder = metadata.path.rpartition("/")[0]
     if folder.endswith(DIST_INFO):
-        # For an installed package, pip and Python read the name and the version from here.
+        # For an installed package, pip and Python read the name and the version from here. Like
+        # them, this splits at the first hyphen: the format wants a hyphen of the name to be
+        # written as an underscore, and what pip gets from a folder without that is the point.
         name, _, version = folder.removesuffix(DIST_INFO).partition("-")
         yield Manifest(folder, canonical_name(name), canonical_version(version))
     entry = contents.get(metadata.path)
