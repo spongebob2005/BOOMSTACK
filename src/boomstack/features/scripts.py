@@ -18,6 +18,7 @@ What a hook runs is followed too, so a payload cannot hide one step away from th
 - the commands in a ``binding.gyp``, and those that JavaScript starts which runs at install time;
 - ``npm run`` / ``yarn`` / ``pnpm`` / ``node --run`` scripts and ``sh -c`` / ``cmd /c`` strings;
 - the commands of the package itself (``bin``), which npm makes before it runs the hooks;
+- what ``pip`` builds from a folder of the package, and the addresses in its lists of packages;
 - all of that behind shell keywords (``if``, ``do``), behind programs that start another one
   (``timeout 5 node x.js``), and in ``$(...)``.
 
@@ -28,7 +29,8 @@ variable stands for every value that it was given, and a copy for the file that 
 A target that cannot be read, that the text does not tell, that a hook makes, or that is not in the
 package (a downloaded file, ``npx``, another package's file), is reported rather than skipped, so
 code the scanner did not see never looks clean. Downloading something and running a file from
-outside the package in the same script is treated as download-and-run.
+outside the package in the same script is treated as download-and-run, and so is giving an address
+to a program that installs packages.
 
 The command text comes from the package and is untrusted. It is taken apart only to classify it.
 """
@@ -47,12 +49,23 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from itertools import islice, pairwise, product
-from typing import Any
+from typing import Any, TypeVar
 
 from ..deadline import NO_DEADLINE, Deadline, OutOfTime
 from .attack_signs import SIGN_CAPABILITIES, attack_signs
 from .entry_points import commands
 from .gyp import GYP_FILE, NotRead, gyp_commands
+from .install_commands import (
+    PIP_RE,
+    SYSTEM_INSTALLERS,
+    fetches_and_runs,
+    installed_files,
+    is_install,
+    is_install_and_test,
+    is_shared,
+    pip_arguments,
+    runs_address,
+)
 from .js_ast import HERE, UNKNOWN, Command, FileAnalysis, analyse_js, is_relative_specifier
 from .known_places import PLACE_CAPABILITIES, SECRET_VARIABLES, known_places
 from .module_loading import TYPES_CONDITION, ModuleLoading
@@ -232,9 +245,13 @@ _BUN_CHANGES_CODE = frozenset(
     | {"--tsconfig-override", "--jsx-factory", "--jsx-fragment", "--jsx-import-source"}
 )
 _BUN_SETTINGS = "bunfig.toml"  # of the folder that Bun runs in; can name code to load first
-_MANAGER_FETCH = frozenset({"install", "i", "add", "isntall", "exec", "x", "dlx", "ci"})
-_NPM_SCRIPT_ALIASES = {"test": ("test",), "t": ("test",), "tst": ("test",), "start": ("start",)}
-_NPM_SCRIPT_ALIASES |= {"stop": ("stop",), "restart": ("restart", "stop", "start")}
+_ARCHIVE_FOR_PIP_RE = re.compile(r"\.(?:whl|zip|tar\.\w{2,3}|tgz)$", re.IGNORECASE)
+_NPM_SCRIPT_ALIASES = {
+    **dict.fromkeys(("t", "tst", "tes", "test"), ("test",)),
+    **dict.fromkeys(("start",), ("start",)),
+    **dict.fromkeys(("sto", "stop"), ("stop",)),
+    **dict.fromkeys(("res", "rest", "resta", "restar", "restart"), ("restart", "stop", "start")),
+}
 _NPM_START = "server.js"  # what "npm start" runs without a script of that name
 _OTHER_WORKSPACES = ("-w", "--workspace", "-ws", "--filter", "-F", "--recursive")
 # Settings for the shell and the Node.js of "npm run", in the folder that it is started in.
@@ -330,15 +347,10 @@ _CMD_COMMAND_RE = re.compile(r"(?:/[a-z](?::\w+)?)*?/[ckr](.*)", re.IGNORECASE |
 # What Windows starts without the ending being given, and the programs that run such files.
 _WINDOWS_PROGRAMS = (".com", ".exe", ".bat", ".cmd", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".msc")
 _WINDOWS_HOSTS = frozenset({"cscript", "wscript", "mshta", "rundll32", "regsvr32", "msiexec"})
-# Programs that start the file that they are given or open it, and those that install a package of
-# the system, whose scripts they run.
+# Programs that start the file that they are given or open it.
 _OPENERS = frozenset(
     {"start-process", "saps", "invoke-item", "ii", "open", "xdg-open", "explorer", "cygstart"}
 )
-_SYSTEM_INSTALLERS = frozenset(
-    {"dpkg", "rpm", "apt", "apt-get", "dnf", "yum", "zypper", "installer", "msiexec"}
-)
-_SYSTEM_PACKAGES = (".deb", ".rpm", ".pkg", ".msi", ".msix", ".appimage", ".mpkg")
 # What only shows in a window. Other programs can stand in any file.
 _SHOWN_RE = re.compile(r"\.(?:html?|md|txt|pdf|png|jpe?g|gif|svg)$", re.IGNORECASE)
 _PROGRAM_ENDINGS = (
@@ -384,6 +396,7 @@ _COMMENTS = {
     "other": ("#", "//"),
 }
 _MAX_PYTHON_CHARS = 1_000_000
+_Package = TypeVar("_Package")
 _PYTHON_IMPORT_RE = re.compile(
     r"^[ \t]*+(?:from[ \t]++([\w.]++)[ \t]++import[ \t(]++([\w, \t]*+)"
     r"|import[ \t]++([\w., \t]++))",
@@ -974,6 +987,7 @@ class Follower:
         self, segment: Segment, words: list[str], where: _Where, flavour: str
     ) -> tuple[str, str] | None:
         code = flavour in _CODE
+        is_makefile = code and _MAKEFILE_RE.fullmatch(posixpath.basename(where.path).lower())
         if code and words[0] in KEYWORDS:
             return None
         self.node_options(words, where)
@@ -1002,6 +1016,8 @@ class Follower:
                 from_input = True
                 _, source, given = program(segment.piped_from.words if segment.piped_from else ())
                 args += given if source in ("echo", "printf") else ()
+            if not code or is_makefile:
+                self.from_address(raw, name, args, where)
             if not code:
                 self.write(segment, name, args)
             if name in _MAKE and "-" in args:
@@ -1117,24 +1133,75 @@ class Follower:
                     found += self.there(f"{word}{ending}")
         return found
 
-    def opened(self, name: str, args: list[str], where: _Where) -> None:
+    def opened(self, args: list[str], where: _Where) -> None:
         """Report what a program starts that is not in the package, like a file from elsewhere that
         is run directly."""
         for word in args:
             if word.startswith("-") or "://" in word:
                 continue
-            is_program = word.lower().endswith(_SYSTEM_PACKAGES)
-            if name in _OPENERS:
-                is_file = _PATH_LIKE_RE.search(word) and not _SHOWN_RE.search(word)
-                is_program = is_file or UNKNOWN_FILE_RE.search(word)
-            if is_program:
+            is_file = _PATH_LIKE_RE.search(word) and not _SHOWN_RE.search(word)
+            if is_file or UNKNOWN_FILE_RE.search(word):
                 self.others(self.there(word), word, where)
+
+    def installed(self, name: str, args: list[str], where: _Where) -> None:
+        """Report the packages that an installer of the system gets as files: it runs their
+        scripts."""
+        for word in self.followed(installed_files(name, args), where):
+            targets = self.there(word)
+            self.others(targets, word, where)
+            for target in targets:
+                self.report(KIND_SCRIPT_RUNS_UNREADABLE, target, where)
+
+    def from_address(self, raw: str, name: str, args: list[str], where: _Where) -> None:
+        """Report a command that runs what it gets from an address."""
+        if runs_address(name, args) or is_shared(raw):
+            kind = KIND_SCRIPT_REMOTE_EXEC
+            self.add(kind, where.path, where.line, where.excerpt, where.hook)
+
+    def followed(self, packages: Iterable[_Package], where: _Where) -> list[_Package]:
+        """As many of the packages that a command installs as are looked at."""
+        found = list(islice(packages, _MAX_SEGMENTS + 1))
+        if len(found) > _MAX_SEGMENTS:
+            shown = "more packages than are followed per command"
+            self.report(KIND_SCRIPT_RUNS_UNREADABLE, shown, where)
+        return found[:_MAX_SEGMENTS]
+
+    def pip(self, name: str, args: list[str], where: _Where) -> None:
+        """Follow what pip installs from the package, and report what it gets from elsewhere."""
+        for word, option in self.followed(pip_arguments(args), where):
+            if option in ("-r", "--requirement"):
+                for file in self.found(word):
+                    self.requirements(file, where)
+                continue
+            path = word.partition("[")[0]  # "./folder[extra]"
+            for archive in self.found(path) if _ARCHIVE_FOR_PIP_RE.search(path) else ():
+                self.report(KIND_SCRIPT_RUNS_UNREADABLE, archive, where)
+            builds = self.found(f"{path}/setup.py")
+            for file in builds:
+                self.run_script(file, "python", where)
+            # The tool that it names can run files of the package, too.
+            settings = self.found(f"{path}/pyproject.toml")
+            for file in settings:
+                self.report(KIND_SCRIPT_RUNS_UNREADABLE, file, where)
+            if not (builds or settings):
+                self.report(KIND_SCRIPT_RUNS_EXTERNAL, f"{name} install {word}", where)
+
+    def requirements(self, file: str, where: _Where) -> None:
+        """Look for addresses in a list of packages for pip."""
+        for copy in self.files.copies(file):
+            for number, line in enumerate((copy.text or "").splitlines(), 1):
+                if runs_address("pip", ["install", *line.partition("#")[0].split()]):
+                    self.add(KIND_SCRIPT_REMOTE_EXEC, copy.path, number, line, where.hook)
 
     def given(self, name: str, args: list[str], where: _Where) -> None:
         """Follow the files that a program gets and that are programs themselves. A linter only
         reads them, but install scripts have little use for one."""
-        if name in _OPENERS or name in _SYSTEM_INSTALLERS:
-            self.opened(name, args, where)
+        if name in _OPENERS:
+            self.opened(args, where)
+        elif name in SYSTEM_INSTALLERS:
+            self.installed(name, args, where)
+        elif PIP_RE.fullmatch(name):
+            self.pip(name, args, where)
         host = name in _WINDOWS_HOSTS
         for argument in args:
             words = [argument, argument.partition("=")[2], argument.partition(",")[0]]
@@ -1393,6 +1460,8 @@ class Follower:
                 return None
             return "js"
         manager = base_name(entry).removesuffix(".js").removesuffix("-cli")
+        if manager in PACKAGE_STARTERS:
+            self.from_address(manager, manager, args[args.index(entry) + 1 :], where)
         if manager in PACKAGE_MANAGERS:  # as in "node $npm_execpath run build"
             self.package_manager(manager, args[args.index(entry) + 1 :], where)
             if entry == manager and not self.program_files(entry):
@@ -1445,7 +1514,7 @@ class Follower:
                 continue
             if argument == "exec" and not running:
                 self.nested(" ".join(args[index + 1 :]), "posix", where)
-            elif argument in _MANAGER_FETCH and not running:
+            elif not running and (is_install(argument, "bun") or fetches_and_runs(argument)):
                 self.package_manager("bun", args[index:], where)
             elif self.package_script(argument, where):
                 pass
@@ -1635,7 +1704,7 @@ class Follower:
                     self.python(value, where.path, where, where.line)
                 self.other_code(value, where)
             elif meaning == "module":
-                self.python_module(name, value, where)
+                self.python_module(name, value, list(left), where)
                 return None
             elif meaning == "file":
                 self.script_argument(value, language, where)
@@ -1699,7 +1768,7 @@ class Follower:
         for name in dict.fromkeys(names):
             self.library(name, where)
 
-    def python_module(self, name: str, module: str, where: _Where) -> None:
+    def python_module(self, name: str, module: str, args: list[str], where: _Where) -> None:
         files = dict.fromkeys([*self.imported(module), *self.imported(f"{module}.__main__")])
         for file in files:
             self.run_script(file, "python", where)
@@ -1707,6 +1776,9 @@ class Follower:
             self.not_said(f"{name} -m {module}", where)
         elif not files:
             self.report(KIND_SCRIPT_RUNS_EXTERNAL, f"{name} -m {module}".strip(), where)
+        if PIP_RE.fullmatch(module):
+            self.from_address(module, module, args, where)
+            self.pip(f"{name} -m {module}", args, where)
 
     def library(self, name: str, where: _Where) -> None:
         """Follow the file or the module of the package that is meant by a name, if there is one."""
@@ -1760,10 +1832,12 @@ class Follower:
                 self.not_said(f"scripts of {name} {workspaces[0]}", where)
             self.others([name], " ".join([name, *words[:2]]), where)
         for index, word in enumerate(words):
-            if word in _MANAGER_FETCH:
+            if is_install_and_test(word, name):
+                self.package_script("test", where)
+            if is_install(word, name) or fetches_and_runs(word):
                 # Installing or running a named package fetches code that this scan did not see.
                 if len(words) > index + 1:
-                    self.install_from(words[index + 1 :], where, run=word in ("exec", "x", "dlx"))
+                    self.install_from(words[index + 1 :], where, run=fetches_and_runs(word))
                     fetched = " ".join([name, *words[index : index + 3]])
                     self.report(KIND_SCRIPT_RUNS_EXTERNAL, fetched, where)
                 else:
@@ -1782,7 +1856,7 @@ class Follower:
     def install_from(self, words: list[str], where: _Where, *, run: bool) -> None:
         """Follow the hooks of packages that are a folder or an archive in this one, and their
         commands if they are run."""
-        for word in words[:_MAX_SEGMENTS]:
+        for word in self.followed(words, where):
             path = word.removeprefix("file:").removeprefix("link:")
             for archive in self.found(path) if _ARCHIVE_RE.search(path) else ():
                 self.report(KIND_SCRIPT_RUNS_UNREADABLE, archive, where)
