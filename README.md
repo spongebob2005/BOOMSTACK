@@ -524,5 +524,4 @@ package ecosystem has to provide.
 
 Student project by Group 3, B.E. Information Technology, APCOER Pune.
 
-No software license is currently specified. Contact the project maintainers
-before reusing or redistributing this code.
+Copyright 2026 The BOOM STACK authors. Released under the [Apache License 2.0](LICENSE).
