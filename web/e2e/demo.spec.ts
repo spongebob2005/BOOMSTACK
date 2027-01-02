@@ -38,4 +38,16 @@ for (const width of [320, 768, 1280])
     await page.goto("dashboard-demo.html");
     await expect(page.getByRole("heading", { name: "Machines" })).toBeVisible();
     await expectNoSidewaysScroll(page);
+    // Columns are out of sight exactly when the page says so.
+    const table = page.getByRole("group", { name: "AI calls, table" });
+    const hidden = await table.evaluate((el) => el.scrollWidth > el.clientWidth);
+    await expect(page.getByText("Scroll the table sideways")).toBeVisible({ visible: hidden });
   });
+
+test("high-contrast mode keeps the bars and the chosen lane", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto("dashboard-demo.html");
+  const bar = page.getByRole("group", { name: /over time\./ }).locator("button span").first();
+  await expect(bar).toHaveCSS("background-color", "rgb(95, 120, 148)");
+  await expect(page.getByRole("button", { name: "AI calls" })).toHaveCSS("text-decoration-line", "underline");
+});

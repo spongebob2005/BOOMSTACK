@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { expectNoSidewaysScroll } from "./helpers";
 
 // A phone: touch, coarse pointer, 390px wide.
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
@@ -24,6 +25,14 @@ for (const path of ["index.html", "report.html", "dashboard-demo.html"]) {
     expect(await smallTargets(page)).toEqual([]);
     await page.getByRole("button", { name: "Menu" }).click();
     expect(await smallTargets(page)).toEqual([]);
+  });
+}
+
+for (const path of ["index.html", "report.html"]) {
+  test(`${path} does not scroll sideways on the narrowest phone`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.goto(path);
+    await expectNoSidewaysScroll(page);
   });
 }
 

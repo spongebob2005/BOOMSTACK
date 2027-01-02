@@ -24,21 +24,23 @@ export function Walkthrough() {
             </h2>
             <p className="mt-3 max-w-[52ch] text-[0.95rem] text-fog md:text-base">{sample.note} Every station shows what that real run reported.</p>
           </div>
-          <Tabs value={id} onValueChange={setId}>
-            <TabsList variant="line" aria-label="Choose a run" className="h-auto flex-wrap justify-start gap-x-2 gap-y-1 group-data-horizontal/tabs:h-auto">
+          <Tabs value={id} onValueChange={setId} className="max-w-full">
+            <TabsList variant="line" aria-label="Choose a run" className="h-auto max-w-full flex-wrap justify-start gap-x-2 gap-y-1 group-data-horizontal/tabs:h-auto">
               {RUNS.map((run) => (
-                <TabsTrigger key={run.id} value={run.id} className="h-auto min-h-10 flex-none pointer-coarse:min-h-11 whitespace-normal px-3 text-left text-[0.95rem] text-fog data-[state=active]:text-chalk">
+                <TabsTrigger key={run.id} value={run.id} id={`walk-${run.id}`} aria-controls="walk-run" className="h-auto min-h-10 max-w-full flex-none pointer-coarse:min-h-11 whitespace-normal px-3 text-left text-[0.95rem] text-fog data-[state=active]:text-chalk">
                   {run.tab}
                 </TabsTrigger>
               ))}
             </TabsList>
           </Tabs>
         </div>
-        <p className="mt-4 w-fit max-w-full overflow-x-auto whitespace-nowrap rounded-md border border-steel bg-bay-deep/70 px-4 py-2 font-mono text-xs md:mt-6 md:text-sm">
-          <span className="text-hazard-ink" aria-hidden="true">$ </span>
-          {sample.command}
-        </p>
-        <Conveyor report={sample.report} mode="scroll" pin={section} />
+        <div id="walk-run" role="tabpanel" aria-labelledby={`walk-${id}`}>
+          <p className="mt-4 w-fit max-w-full overflow-x-auto whitespace-nowrap rounded-md border border-steel bg-bay-deep/70 px-4 py-2 font-mono text-xs md:mt-6 md:text-sm">
+            <span className="text-hazard-ink" aria-hidden="true">$ </span>
+            {sample.command}
+          </p>
+          <Conveyor report={sample.report} mode="scroll" pin={section} />
+        </div>
       </div>
     </section>
   );

@@ -92,7 +92,7 @@ export function Dashboard({ source, onEnded, children }: Props) {
           type="button"
           aria-current={lane === id ? "page" : undefined}
           onClick={() => open(id)}
-          className="min-h-11 rounded-full px-4 text-sm text-fog hover:text-chalk aria-[current=page]:bg-steel aria-[current=page]:text-chalk"
+          className="min-h-11 rounded-full px-4 text-sm text-fog hover:text-chalk aria-[current=page]:bg-steel aria-[current=page]:text-chalk forced-colors:aria-[current=page]:underline"
         >
           {label}
         </button>
@@ -144,7 +144,7 @@ function Overview({ lane, summary, days, today }: { lane: Lane; summary: api.Sum
     <>
       <section aria-label="Totals" className="py-3 lg:col-span-2">
         <p className="mb-6">
-          <span className="text-5xl font-bold tracking-tight">{compact(total)}</span>{" "}
+          <span className="mr-1 text-5xl font-bold tracking-tight">{compact(total)}</span>{" "}
           <span className="text-lg text-fog">
             {lane === "ai" ? (total === 1 ? "AI call" : "AI calls") : total === 1 ? "package check" : "package checks"}
             {lane === "ai" && usage.inputTokens + usage.outputTokens > 0 && `, ${compact(usage.inputTokens + usage.outputTokens)} tokens`}
@@ -178,7 +178,7 @@ function Overview({ lane, summary, days, today }: { lane: Lane; summary: api.Sum
 function UsageTable({ title, note, first, rows, missing }: { title: string; note?: string; first: string; rows: api.UsageBy[]; missing: string }) {
   return (
     <Card title={title} note={note}>
-      <div className="overflow-x-auto" tabIndex={0} role="region" aria-label={title}>
+      <div className="overflow-x-auto" tabIndex={0} role="group" aria-label={`${title}, table`}>
         <table className="w-full text-sm">
           <thead className="border-b border-steel">
             <tr>
