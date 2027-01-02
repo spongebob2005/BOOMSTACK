@@ -4,6 +4,8 @@ BoomStack writes what it decides to a log on the machine where it runs. The dash
 logs from the machines that you choose and shows AI calls and package checks together: what was
 guarded, rerouted, warned about or blocked, by which app, for which service, and how much AI was used.
 
+The website shows it with example data, on the page `dashboard-demo.html`.
+
 It is optional. Nothing is sent until you run `boomstack dashboard send`, and a server that is slow
 or down never holds up a scan, an install or an AI call.
 
@@ -92,6 +94,7 @@ it deletes them too.
 ## Work on it
 
 The server is in `dashboard/` and needs Node.js 24 or newer; the page is in `web/src/pages/dashboard/`.
+`Dashboard.tsx` there is also what the website shows, so a change to it changes both.
 
 ```bash
 docker run --rm -d --name boomstack-mongo -p 127.0.0.1:27017:27017 mongo:8.0.40

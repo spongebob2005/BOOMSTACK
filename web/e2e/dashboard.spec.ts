@@ -113,6 +113,14 @@ test("a login that has ended leads back to the login", async ({ page }) => {
   await expect(page.getByRole("alert")).toHaveText("Your login has ended. Log in again.");
 });
 
+test("logging out of a login that has ended leads back to the login", async ({ page }) => {
+  const state = await serve(page);
+  await login(page);
+  state.loggedIn = false;
+  await page.getByRole("button", { name: "Log out" }).click();
+  await expect(page.getByLabel("Password")).toBeVisible();
+});
+
 test("when the server fails, the old numbers stay and say so", async ({ page }) => {
   const state = await serve(page);
   await login(page);

@@ -73,12 +73,14 @@ export function Risk({ report }: { report: Report }) {
       <div className="grid grid-cols-[minmax(0,1fr)] gap-x-12 gap-y-8 md:grid-cols-2">
         <div>
           <Sub>Parts of the score</Sub>
-          <Facts className="mt-2">
-            <F path="risk.components" as="div">
+          <F path="risk.components" as="div" className="mt-2 border-b border-paper-line">
+            <Facts>
               <Fact path="risk.components.s_rule" term="From rules, s_rule">{component(components.s_rule)}</Fact>
               <Fact path="risk.components.s_plugin" term="From plugins, s_plugin">{component(components.s_plugin)}</Fact>
               <Fact path="risk.components.s_ml" term="From the model, s_ml">{component(components.s_ml)}</Fact>
-            </F>
+            </Facts>
+          </F>
+          <Facts>
             <Fact path="risk.complete" term="Scan finished">{yesNo(risk.complete)}</Fact>
             <Fact path="risk.incomplete_reasons" term="Gaps">
               {incomplete.length ? (

@@ -18,7 +18,7 @@ export function Card({ title, note, children, className = "" }: { title: string;
 export const Empty = ({ children }: { children: ReactNode }) => <p className="py-6 text-sm text-fog">{children}</p>;
 
 export function Swatch({ color }: { color: string }) {
-  return <span aria-hidden="true" className="inline-block size-2.5 shrink-0 rounded-[3px]" style={{ background: color }} />;
+  return <span aria-hidden="true" className="inline-block size-2.5 shrink-0 rounded-[3px] forced-color-adjust-none" style={{ background: color }} />;
 }
 
 /** One number per outcome. The label says what it means, so the colour is only a second sign. */
@@ -90,7 +90,7 @@ export function Chart({ columns, outcomes, unit }: { columns: Column[]; outcomes
                   .map((o, j, stack) => (
                     <span
                       key={o.id}
-                      className={`w-3/5 max-w-6 min-w-1 transition-[filter] duration-150 group-hover:brightness-125 ${j === stack.length - 1 ? "rounded-t-sm" : "border-t-2 border-bay-deep"}`}
+                      className={`w-3/5 max-w-6 min-w-1 forced-color-adjust-none transition-[filter] duration-150 group-hover:brightness-125 ${j === stack.length - 1 ? "rounded-t-sm" : "border-t-2 border-bay-deep"}`}
                       style={{ height: `${(100 * column.counts[o.id]) / top}%`, minHeight: 3, background: o.color }}
                     />
                   ))}
@@ -108,7 +108,7 @@ export function Chart({ columns, outcomes, unit }: { columns: Column[]; outcomes
                 .filter((o) => shown.counts[o.id])
                 .map((o) => (
                   <p key={o.id} className="mt-1 flex items-center gap-2">
-                    <span className="h-0.5 w-3" style={{ background: o.color }} />
+                    <span className="h-0.5 w-3 forced-color-adjust-none" style={{ background: o.color }} />
                     <strong className="tabular-nums">{full(shown.counts[o.id])}</strong>
                     <span className="text-fog">{o.label}</span>
                   </p>
@@ -129,7 +129,7 @@ export function Chart({ columns, outcomes, unit }: { columns: Column[]; outcomes
       </div>
       <details className="mt-3 text-sm">
         <summary className="inline-flex min-h-11 cursor-pointer items-center text-fog hover:text-chalk">Show as a table</summary>
-        <div className="max-h-80 overflow-auto">
+        <div className="max-h-80 overflow-auto" tabIndex={0} role="group" aria-label={`${unit} over time, as a table`}>
           <table className="w-full">
             <thead>
               <tr className="border-b border-steel text-left">
@@ -170,7 +170,7 @@ export function Ranked({ items, name, unit }: { items: Count[]; name: (id: strin
               <span className="sr-only"> {unit}</span>
             </span>
           </div>
-          <div aria-hidden="true" className="mt-1.5 h-1.5 rounded-r-full bg-fog" style={{ width: `${Math.max(1, (100 * item.count) / most)}%` }} />
+          <div aria-hidden="true" className="mt-1.5 h-1.5 rounded-r-full bg-fog forced-color-adjust-none" style={{ width: `${Math.max(1, (100 * item.count) / most)}%` }} />
         </li>
       ))}
     </ol>

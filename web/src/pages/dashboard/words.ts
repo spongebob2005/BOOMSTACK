@@ -64,3 +64,6 @@ export function ago(iso: string, now = Date.now()): string {
 }
 const MOMENT = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 export const moment = (iso: string): string => MOMENT.format(new Date(iso));
+
+/** How the fields of the dashboard look. iPhones zoom into fields with text below 16px. */
+export const FIELD = "min-h-11 rounded-md border border-steel-light bg-bay px-3 text-base text-chalk lg:text-sm";

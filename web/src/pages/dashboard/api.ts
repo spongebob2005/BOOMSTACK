@@ -97,9 +97,17 @@ export const TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const query = ({ days, machine }: Scope, more: Record<string, string> = {}) =>
   new URLSearchParams({ days: String(days), tz: TIME_ZONE, ...(machine && { machine }), ...more });
 
+/** Where a dashboard gets its data: from its server, or on the website from made-up examples. */
+export interface Source {
+  summary: (scope: Scope, signal: AbortSignal) => Promise<Summary>;
+  events: <T>(lane: "ai" | "packages", scope: Scope, outcome: string, before: string | null, signal?: AbortSignal) => Promise<Page<T>>;
+}
+
 export const me = (signal: AbortSignal) => ask<{ user: string }>("/api/me", { signal });
 export const login = (user: string, password: string) => post<{ user: string }>("/api/login", { user, password });
 export const logout = () => post("/api/logout", {});
-export const summary = (scope: Scope, signal: AbortSignal) => ask<Summary>(`/api/summary?${query(scope)}`, { signal });
-export const events = <T,>(lane: "ai" | "packages", scope: Scope, outcome: string, before: string | null, signal?: AbortSignal) =>
-  ask<Page<T>>(`/api/events?${query(scope, { lane, ...(outcome && { outcome }), ...(before && { before }) })}`, { signal });
+export const server: Source = {
+  summary: (scope, signal) => ask(`/api/summary?${query(scope)}`, { signal }),
+  events: (lane, scope, outcome, before, signal) =>
+    ask(`/api/events?${query(scope, { lane, ...(outcome && { outcome }), ...(before && { before }) })}`, { signal }),
+};

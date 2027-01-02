@@ -2,7 +2,8 @@ import path from "node:path";
 import { defineConfig } from "vite";
 import { shared } from "./vite.config.ts";
 
-// The dashboard is a page of its own: the server in ../dashboard serves it, the website does not.
+// The dashboard with its login: the server in ../dashboard serves it. The website has the same view
+// with example data, in dashboard-demo.html.
 export default defineConfig({
   ...shared,
   server: { port: 5174, proxy: { "/api": "http://127.0.0.1:8390" } },

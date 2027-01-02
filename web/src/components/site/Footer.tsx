@@ -13,6 +13,7 @@ export function Footer() {
           <li><a className="inline-block py-1 underline-offset-4 pointer-coarse:py-3 hover:text-chalk hover:underline" href={REPO}>Source code on GitHub</a></li>
           <li><a className="inline-block py-1 underline-offset-4 pointer-coarse:py-3 hover:text-chalk hover:underline" href={`${REPO}/blob/main/docs/report-v1.md`}>Report format (boomstack.report/v1)</a></li>
           <li><a className="inline-block py-1 underline-offset-4 pointer-coarse:py-3 hover:text-chalk hover:underline" href="report.html">Report viewer</a></li>
+          <li><a className="inline-block py-1 underline-offset-4 pointer-coarse:py-3 hover:text-chalk hover:underline" href="dashboard-demo.html">Dashboard with example data</a></li>
         </ul>
       </div>
     </footer>

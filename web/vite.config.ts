@@ -53,6 +53,7 @@ export default defineConfig({
       input: {
         index: path.resolve(import.meta.dirname, "index.html"),
         report: path.resolve(import.meta.dirname, "report.html"),
+        demo: path.resolve(import.meta.dirname, "dashboard-demo.html"),
       },
     },
   },
