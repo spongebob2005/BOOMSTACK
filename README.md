@@ -522,6 +522,4 @@ package ecosystem has to provide.
 
 ## About
 
-Student project by Group 3, B.E. Information Technology, APCOER Pune.
-
 Copyright 2026 The BOOM STACK authors. Released under the [Apache License 2.0](LICENSE).
