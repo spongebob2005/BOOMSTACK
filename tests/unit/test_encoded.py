@@ -91,11 +91,74 @@ def test_a_line_of_wrapped_data_is_not_judged_by_itself():
     assert encoded_payload("\n".join(lines)) == ""
 
 
-@given(st.integers(0, 2**32))
-def test_keys_and_hashes_are_no_payload(seed):
-    key = hashlib.sha256(str(seed).encode()).digest()
-    assert encoded_payload(base64_text(key)) == ""
-    assert encoded_payload(key.hex()) == ""
+def forms(key):
+    texts = (base64_text(key), base64.urlsafe_b64encode(key).decode().rstrip("="), key.hex())
+    return [found for text in texts for found in (encoded_payload(text), binary_payload(key))]
+
+
+@given(st.integers(0, 2**32), st.sampled_from(["md5", "sha1", "sha256", "sha384", "sha512"]))
+def test_keys_and_hashes_are_no_payload(seed, name):
+    assert not any(forms(hashlib.new(name, str(seed).encode()).digest()))
+
+
+@pytest.mark.parametrize(
+    ("name", "number"),
+    [
+        ("sha1", 356),
+        ("md5", 789),
+        ("sha512", 21232),
+        ("sha256", 31292),
+        ("sha1", 39824),
+        ("sha1", 46463),
+        ("sha256", 82085),
+        ("md5", 93026),
+    ],
+)
+def test_hashes_that_start_like_packed_data_or_text(name, number):
+    assert not any(forms(hashlib.new(name, str(number).encode()).digest()))
+
+
+SHORT = b"import os;os.system('id')"
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (zlib.compress(SHORT), "zlib"),
+        (zlib.compress(SHORT)[:-4], "zlib"),  # without its checksum, which Python can ignore
+        (zlib.compress(SHORT) + b"more", "zlib"),
+        (bz2.compress(SHORT), "bzip2"),
+        (gzip.compress(SHORT), "gzip"),
+        (pickle.dumps(["a", "b", "c", 1, 2, 3], protocol=2), "pickle"),
+        (pickle.dumps(["a", "b", "c", 1, 2, 3], protocol=4) + b"more", "pickle"),
+        (b"\x80\x02cos\n\xc3\xa9system\nU\x02id\x85R.", "pickle"),  # not in ASCII
+        (SHORT[:18], "text"),
+        (SHORT, "text"),
+    ],
+)
+def test_little_packed_data_is_still_recognised(data, expected):
+    if expected != "text":
+        assert binary_payload(data) == expected
+    texts = {"base64": base64_text(data), "hex": data.hex()}
+    texts["base32"] = base64.b32encode(data).decode()
+    if len(data) >= 32:
+        texts |= {"base85": base64.b85encode(data).decode()}
+        texts |= {"ascii85": base64.a85encode(data).decode()}
+    for name, text in texts.items():
+        if len(text) >= MIN_ENCODED_CHARS:
+            assert encoded_payload(text) == f"{name}, {expected}"
+            if name in ("base64", "base32"):
+                assert encoded_payload(text.rstrip("=")) == f"{name}, {expected}"
+
+
+def test_a_character_too_many_does_not_hide_packed_data():
+    data = zlib.compress(SHORT + b"#")
+    for name, text in (
+        ("base64", base64.b64encode(data).decode().rstrip("=")),
+        ("base32", base64.b32encode(data).decode().rstrip("=")),
+    ):
+        for end in range(1, 8):
+            assert encoded_payload(text + "A" * end) == f"{name}, zlib"
 
 
 @pytest.mark.parametrize(
@@ -108,6 +171,8 @@ def test_keys_and_hashes_are_no_payload(seed):
         (b"PK\x03\x04" + bytes(20), "zip"),
         (b"x\x9c" + b"\xff" * 30, ""),  # the mark of zlib, and nothing that it accepts
         (b"MZ and other letters in a sentence", ""),
+        (b"BZh5 and other letters in a sentence", ""),
+        (pickle.dumps(list(range(100)), protocol=2)[:-5], "pickle"),
         (b"\x1f\x8b\x08", ""),  # too short to hold anything
         (b"", ""),
     ],
@@ -161,3 +226,18 @@ def test_little_of_a_compressed_payload_is_unpacked():
     start = time.monotonic()
     assert encoded_payload(base64_text(bomb)) == "base64, zlib"
     assert time.monotonic() - start < 1
+
+
+@pytest.mark.parametrize(
+    ("data", "is_pickle"),
+    [
+        (b"\x80\x04\x8c\x05posix\x8c\x20system-", True),
+        (b"\x80\x02cposix\nsystem\nq\x00X\x10\x00\x00\x00i", True),
+        (b"\x80\x04\x95\x1e\x01\x00\x00\x00\x00\x00\x00\x8c\xff\x00\x01\x02", True),
+        (b"\x80\x04\x95\x1e\x01\x03\x09\x00\x00\x00\x00\x8c\xff\x00\x01\x02", False),
+        (b"\x80\x04\x8c\x02\x01\x02\x8c\x20\x00\x01\x02\x03\x04\x05\x06\x07", False),
+        (b"\x80\x04\x8c\xf0" + b"posix" * 4, False),
+    ],
+)
+def test_the_start_of_a_pickle_counts_if_it_names_something(data, is_pickle):
+    assert binary_payload(data) == ("pickle" if is_pickle else "")

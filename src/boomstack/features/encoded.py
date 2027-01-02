@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import base64
 import binascii
+import pickletools
 import re
 import unicodedata
 import zlib
 from collections.abc import Callable, Iterator
+from functools import partial
 
 MIN_ENCODED_CHARS = 24
 # The start of a long text shows what it is.
@@ -31,9 +33,13 @@ _FERNET_RE = re.compile(r"(?<![A-Za-z0-9+/_-])gAAAAAB[Q-Za-z0-9_-][A-Za-z0-9_-]{
 _SPACED_HEX_RE = re.compile(r"(?:\\x|0x|[\s:,])++")
 
 _MIN_BINARY_BYTES = 16
+# A hash or a key of up to 64 bytes, which is 70 when its base64 form is read as base85. One in some
+# ten thousand of these starts like packed data by chance, so for so little data the start is not
+# enough.
+_MAX_KEY_BYTES = 80
+_ALL_PRINTABLE_BELOW = 24  # bytes; of fewer, nine in ten can be printable by chance
 _MAGICS = (
     (b"\x1f\x8b\x08", "gzip"),
-    (b"BZh", "bzip2"),
     (b"\xfd7zXZ\x00", "xz"),
     (b"]\x00\x00", "lzma"),
     (b"PK\x03\x04", "zip"),
@@ -44,7 +50,10 @@ _MAGICS = (
     (b"\xe3\x00\x00\x00\x00", "compiled Python"),
     (b"c\x00\x00\x00\x00", "compiled Python"),
 )
+_BZIP2_RE = re.compile(rb"BZh[1-9](?:1AY&SY|\x17rE8P\x90)")
 _PICKLE_RE = re.compile(rb"\x80[\x02-\x05](?:\x95.{8}|[c(\]}\x8c])", re.DOTALL)
+_NAME_IN_PICKLE_RE = re.compile(r"[\w. ]{2,}", re.ASCII)
+_MAX_FRAME_BYTES = 1 << 24
 
 
 # A character written as an escape, in any of the ways Python has.
@@ -110,33 +119,74 @@ def binary_payload(data: bytes) -> str:
             return name
     if data.startswith(b"MZ") and b"\0\0\0" in data[:64]:
         return "program"
-    if _PICKLE_RE.match(data):
+    if _BZIP2_RE.match(data):
+        return "bzip2"
+    if _PICKLE_RE.match(data) and (len(data) > _MAX_KEY_BYTES or _is_pickle(data)):
         return "pickle"
     return "zlib" if _inflates(data) else ""
 
 
 def _inflates(data: bytes) -> bool:
     """Whether zlib accepts the start, as its two-byte mark alone is too common."""
+    is_short = len(data) <= _MAX_KEY_BYTES
+    stream = zlib.decompressobj()
     try:
-        return len(zlib.decompressobj().decompress(data[:_SAMPLE_CHARS], 64)) > 0
+        content = stream.decompress(data[:_SAMPLE_CHARS], _SAMPLE_CHARS if is_short else 64)
     except zlib.error:
         return False
+    # Code can unpack data of which the end is missing, so what comes out counts as well.
+    return len(content) > 0 and (not is_short or stream.eof or _is_text(content))
+
+
+def _is_pickle(data: bytes) -> bool:
+    """Whether the instructions of a pickle go on to its end, or as far as a name or the length of
+    what follows. Code can add the rest later, and random bytes have neither."""
+    try:
+        for opcode, argument, _ in pickletools.genops(data):
+            if opcode.name == "STOP":
+                return True
+            if isinstance(argument, str) and _NAME_IN_PICKLE_RE.fullmatch(argument):
+                return True
+            if opcode.name == "FRAME" and argument < _MAX_FRAME_BYTES:
+                return True
+    except UnicodeDecodeError:  # Python also reads some texts that this module refuses
+        return b"." in data
+    except (ValueError, OverflowError):
+        pass
+    return False
+
+
+def _is_text(data: bytes) -> bool:
+    if len(data) < _MIN_BINARY_BYTES:
+        return False
+    printable = sum(1 for b in data if 32 <= b < 127 or b in (9, 10, 13))
+    share = 1.0 if len(data) < _ALL_PRINTABLE_BELOW else 0.9
+    return printable >= share * len(data)
 
 
 def _content(data: bytes) -> str:
-    printable = sum(1 for b in data if 32 <= b < 127 or b in (9, 10, 13))
-    if printable >= 0.9 * len(data) and len(data) >= _MIN_BINARY_BYTES:
-        return "text"
-    return binary_payload(data)
+    return "text" if _is_text(data) else binary_payload(data)
 
 
 def _base64(text: str) -> bytes:
     text = text.strip("=").replace("-", "+").replace("_", "/")
-    return base64.b64decode(text[: len(text) // 4 * 4])
+    if len(text) % 4 == 1:  # not a whole byte
+        text = text[:-1]
+    return base64.b64decode(text + "=" * (-len(text) % 4))
 
 
 def _base32(text: str) -> bytes:
-    return base64.b32decode(text[: len(text) // 8 * 8])
+    text = text.strip("=")
+    while len(text) % 8 in (1, 3, 6):
+        text = text[:-1]
+    return base64.b32decode(text + "=" * (-len(text) % 8))
+
+
+def _base85(decode: Callable[[str], bytes], text: str) -> bytes:
+    try:
+        return decode(text)
+    except ValueError:  # the last characters do not belong to it
+        return decode(text[: len(text) // 5 * 5])
 
 
 def _decoders(text: str) -> Iterator[tuple[str, Callable[[str], bytes]]]:
@@ -190,7 +240,7 @@ def _other_encodings(text: str) -> str:
     if match := _BASE85_RE.fullmatch(text):
         token = match.group()[: _SAMPLE_CHARS // 5 * 5]
         for name, decode in (("base85", base64.b85decode), ("ascii85", base64.a85decode)):
-            if found := _decoded(name, decode, token[: len(token) // 5 * 5]):
+            if found := _decoded(name, partial(_base85, decode), token):
                 return found
     sample = text[:_SAMPLE_CHARS]
     if not _HEX_START_RE.match(sample):
