@@ -27,7 +27,10 @@ exec("".join(parts))
 
 
 def payloads(source):
-    files = {"demo-1.dist-info/WHEEL": "Wheel-Version: 1.0", "demo/__init__.py": source}
+    return found_in({"demo-1.dist-info/WHEEL": "Wheel-Version: 1.0", "demo/__init__.py": source})
+
+
+def found_in(files):
     entries = tuple(ArchiveFile(path, 1, "file", text=text) for path, text in files.items())
     found = extract(ArchiveContents("", entries), load_config().limits).observations
     return [(o.detail, o.capability) for o in found if o.kind == "py.encoded_payload"]
@@ -45,6 +48,16 @@ def test_words_and_templates_are_not_hidden_code_in_a_function_for_others():
 def test_they_count_if_the_code_runs_by_itself(call):
     source = inside(call, FROM_WORDS) if call else FROM_WORDS
     assert (CHANGED_AND_RUN, Capability.ENCODED_PAYLOAD) in payloads(source)
+
+
+def test_they_count_in_a_command_that_pip_runs_to_install_the_package():
+    # Nothing in the file calls run(), so only the installation makes it count.
+    command = inside("class Build(install):\n{}", inside("def run(self):\n{}", FROM_WORDS))
+    setup = (
+        "from setuptools import setup\nfrom setuptools.command.install import install\n"
+        f"{command}\nsetup(name='demo', version='1', cmdclass={{'install': Build}})\n"
+    )
+    assert (CHANGED_AND_RUN, Capability.ENCODED_PAYLOAD) in found_in({"setup.py": setup})
 
 
 @pytest.mark.parametrize("frame", [NEVER_CALLED, DECORATED, BY_NAME])
