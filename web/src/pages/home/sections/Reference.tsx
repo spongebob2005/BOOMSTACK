@@ -428,6 +428,12 @@ export function AiCalls() {
           ))}
         </TableBody>
       </Table>
+      <p className="mt-10 max-w-[62ch] leading-relaxed text-ink-soft">
+        A dashboard shows the calls of several machines together: which app used which AI service, what was found, and what was kept back.
+      </p>
+      <a href="dashboard-demo.html" className="mt-5 inline-flex min-h-11 items-center rounded-full bg-hazard px-6 font-semibold text-ink hover:bg-hazard-ink">
+        Open the dashboard with example data
+      </a>
     </Section>
   );
 }

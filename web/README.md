@@ -1,6 +1,6 @@
 # BOOM STACK website
 
-Two pages, built with Vite, React, Tailwind and GSAP:
+Three pages, built with Vite, React, Tailwind and GSAP:
 
 - **`index.html`**, the project page. A package rides a conveyor through BOOM STACK's checks as
   you scroll, and the verdict is stamped at the gate. Below that: how a package is checked, how the
@@ -10,6 +10,10 @@ Two pages, built with Vite, React, Tailwind and GSAP:
   inspection record, every field included. Pick one of the seven example reports, or open a report
   of your own (the file `boomstack scan` or `boomstack install` writes with `--json-out FILE`). The
   file is read in the browser and never sent anywhere.
+- **`dashboard-demo.html`**, the [dashboard](../docs/dashboard.md) with example data. It is the same view
+  (`src/pages/dashboard/Dashboard.tsx`) that the dashboard's server shows after a login, but it gets its
+  events from `src/pages/dashboard-demo/example.ts` and asks no server. The events are made up; the scores of
+  packages are from real scans.
 
 ## Run it
 
@@ -34,7 +38,7 @@ npm run preview    # serve dist/ at http://localhost:4173
 
 ```
 npm test           # unit tests (Vitest): the conveyor model, verdict words, report checks
-npm run e2e        # browser tests (Playwright): builds, serves and drives both pages
+npm run e2e        # browser tests (Playwright): builds, serves and drives all three pages
 ```
 
 The browser tests run in Chromium (`npx playwright install chromium` once). They cover the scroll

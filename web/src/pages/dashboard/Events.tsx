@@ -1,6 +1,6 @@
 // The single decisions, newest first.
 import { useEffect, useRef, useState } from "react";
-import { events, ApiError, type AiEvent, type Page, type PackageEvent, type Scope } from "./api";
+import { ApiError, type AiEvent, type Page, type PackageEvent, type Scope, type Source } from "./api";
 import { Card, Empty, Swatch } from "./parts";
 import { finding, full, moment, type Outcome } from "./words";
 
@@ -8,6 +8,7 @@ const HEAD = "px-3 py-2 text-left font-medium whitespace-nowrap first:pl-0";
 const CELL = "px-3 py-2.5 align-top first:pl-0";
 
 interface Props {
+  source: Source;
   lane: "ai" | "packages";
   scope: Scope;
   outcomes: Outcome[];
@@ -15,7 +16,7 @@ interface Props {
   onError: (error: unknown) => void;
 }
 
-export function Events({ lane, scope, outcomes, tick, onError }: Props) {
+export function Events({ source, lane, scope, outcomes, tick, onError }: Props) {
   const [outcome, setOutcome] = useState("");
   const [page, setPage] = useState<Page<AiEvent & PackageEvent> | null>(null);
   const [more, setMore] = useState<"idle" | "loading" | "failed">("idle");
@@ -27,7 +28,7 @@ export function Events({ lane, scope, outcomes, tick, onError }: Props) {
   useEffect(() => {
     if (extended.current && showing.current === wanted) return;
     const stop = new AbortController();
-    events<AiEvent & PackageEvent>(lane, { days, machine }, outcome, null, stop.signal).then(
+    source.events<AiEvent & PackageEvent>(lane, { days, machine }, outcome, null, stop.signal).then(
       (first) => {
         if (stop.signal.aborted) return;
         showing.current = wanted;
@@ -40,13 +41,13 @@ export function Events({ lane, scope, outcomes, tick, onError }: Props) {
       },
     );
     return () => stop.abort();
-  }, [lane, days, machine, outcome, tick, wanted, onError]);
+  }, [source, lane, days, machine, outcome, tick, wanted, onError]);
 
   const older = async () => {
     if (!page?.next) return;
     setMore("loading");
     try {
-      const next = await events<AiEvent & PackageEvent>(lane, scope, outcome, page.next);
+      const next = await source.events<AiEvent & PackageEvent>(lane, scope, outcome, page.next);
       if (showing.current !== wanted) return;
       extended.current = true;
       setPage({ events: [...page.events, ...next.events], next: next.next });

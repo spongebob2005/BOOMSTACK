@@ -4,11 +4,12 @@ import { expect, test } from "@playwright/test";
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
 // Links inside running text are exempt (WCAG 2.5.8 "inline"); everything else a thumb can hit
-// gets at least 44 × 44px.
+// gets at least 44 × 44px. The columns of a chart are as narrow as the period makes them; the table
+// below the chart has the same numbers (WCAG 2.5.8 "equivalent").
 async function smallTargets(page: import("@playwright/test").Page) {
   return page.evaluate(() =>
     [...document.querySelectorAll<HTMLElement>("a[href], button, [role=tab], label:has(input[type=file])")]
-      .filter((el) => el.checkVisibility() && !el.classList.contains("sr-only") && getComputedStyle(el).display !== "inline")
+      .filter((el) => el.checkVisibility() && !el.closest("[role=group][aria-label*='over time']") && !el.classList.contains("sr-only") && getComputedStyle(el).display !== "inline")
       .map((el) => {
         const r = el.getBoundingClientRect();
         return { name: (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 40), w: Math.round(r.width), h: Math.round(r.height) };
@@ -17,7 +18,7 @@ async function smallTargets(page: import("@playwright/test").Page) {
   );
 }
 
-for (const path of ["index.html", "report.html"]) {
+for (const path of ["index.html", "report.html", "dashboard-demo.html"]) {
   test(`every target on ${path} is at least 44px on a phone`, async ({ page }) => {
     await page.goto(path);
     expect(await smallTargets(page)).toEqual([]);
