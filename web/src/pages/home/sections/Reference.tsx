@@ -433,7 +433,7 @@ export function AiCalls() {
 }
 
 const LIMITS = [
-  "It misses a lot. In our evaluation on real packages it warned about or blocked 63% of the malicious test packages, and about 1% of the harmless ones.",
+  "It misses a lot. In our evaluation on real packages it warned about or blocked 68% of the malicious test packages, and about 2% of the harmless ones.",
   "The known-malicious check finds only versions OSV already lists. A local .tgz is not looked up, because its name is only its own claim.",
   "The weights and the thresholds t1 = 0.40 and t2 = 0.75 were chosen by hand, so a real package can be blocked as a false positive.",
   "There is no machine-learning model: decisions come from rules and plugins only.",

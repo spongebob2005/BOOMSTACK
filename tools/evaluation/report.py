@@ -27,7 +27,7 @@ TIERS = (
 
 # Written by hand from what was read.
 NEW_SIGNS = (
-    "What was added:",
+    "What was added after the first scan:",
     "",
     "- **Addresses that collect what is sent to them**, such as one of `oastify.com` or a complete",
     "  Discord webhook (`net.capture_address`).",
@@ -211,7 +211,10 @@ def render(
             "calibration packages do, and the thresholds stayed as they were. The test packages "
             "were then scanned again. Of the first scan, only totals of the test packages were "
             "known, and nobody had read their code. A third scan, after a correction of how npm "
-            "dependencies are read, gave the same results. With the current thresholds:"
+            "dependencies are read, gave the same results. Version 0.3.0 then added checks for "
+            "secrets, dependencies, build records and the files of a wheel. The scan of 2 January "
+            "2027 measures them, and no rule was changed because of it. With the current "
+            "thresholds:"
         ),
         *_changes(halves, first, current),
         *NEW_SIGNS,
@@ -235,11 +238,12 @@ def render(
         "### Why, seen in the calibration packages",
         "",
         *_text(
-            "The malicious calibration packages that still get no warning with the thresholds 0.40 "
-            "and 0.75 are 120 packages in 36 groups of copies, 24 from npm and 12 from PyPI. One "
-            "of each group was looked at on 26 December 2026: its findings and the start of its "
-            "code. Nobody read the code of the malicious test packages, so that a later change of "
-            "the rules is not fitted to them."
+            "In the scan of 26 December 2026, the malicious calibration packages without a warning "
+            "at the thresholds 0.40 and 0.75 were 120 packages in 36 groups of copies, 24 from npm "
+            "and 12 from PyPI. One of each group was looked at then: its findings and the start of "
+            "its code. In the scan of 2 January 2027 they are 118 packages in 35 groups. Nobody "
+            "read the code of the malicious test packages, so that a later change of the rules is "
+            "not fitted to them."
         ),
         *WHY_MISSED,
         "",
