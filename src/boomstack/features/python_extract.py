@@ -40,6 +40,7 @@ from .py_source import file_bytes
 from .py_startup import read_pth, read_start
 from .python_files import COMPILED_SUFFIXES, SOURCE_SUFFIXES, Module, PythonFiles
 from .schema import (
+    CHANGED_AND_RUN,
     KIND_PY_ARCHIVED_CODE,
     KIND_PY_AT_START,
     KIND_PY_BUILD_DOWNLOAD,
@@ -66,6 +67,8 @@ _PYTHON_LINE_RE = re.compile(rb"#![^\n]*python")
 # of the fifth says that the file does not depend on when its source was changed.
 _COMPILED_VERSIONS = range(3390, 20000)
 _NATIVE_SUFFIXES = (".so", ".pyd")
+# Not "at_import", which is true for nearly all functions of a large library.
+_RUNS_BY_ITSELF = ("in_script", "at_start", "called_at_import")
 _MAX_STARTUP_LINES = 1000
 _MAX_SETTINGS_WITH_CODE = 1000
 _MAX_FOLDERS = 50  # that modules are loaded from
@@ -614,6 +617,13 @@ class _Package:
             }
             if found.kind == KIND_PY_NAME and found.line - 1 in idle:
                 runs["called_at_import"] = False
+            if (
+                found.detail == CHANGED_AND_RUN
+                and not (analysis.is_cut or analysis.path in self.unfinished)
+                and not any(map(runs.get, _RUNS_BY_ITSELF))
+            ):
+                # Nothing is hidden from a reader, and it only runs for those who call it.
+                found = replace(found, capability=None)
             marked.append(replace(found, line=source.line or found.line, **runs))
         analysis.observations = marked
 

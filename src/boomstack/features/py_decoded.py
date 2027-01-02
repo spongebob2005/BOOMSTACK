@@ -163,6 +163,7 @@ _PLAIN_ENCODING_RE = re.compile(
 _ENOUGH = 12  # characters: less is an option, a separator or a quote, such as chr(10)
 _MIN_UNREADABLE_CHARS = 8
 _MIN_NUMBERS = 8
+_FIRST_PRINTABLE = 32  # the number of the space
 _MIN_PIECE_CHARS = 12  # of a text of which the characters are taken one by one
 _MAX_PIECE_CHARS = 6  # of a text in pieces. What longer ones say can be read
 _MIN_WORDS = 5  # of a sentence, most of them without any signs in them
@@ -173,6 +174,11 @@ _MAX_DOTS = 20  # in front of a name in a module
 _NUMBERS_RE = re.compile(rf"[\s\[(]*+(?:\d{{1,3}}[\s,;:.|-]++){{{_MIN_NUMBERS - 1},}}+\d")
 _PLACE_RE = re.compile(r"%[sdr]|\{\w*\}")
 _SIGNS_RE = re.compile(r"[()'\"`;|&<>$/\\:=]")
+_ACTING_SIGNS = frozenset("()'\"`;|&<>$/\\")
+_FILLED_IN_RE = re.compile(r"\{{1,3}[\w:.]{0,8}\}{1,3}")
+_PLAIN_WORDS_RE = re.compile(r"[-_./:;, ]*(?:[A-Za-z0-9]{1,11}(?:[-_./:;, ]+|$))*")
+_MAX_TEMPLATE_CHARS = 60
+_MAX_SIGNS = 2  # of a text that is not made of words
 _CHARACTER_FORMAT_RE = re.compile(r"%[-+ #0-9.]*c|\{[^{}:]*:[^{}]*c\}")
 
 _MODULE = 0  # the scope of what is outside of all functions and classes
@@ -392,9 +398,13 @@ class Decoded:
 
     # Following values back
 
-    def find(self, runs: Sequence[tuple[PythonCode, Node, Node]], deadline: Deadline) -> set[int]:
+    def find(
+        self, runs: Sequence[tuple[PythonCode, Node, Node]], deadline: Deadline
+    ) -> tuple[set[int], set[int]]:
         """Of calls that run something, each with one expression it is given, those that run
-        hidden code, by the number of their node."""
+        hidden code, by the number of their node. The second set has those of them for which a
+        value that hides something is used. For the others, it is only words and templates, from
+        which a library that writes its own code puts that together as well."""
         starts = []
         for code, call, given in runs:
             value = _Value(code, given, self._scope_of.get(call.id, _MODULE))
@@ -417,16 +427,31 @@ class Decoded:
                 if part not in seen:
                     seen.add(part)
                     pending.append(part)
-        # All together, because a text can be cut into any number of pieces.
-        if sum(amounts.values()) < _ENOUGH:
-            return set()
-        found, pending = set(amounts), list(amounts)
-        while pending:
-            for state in leads_to.get(pending.pop(), ()):
-                if state not in found:
-                    found.add(state)
-                    pending.append(state)
-        return {call for call, state in starts if state in found}
+        unreadable = {
+            state: amount for state, amount in amounts.items() if not self._is_readable(*state)
+        }
+        found, certain = (_all_led_to(given, leads_to) for given in (amounts, unreadable))
+        return (
+            {call for call, state in starts if state in found},
+            {call for call, state in starts if state in certain},
+        )
+
+    def _is_readable(self, key: _Key, how: _How) -> bool:
+        """Whether what is written there is too plain to hide something."""
+        if not isinstance(key, int):
+            return False  # data of another file, or a docstring
+        value = self._values[key]
+        node = value.node
+        constant = self._strings.fold(value.code, node).only
+        if constant is None and node.type in _CONTAINERS:
+            items = (self._strings.fold(value.code, item).only for item in operands_of(node))
+            constant = Constant(tuple(item for item in items if item is not None))
+        if constant is None and node.type != "string":
+            return False  # a long number, a docstring or data of another file
+        if constant is None:  # the text around what is filled in
+            parts = [part for part in node.named_children if part.type == "string_content"]
+            constant = Constant("".join(map(value.code.text, parts)))
+        return _is_plain_text(constant, how)
 
     def _key(self, value: _Value) -> _Key:
         self._values.setdefault(value.node.id, value)
@@ -1097,6 +1122,49 @@ def _amount_in(constant: Constant, how: _How) -> int:
     if isinstance(value, int) and how in _FULLY_HIDDEN:
         return min(max(1, value.bit_length() // 8), _ENOUGH)
     return 0
+
+
+def _all_led_to(
+    amounts: Mapping[_State, int], leads_to: Mapping[_State, Sequence[_State]]
+) -> set[_State]:
+    """What gets these values, if they are long enough to hide something."""
+    # All together, because a text can be cut into any number of pieces.
+    if sum(amounts.values()) < _ENOUGH:
+        return set()
+    found, pending = set(amounts), list(amounts)
+    while pending:
+        for state in leads_to.get(pending.pop(), ()):
+            if state not in found:
+                found.add(state)
+                pending.append(state)
+    return found
+
+
+def _is_plain_text(constant: Constant, how: _How) -> bool:
+    """Whether it is words or a template. Code that was turned into something else is longer, or
+    has signs in it, unless it is cut into pieces that are stored one by one."""
+    value = constant.value
+    if isinstance(value, int):
+        return 0 <= value < _FIRST_PRINTABLE  # a position or a size, not a character
+    if isinstance(value, tuple):
+        if sum(isinstance(piece.value, int) for piece in value) >= _MIN_NUMBERS:
+            return False
+        # Short pieces say nothing one by one.
+        together = Constant("".join(piece.text for piece in value))
+        if len(together.text) > _MAX_SETTING_CHARS or _is_unreadable(together):
+            return False
+        return all(_is_plain_text(piece, how) for piece in value)
+    if _is_unreadable(constant):
+        return False
+    text = constant.text
+    if how in _TAKEN_APART and not (_ACTING_SIGNS & set(text) or set("import") <= set(text)):
+        return True  # in no order does it call, start or load something
+    if len(text) > _MAX_TEMPLATE_CHARS:
+        return False
+    text = _FILLED_IN_RE.sub("", text)
+    return len(text) <= _MAX_SIGNS or (
+        len(text) <= _MAX_SETTING_CHARS and _PLAIN_WORDS_RE.fullmatch(text) is not None
+    )
 
 
 def _size_of(piece: Constant) -> int:
