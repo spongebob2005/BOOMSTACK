@@ -45,11 +45,11 @@ A package brings others with it. An install scans all packages that it would add
 allowed stops the whole install.
 
 **Important:** in an [evaluation](docs/evaluation.md) on real packages, BoomStack warned about or
-blocked 63% of the malicious test packages (95% margin: 57% to 68%), and 1.1% of the harmless ones
-(0% to 2%). These results do not establish reliable detection: the risk weights and thresholds are
-still set by hand. The evaluation is from 26 December 2026, before the checks for secrets, new dependencies,
-build records and `RECORD` were added. `scan` looks at one package, `install` at every package that it would add. Treat a
-decision as a strong hint, not a guarantee.
+blocked 68% of the malicious test packages (95% margin: 62% to 73%), and 1.6% of the harmless ones
+(1% to 3%). These results do not establish reliable detection: the risk weights and thresholds are
+still set by hand. The evaluation is from 2 January 2027, with version 0.3.0. `scan`
+looks at one package, `install` at every package that it would add. Treat a decision as a strong hint, not a
+guarantee.
 
 | Capability | Status |
 | --- | --- |

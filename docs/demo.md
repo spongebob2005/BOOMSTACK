@@ -250,8 +250,8 @@ echo "Mail asha.rao@college.example, password: hunter2xyz" | boomstack ai check 
 
 ### 8. Honest limits (1 minute, no commands)
 
-- The scanner misses a lot. In the [evaluation](evaluation.md) it warned about or blocked 63% of the
-  malicious test packages and about 1% of the harmless ones.
+- The scanner misses a lot. In the [evaluation](evaluation.md) it warned about or blocked 68% of the
+  malicious test packages and about 2% of the harmless ones.
 - The weights and the thresholds (0.40 to warn, 0.75 to block) are placeholders that have not been
   calibrated on labelled data. Every report says so.
 - `scan` looks at the named package only. `install` scans everything that it would add, but each package on
@@ -291,8 +291,8 @@ rm -rf demo/project
 
 ## Questions you may be asked
 
-**How accurate is it?** On packages that played no part in tuning, it warned about or blocked 63% of the
-malicious ones (95% margin: 57% to 68%) and 1% of the harmless ones. It blocked 33% of the malicious ones
+**How accurate is it?** On packages that played no part in tuning, it warned about or blocked 68% of the
+malicious ones (95% margin: 62% to 73%) and 2% of the harmless ones. It blocked 42% of the malicious ones
 outright. The lookup of known malicious versions was off, because it would have recognised the
 samples. [evaluation.md](evaluation.md) has the details and says what was missed and why.
 
