@@ -17,7 +17,10 @@ pip may start no other program. To build a package or to fetch one with git is t
 that nobody has scanned, and an option such as ``--only-binary`` does not cover every way there:
 it says nothing about a package that is named by a URL. An audit hook in pip's own process does.
 It limits pip, and is no sandbox: hostile code could get around it, but none is running there.
-Whatever pip only starts to describe the system, such as ``rustc``, it can do without.
+Whatever pip only starts to describe the system, such as ``rustc``, it can do without. The one
+exception is the loader of musl, the C library of Alpine: pip asks it for its version to choose
+between wheels, and fails without an answer. Only the one in ``/lib`` may start, and only without
+arguments, because with a file as its argument it would run that.
 """
 
 from __future__ import annotations
@@ -45,13 +48,21 @@ _REPORT = "report.json"
 _MAX_REPORT_BYTES = 64 * 1024 * 1024
 _NO_FILES: Mapping[str, str] = MappingProxyType({})
 
-_RUN_PIP = """
-import runpy, sys
+_RUN_PIP = r"""
+import re, runpy, sys
 STARTS_A_PROGRAM = {
     "subprocess.Popen", "os.exec", "os.fork", "os.forkpty", "os.posix_spawn", "os.spawn",
     "os.startfile", "os.startfile/2", "os.system", "pty.spawn", "_winapi.CreateProcess",
 }
+LOADER_RE = re.compile(r"/lib/ld-musl-[a-z0-9_]{1,20}\.so\.1")
+def is_loader(program, arguments, folder, variables):
+    return (
+        type(program) is str and LOADER_RE.fullmatch(program) is not None
+        and list(arguments) == [program] and folder is None and variables is None
+    )
 def refuse(event, arguments):
+    if event == "subprocess.Popen" and is_loader(*arguments):
+        return
     if event in STARTS_A_PROGRAM:
         raise PermissionError("BoomStack lets pip start no other program")
 sys.addaudithook(refuse)

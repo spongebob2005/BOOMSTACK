@@ -3,6 +3,8 @@
 import dataclasses
 import hashlib
 import os
+import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -433,3 +435,34 @@ def test_what_the_person_is_told(monkeypatch):
     [note] = pip.installed_notes(done)
     assert note.startswith(f"Installed 2 packages into {system.python}, ")
     assert pip.left_behind() == (f"Remove these packages from {system.python} before you use it.")
+
+
+MUSL = "/lib/ld-musl-x86_64.so.1"
+
+
+@pytest.mark.parametrize(
+    ("event", "arguments", "is_allowed"),
+    [
+        ("subprocess.Popen", (MUSL, [MUSL], None, None), True),
+        ("subprocess.Popen", (MUSL, [MUSL, "./program"], None, None), False),
+        ("subprocess.Popen", (MUSL, [MUSL], "/home", None), False),
+        ("subprocess.Popen", (MUSL, [MUSL], None, {"LD_PRELOAD": "x.so"}), False),
+        ("subprocess.Popen", ("/bin/sh", [MUSL], None, None), False),
+        ("subprocess.Popen", ("/home" + MUSL, ["/home" + MUSL], None, None), False),
+        ("subprocess.Popen", ("/lib/ld-musl-x/../a.so.1",) * 2 + (None, None), False),
+        ("subprocess.Popen", (MUSL + "\n", [MUSL + "\n"], None, None), False),
+        ("subprocess.Popen", ("git", ["git", "clone"], None, None), False),
+        ("os.system", (MUSL,), False),
+        ("os.posix_spawn", (MUSL, [MUSL], {}), False),
+        ("open", ("file", "r", 0), True),
+    ],
+)
+def test_pip_may_only_ask_the_loader_of_python_for_its_version(event, arguments, is_allowed):
+    watched, _, _ = pip._RUN_PIP.partition("runpy.run_module")
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-I", "-c", f"{watched}\nsys.audit({event!r}, *{arguments!r})"],
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) is is_allowed
+    assert ("lets pip start no other program" in result.stderr) is not is_allowed
