@@ -171,6 +171,9 @@ KIND_PY_DYNAMIC_NAME = "py.dynamic_name"  # detail = e.g. "builtins.getattr"
 KIND_PY_HIDDEN_NAME = "py.hidden_name"  # detail = the name behind it
 KIND_PY_ESCAPED_TEXT = "py.escaped_text"
 KIND_PY_PAYLOAD = "py.encoded_payload"  # detail = the encoding and what is in it
+# The detail if readable text is changed by the program and then run. Attackers do that to keep a
+# scanner from recognising it, and template engines do it with what they generate.
+CHANGED_AND_RUN = "changed and run"
 KIND_PY_REMOTE_CODE = "py.remote_code"  # detail = what runs it
 KIND_PY_REMOTE_COMMAND = "py.remote_command"
 KIND_PY_FETCH_COMMAND = "py.fetch_command"  # a shell command that uses the network

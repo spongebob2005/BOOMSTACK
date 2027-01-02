@@ -88,6 +88,7 @@ from .py_strings import (
     telling_words,
 )
 from .schema import (
+    CHANGED_AND_RUN,
     KIND_ALL_VARIABLES,
     KIND_PY_DYNAMIC_CODE,
     KIND_PY_FETCH_COMMAND,
@@ -970,17 +971,17 @@ class Lookups:
     def _report_hidden(self, runs: list[tuple[_Site, str, list[Node]]], deadline: Deadline) -> None:
         """Calls that run something that the file puts together from characters."""
         given = [(site.code, site.node, node) for site, _, nodes in runs for node in nodes]
-        found = self.decoded.find(given, deadline)
+        found, certain = self.decoded.find(given, deadline)
         unknown = {
             call.id for code, call, node in given if self.strings.fold(code, node).only is None
         }
         if unknown - found and hides_shifted_code(self._text, deadline):
             found |= unknown
+            certain |= unknown
         for site, function, _ in runs:
             if site.node.id in found:
-                self._report(
-                    KIND_PY_PAYLOAD, site.row, "decoded and run", Capability.ENCODED_PAYLOAD
-                )
+                detail = "decoded and run" if site.node.id in certain else CHANGED_AND_RUN
+                self._report(KIND_PY_PAYLOAD, site.row, detail, Capability.ENCODED_PAYLOAD)
                 self._report(KIND_PY_DYNAMIC_CODE, site.row, function, Capability.DYNAMIC_CODE)
 
     def _check_commands(self, sites: list[_Site], deadline: Deadline) -> None:
