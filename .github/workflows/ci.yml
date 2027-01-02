@@ -57,6 +57,51 @@ jobs:
       - run: python -m pip install -e ".[dev]"
       - run: pytest -q
 
+  # Alpine has another C library (musl), and Arch has newer versions of most programs than the
+  # systems above. In both, the tests run as root.
+  test-container:
+    name: test (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: alpine
+            # python:3.15-alpine with Python 3.15.3 and Alpine 3.25. A tag can be moved to another
+            # image, a digest cannot.
+            image: python@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
+            packages: apk add --no-cache git nodejs npm unzip
+            bun: bun-linux-x64-musl
+            bun-sha256: f8fbc2b0bdb495733e70306a627e4ea86d82ae6d4193b7f0a1c941a7c33f7d71
+          - system: arch
+            # archlinux:base. Its packages change every day, so they come from the archive of one
+            # day, or a new release of any of them could break a pull request that has no part in it.
+            image: archlinux@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c
+            packages: >-
+              echo 'Server = https://archive.archlinux.org/repos/2026/12/31/$repo/os/$arch'
+              > /etc/pacman.d/mirrorlist
+              && pacman -Syu --noconfirm --needed --disable-sandbox git nodejs npm python unzip
+            bun: bun-linux-x64
+            bun-sha256: a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    steps:
+      # Before the checkout, which uses git if there is one.
+      - run: ${{ matrix.packages }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # There is no build of Python for musl in setup-python, and setup-bun does not know musl.
+      - name: Install Bun
+        run: |
+          python -c "import sys, urllib.request as r; r.urlretrieve(sys.argv[1], '/tmp/bun.zip')" \
+            "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/${{ matrix.bun }}.zip"
+          echo "${{ matrix.bun-sha256 }}  /tmp/bun.zip" | sha256sum -c
+          unzip -qoj /tmp/bun.zip "${{ matrix.bun }}/bun" -d /usr/local/bin
+      - run: python -m venv /opt/venv
+      - run: /opt/venv/bin/python -m pip install -e ".[dev]"
+      - run: /opt/venv/bin/python -m pytest -q
+
   dashboard:
     runs-on: ubuntu-latest
     timeout-minutes: 15
