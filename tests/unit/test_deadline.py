@@ -49,7 +49,7 @@ def test_a_deadline_can_be_put_off_but_not_beyond_what_was_set():
 
 def test_no_deadline_never_expires():
     assert not NO_DEADLINE.expired
-    assert NO_DEADLINE.sooner(5).remaining() <= 5
+    assert NO_DEADLINE.sooner(5).remaining() == pytest.approx(5)
 
 
 def test_a_result_or_an_error_comes_back_from_the_thread():
