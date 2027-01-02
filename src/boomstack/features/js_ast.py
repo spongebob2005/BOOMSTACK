@@ -37,16 +37,44 @@ import posixpath
 import re
 import shlex
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 
-import tree_sitter_javascript
-import tree_sitter_typescript
-from tree_sitter import Language, Node
+from tree_sitter import Node
 
 from ..deadline import NO_DEADLINE, Deadline, OutOfTime
 from .attack_signs import SIGN_CAPABILITIES, attack_signs
+from .js_known import MORE_NETWORK_MODULES
+from .js_nodes import (
+    CLASS_NAME,
+    CLASSES,
+    DECLARATIONS,
+    FIELDS,
+    FUNCTION_LITERALS,
+    FUNCTIONS,
+    JAVASCRIPT,
+    MEMBERS,
+    NAME_TYPES,
+    TYPED,
+    as_node_reads,
+    callee_of,
+    constructor_of,
+    decode_escapes,
+    function_code,
+    grammars_for,
+    key_text,
+    last_operand,
+    literal_value,
+    member_name,
+    name_of,
+    object_of,
+    operands_of,
+    parameters_of,
+    string_value,
+    unescape,
+    unwrap,
+)
 from .known_places import KEYCHAIN, PLACE_CAPABILITIES, SECRET_VARIABLES, known_places
 from .patterns import (
     download_commands,
@@ -67,6 +95,7 @@ from .schema import (
     KIND_BASE64_STRING,
     KIND_BUFFER,
     KIND_BYTE_STRING,
+    KIND_CAPTURE_ADDRESS,
     KIND_CREDENTIALS,
     KIND_DYNAMIC_FUNCTION,
     KIND_DYNAMIC_NAME,
@@ -107,7 +136,7 @@ _MODULE_CAPABILITIES: Mapping[str, Capability] = {
     **dict.fromkeys(FILE_SYSTEM_MODULES, Capability.FILE_SYSTEM),
     **dict.fromkeys(CRYPTO_MODULES, Capability.CRYPTO),
 }
-_KIND_CAPABILITIES: Mapping[str, Capability] = {
+KIND_CAPABILITIES: Mapping[str, Capability] = {
     KIND_ENV: Capability.ENVIRONMENT,
     KIND_OS_CALL: Capability.SYSTEM_INFO,
     KIND_EVAL: Capability.DYNAMIC_CODE,
@@ -131,14 +160,10 @@ _KIND_CAPABILITIES: Mapping[str, Capability] = {
 _KINDS_BY_DETAIL = frozenset(
     {KIND_MODULE, KIND_DYNAMIC_NAME, KIND_SECRET_VARIABLE, *PLACE_CAPABILITIES}
 )
-# Besides those that a published feature is defined by.
-_MORE_NETWORK_MODULES = frozenset(
-    {"needle", "superagent", "ky", "cross-fetch", "isomorphic-fetch", "node-fetch-native"}
-    | {"ofetch", "phin", "bent", "wretch", "gaxios", "unirest", "urllib", "simple-get"}
-    | {"follow-redirects", "request-promise", "request-promise-native", "make-fetch-happen"}
-    | {"npm-registry-fetch", "socket.io-client", "mqtt", "ssh2", "ssh2-sftp-client"}
-    | {"basic-ftp", "ftp", "octokit", "@octokit/core", "@octokit/rest", "@slack/web-api"}
-    | {"telegraf", "node-telegram-bot-api", "discord.js", "googleapis"}
+# For these it matters whether the code around them runs as soon as the file is loaded.
+_KINDS_WITH_SPOTS = frozenset(
+    {KIND_SECRET_VARIABLE, KIND_ALL_VARIABLES, KIND_REMOTE_COMMAND, KIND_RECEIVED_CODE}
+    | {KIND_CAPTURE_ADDRESS, *PLACE_CAPABILITIES}
 )
 _STARTS_PROGRAM = frozenset({"exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync"})
 _STARTS_IN_BUN = _STARTS_PROGRAM | {"$"}  # $`command` is a shell
@@ -184,9 +209,6 @@ _GIVES_VALUE = frozenset(
     {"variable_declarator", "assignment_expression"}
     | {"assignment_pattern", "object_assignment_pattern"}
 )
-_NAME_TYPES = frozenset(
-    {"identifier", "shorthand_property_identifier", "shorthand_property_identifier_pattern"}
-)
 # Where the answers of the usual HTTP clients have their content.
 _CONTENT_NAMES = frozenset({"data", "body", "text", "responseText"})
 _READS_CONTENT = frozenset({"text", "json"})
@@ -207,7 +229,7 @@ _WITH_MODULE: Mapping[str, str] = {
 # The modules the features and plugins look at. The file-wide cap never hides the first sighting
 # of one of these, or of any observation kind: only extra examples are dropped.
 _NOTED_MODULES = (
-    (NETWORK_MODULES | _MORE_NETWORK_MODULES | PROCESS_MODULES | FILE_SYSTEM_MODULES)
+    (NETWORK_MODULES | MORE_NETWORK_MODULES | PROCESS_MODULES | FILE_SYSTEM_MODULES)
     | (CRYPTO_MODULES | BASE64_MODULES)
     | {"os", *_WITH_MODULE.values()}
 )
@@ -316,33 +338,20 @@ _OBJECT_MODULES = frozenset({"process", "os", "vm", "bun"})
 # gets it is called: bundlers and obfuscators rename require.
 _ONLY_MODULE_NAMES = frozenset({"child_process", "node:child_process"})
 _LITERALS = frozenset({"array", "string", "template_string", "regex", "number"})
-_FUNCTION_LITERALS = frozenset({"arrow_function", "function_expression", "generator_function"})
-# "a.b", which is a nested_identifier in the TypeScript declaration "import e = globalThis.eval".
-_MEMBERS = frozenset({"member_expression", "subscript_expression", "nested_identifier"})
 # Where parts of Bun's object are taken, besides by its name.
 _BUN_PLACES = (
-    _MEMBERS
+    MEMBERS
     | {"pair_pattern", "import_statement", "export_statement", "variable_declarator"}
     | {"call_expression", "new_expression", "jsx_element", "jsx_self_closing_element"}
 )
 # Where it shows which parts of a module are taken.
-_SHOWS_PARTS = _MEMBERS | {"variable_declarator"}
-_OPERATIONS = frozenset({"await_expression", "binary_expression", "unary_expression"})
-# "x as T", "x satisfies T", "x!" and "f<T>" are x and f at run time.
-_TYPED = frozenset(
-    {"as_expression", "satisfies_expression", "non_null_expression", "instantiation_expression"}
-)
-_CLASSES = frozenset({"class_declaration", "abstract_class_declaration", "class"})
-_CLASS_NAME = "type_identifier"  # in TypeScript; in JavaScript it is like any other name
-_FIELDS = frozenset({"field_definition", "public_field_definition"})  # the second in TypeScript
-_DECLARATIONS = frozenset({"function_declaration", "generator_function_declaration"})
-_FUNCTIONS = _FUNCTION_LITERALS | _DECLARATIONS | {"method_definition"}
+_SHOWS_PARTS = MEMBERS | {"variable_declarator"}
 # Where values get another name, or go somewhere else.
 _MOVES_VALUES = (
-    _FUNCTIONS
+    FUNCTIONS
     | _GIVES_VALUE
-    | _CLASSES
-    | _FIELDS
+    | CLASSES
+    | FIELDS
     | {"call_expression", "new_expression", "for_in_statement", "catch_clause", "pair"}
     | {"return_statement", "yield_expression"}
 )
@@ -354,18 +363,10 @@ _MIN_HIDDEN_ALNUM = 4
 # Function('s', 'return import(s)')) is visible in the file, so it is analysed in place instead of
 # being reported as dynamic code. Nesting deeper than this is reported as dynamic.
 _MAX_CONSTANT_CODE_DEPTH = 3
-_SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
-_LINE_BREAKS = ("\n", "\r", "\N{LINE SEPARATOR}", "\N{PARAGRAPH SEPARATOR}")
-_ESCAPE_RE = re.compile(r"\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f]{1,8}\}|u[0-9A-Fa-f]{4}|.)", re.DOTALL)
 # "$", a digit, a letter or "_" written as an escape, which no name needs.
 _ASCII_CODE = "(?:24|3[0-9]|4[1-9A-Fa-f]|5[0-9AaFf]|6[1-9A-Fa-f]|7[0-9Aa])"
 _ESCAPED_ASCII_RE = re.compile(rf"\\u(?:00{_ASCII_CODE}|\{{0{{0,6}}{_ASCII_CODE}\}})")
 
-_LONE_CARRIAGE_RETURN_RE = re.compile(r"\r(?!\n)")
-# What JavaScript takes for a space and the parser does not take for one everywhere.
-_ODD_SPACES = dict.fromkeys(
-    [0x0, 0xB, 0xC, 0xA0, 0x1680, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000, 0xFEFF], " "
-)
 # A comment without another "/*" in it. With that, a search from each of many unclosed comments
 # would go through all the rest, which takes hours for a megabyte.
 _COMMENT = r"/\*(?:[^*/]|\*(?!/)|/(?!\*))*+\*/"
@@ -395,51 +396,6 @@ def is_relative_specifier(specifier: str) -> bool:
     return normal in (".", "..") or normal.startswith(("./", "../"))
 
 
-def _unescape(sequence: str) -> str:
-    """The character a JavaScript escape sequence stands for (``\\x5f`` is ``_``)."""
-    body = sequence[1:]
-    try:
-        if body[:1] == "x" and len(body) == 3:
-            return chr(int(body[1:], 16))
-        if body[:2] == "u{" and body.endswith("}"):
-            return chr(int(body[2:-1], 16))
-        if body[:1] == "u" and len(body) == 5:
-            return chr(int(body[1:], 16))
-    except (ValueError, OverflowError):
-        return ""
-    if body[:1] in _LINE_BREAKS:
-        return ""  # line continuation
-    return _SIMPLE_ESCAPES.get(body, body)
-
-
-def decode_escapes(text: str) -> str:
-    """``text`` as written in source, with its JavaScript escapes decoded."""
-    return _ESCAPE_RE.sub(lambda m: _unescape(m.group(0)), text)
-
-
-JAVASCRIPT = SourceParser(Language(tree_sitter_javascript.language()))  # with JSX
-TYPESCRIPT = SourceParser(Language(tree_sitter_typescript.language_typescript()))
-TSX = SourceParser(Language(tree_sitter_typescript.language_tsx()))  # does not know "<T>x"
-_GRAMMARS = {
-    **dict.fromkeys((".js", ".cjs", ".mjs", ".jsx"), JAVASCRIPT),
-    **dict.fromkeys((".ts", ".mts", ".cts"), TYPESCRIPT),
-    ".tsx": TSX,
-}
-
-
-def _grammars_for(path: str, for_bun: bool) -> tuple[SourceParser, ...]:
-    """The grammars for a file by its extension; the first one that fits is the right one.
-
-    Without a known extension a file is JavaScript for Node and TypeScript for Bun. In a scan for
-    Bun it can be run by either, as commands can ask for node. Code that is valid in both languages
-    does the same in both.
-    """
-    known = _GRAMMARS.get(posixpath.splitext(path)[1].lower())
-    if known:
-        return (known,)
-    return (JAVASCRIPT, TSX, TYPESCRIPT) if for_bun else (JAVASCRIPT,)
-
-
 @dataclass(frozen=True, slots=True)
 class Command:
     """A command that code starts, or a text of it that looks like one."""
@@ -465,6 +421,10 @@ class FileAnalysis:
     looks_up_variables: bool = False  # reads environment variables by names that change
     commands: list[Command] = field(default_factory=list)  # only if they were asked for
     has_more_commands: bool = False  # than were collected
+    grammar: SourceParser = JAVASCRIPT  # it was read with
+    # Each byte at which one of some kinds was seen, by the kind and the detail. Observations are
+    # only examples, which can all be in code that nobody calls.
+    spots: dict[tuple[str, str], list[int]] = field(default_factory=dict)
     _counts: dict[str, int] = field(default_factory=dict)
     _seen_specifiers: set[str] = field(default_factory=set)
     # Kinds, lines and excerpts that only count together with a module, by the name of that.
@@ -476,7 +436,11 @@ class FileAnalysis:
         """Whether some of the file got nothing better than the regex pass."""
         return self.had_errors or self.method == "regex"
 
-    def add(self, kind: str, line: int, excerpt: str, detail: str = "") -> None:
+    def add(
+        self, kind: str, line: int, excerpt: str, detail: str = "", at: int | None = None
+    ) -> None:
+        if kind in _KINDS_WITH_SPOTS:
+            self.add_spot(kind, detail, at)
         # Each module name matters (http and child_process are different findings), and so does
         # what loads a name, as "fork" may turn out to mean something else; for the other kinds a
         # few examples per file are enough, however many values a file holds.
@@ -492,10 +456,14 @@ class FileAnalysis:
         if kind == KIND_MODULE:
             capability = _MODULE_CAPABILITIES.get(detail)
         else:
-            capability = _KIND_CAPABILITIES.get(kind)
+            capability = KIND_CAPABILITIES.get(kind)
         self.observations.append(
             Observation(kind, self.path, line, excerpt, detail=detail, capability=capability)
         )
+
+    def add_spot(self, kind: str, detail: str, at: int | None) -> None:
+        if at is not None:
+            self.spots.setdefault((kind, detail), []).append(at)
 
     def add_specifier(self, specifier: str) -> None:
         """Remember a loaded module for reachability; every distinct one is kept."""
@@ -507,37 +475,43 @@ class FileAnalysis:
         elif not specifier.startswith("node:"):
             self.package_requires.append(specifier)
 
-    def add_places(self, text: str, line: int, excerpt: str) -> None:
+    def add_places(self, text: str, line: int, excerpt: str, at: int | None = None) -> None:
         for kind, what in known_places(text):
-            if (kind, what, line) not in self._places:  # a path and its parts show the same
+            if (kind, what, line) in self._places:  # a path and its parts show the same
+                self.add_spot(kind, what, at)
+            else:
                 self._places.add((kind, what, line))
-                self.add(kind, line, excerpt, what)
+                self.add(kind, line, excerpt, what, at)
 
     def add_with(
-        self, module: str, line: int, excerpt: str, kind: str = KIND_DYNAMIC_FUNCTION
+        self,
+        module: str,
+        line: int,
+        excerpt: str,
+        kind: str = KIND_DYNAMIC_FUNCTION,
+        at: int | None = None,
     ) -> None:
         """What only means something if the file turns out to load ``module``."""
+        self.add_spot(kind, module, at)
         found = self._with_module.setdefault(module, [])
         if len(found) < MAX_OBSERVATIONS_PER_KIND:
             found.append((kind, line, excerpt))
 
     def finish(self) -> FileAnalysis:
         for o in [o for o in self.observations if o.kind == KIND_MODULE]:
-            if o.detail in _MORE_NETWORK_MODULES:
+            if o.detail in MORE_NETWORK_MODULES:
                 self.add(KIND_NETWORK_CALL, o.line, o.excerpt, o.detail)
         for module, found in self._with_module.items():
             if any(o.kind == KIND_MODULE and o.detail == module for o in self.observations):
                 for kind, line, excerpt in found:
                     self.add(kind, line, excerpt, module)
+            else:
+                self.spots = {key: spots for key, spots in self.spots.items() if key[1] != module}
         # The names of variables are also in texts about them.
         if not any(o.kind == KIND_ENV for o in self.observations):
-            self.observations = [o for o in self.observations if o.kind != KIND_SECRET_VARIABLE]
+            self._drop(lambda kind, _: kind == KIND_SECRET_VARIABLE)
         if not self.looks_up_variables:
-            self.observations = [
-                o
-                for o in self.observations
-                if not (o.kind == KIND_ALL_VARIABLES and o.detail in _LISTS_NAMES)
-            ]
+            self._drop(lambda kind, detail: kind == KIND_ALL_VARIABLES and detail in _LISTS_NAMES)
         loaded = {o.detail for o in self.observations if o.kind == KIND_MODULE}
         if loaded.isdisjoint(_START_FOR_OTHERS):  # regular expressions have an exec() as well
             self.commands = [replace(command, is_started=False) for command in self.commands]
@@ -558,6 +532,10 @@ class FileAnalysis:
         if not (loads_socket and self.names_shell):
             self.observations = [o for o in self.observations if o.kind != KIND_SOCKET_SHELL]
         return self
+
+    def _drop(self, is_dropped: Callable[[str, str], bool]) -> None:
+        self.observations = [o for o in self.observations if not is_dropped(o.kind, o.detail)]
+        self.spots = {key: spots for key, spots in self.spots.items() if not is_dropped(*key)}
 
 
 def normalise_module(name: str) -> str:
@@ -584,8 +562,8 @@ def analyse_js(
     if use_tree:
         read = []
         try:
-            for grammar in _grammars_for(path, for_bun):
-                result = FileAnalysis(path, "ast")
+            for grammar in grammars_for(path, for_bun):
+                result = FileAnalysis(path, "ast", grammar=grammar)
                 read.append(result)
                 with suppress(OutOfTime):  # what was found before is kept
                     _analyse_tree(
@@ -623,18 +601,6 @@ def _add_regex_pass(result: FileAnalysis, source: str, deadline: Deadline, for_b
         for module, lines in found._with_module.items():
             for kind, line, excerpt in lines:
                 result.add_with(module, line, excerpt, kind)
-
-
-def _as_node_reads(source: str) -> str:
-    """The source, respelled where the parser would take code for a comment and Node would not.
-
-    The parser ends a first line such as "#!/usr/bin/env node", and a comment that starts with
-    "<!--" or "-->", only at a line feed, where JavaScript also ends them at a carriage return. It
-    stops at a zero byte inside a comment, and it does not know every space of JavaScript.
-    """
-    if source.startswith("#!"):
-        source = "//" + source[2:]
-    return _LONE_CARRIAGE_RETURN_RE.sub("\n", source.translate(_ODD_SPACES))
 
 
 # In TypeScript these only are what the parser takes them for if one word is on the line of its
@@ -688,17 +654,6 @@ def _is_split(node: Node, words: Set[str]) -> bool:
     return False
 
 
-def _name(source: bytes, node: Node | None) -> str:
-    """The name an identifier stands for: ``r\\u0065quire`` is "require"."""
-    text = node_text(source, node)
-    return decode_escapes(text) if "\\" in text else text
-
-
-def _operands(node: Node) -> list[Node]:
-    """The named children of ``node``, comments left out."""
-    return [c for c in node.children if c.is_named and c.type != "comment"]
-
-
 def _string_content(source: bytes, node: Node) -> str:
     """Literal text of a string or template, escapes as written, substitutions left out."""
     return "".join(
@@ -708,56 +663,18 @@ def _string_content(source: bytes, node: Node) -> str:
     )
 
 
-def _string_value(source: bytes, node: Node | None) -> str | None:
-    """The string an expression evaluates to, or None if it is not a constant one.
-
-    A template literal without substitutions is a constant too, and so is ``'child_' + 'process'``.
-    """
-    parts = []  # from the last to the first
-    pending = [node]
-    while pending:
-        node = _unwrap(pending.pop())
-        if node is None:
-            return None
-        if node.type == "binary_expression":
-            if node_text(source, node.child_by_field_name("operator")) != "+":
-                return None
-            pending += [node.child_by_field_name("left"), node.child_by_field_name("right")]
-            continue
-        value = _literal_value(source, node)
-        if value is None:
-            return None
-        parts.append(value)
-    return "".join(reversed(parts))
-
-
-def _literal_value(source: bytes, node: Node) -> str | None:
-    if node.type == "template_string":
-        if any(c.type == "template_substitution" for c in node.children):
-            return None
-    elif node.type != "string":
-        return None
-    parts = []
-    for child in node.children:
-        if child.type == "string_fragment":
-            parts.append(node_text(source, child))
-        elif child.type == "escape_sequence":
-            parts.append(_unescape(node_text(source, child)))
-    return "".join(parts)
-
-
 def _string_arguments(source: bytes, call: Node) -> list[str | None]:
     """Each argument's value if it is a constant string, else None."""
     arguments = call.child_by_field_name("arguments")
     if arguments is None:
         return []
-    return [_string_value(source, c) for c in _operands(arguments)]
+    return [string_value(source, c) for c in operands_of(arguments)]
 
 
 def _first_argument(call: Node) -> Node | None:
     arguments = call.child_by_field_name("arguments")
-    operands = _operands(arguments) if arguments is not None else []
-    return operands[0] if operands else None
+    given = operands_of(arguments) if arguments is not None else []
+    return given[0] if given else None
 
 
 def _given_on(node: Node) -> list[Node]:
@@ -769,62 +686,8 @@ def _given_on(node: Node) -> list[Node]:
         kind = operator.type if operator is not None else ""
         names = {"||": ("left", "right"), "??": ("left", "right"), "&&": ("right",)}.get(kind, ())
     else:
-        return _operands(node)
+        return operands_of(node)
     return [part for part in map(node.child_by_field_name, names) if part is not None]
-
-
-def _unwrap(node: Node | None, assigned: list[int] | None = None) -> Node | None:
-    """``(x)``, ``(0, x)`` and ``(y = x)`` evaluate to ``x``, and so does ``x`` with a type.
-
-    What is assigned on the way is added to ``assigned``, by the number of its node.
-    """
-    while node is not None:
-        if node.type in _TYPED:
-            node = next(iter(_operands(node)), None)
-        elif node.type in ("parenthesized_expression", "sequence_expression", "type_assertion"):
-            inner = _operands(node)
-            node = inner[-1] if inner else None
-        elif node.type == "assignment_expression":
-            node = node.child_by_field_name("right")
-            if assigned is not None and node is not None:
-                assigned.append(node.id)
-        else:
-            break
-    return node
-
-
-def _last_operand(node: Node | None) -> Node | None:
-    """What a call or a "." after ``node`` applies to.
-
-    The parser reads "a / b!(c)" as "(a / b)!(c)", but it is b that gets called.
-    """
-    if node is None or node.type != "non_null_expression":
-        return node
-    node = next(iter(_operands(node)), None)
-    while node is not None and node.type in _OPERATIONS:
-        node = next(reversed(_operands(node)), None)
-    return node
-
-
-def _member_name(source: bytes, node: Node | None) -> str | None:
-    """The name a callee or constructor reaches: ``f``, ``a.f`` and ``a['f']`` all give "f"."""
-    node = _unwrap(node)
-    if node is None:
-        return None
-    if node.type == "identifier":
-        return _name(source, node)
-    if node.type in ("member_expression", "nested_identifier"):
-        return _name(source, node.child_by_field_name("property"))
-    if node.type == "subscript_expression":
-        return _string_value(source, node.child_by_field_name("index"))
-    return None
-
-
-def _object_of(node: Node | None) -> Node | None:
-    node = _unwrap(node)
-    if node is not None and node.type in _MEMBERS:
-        return _last_operand(node.child_by_field_name("object"))
-    return None
 
 
 def _object_name(source: bytes, node: Node | None) -> str:
@@ -836,17 +699,17 @@ def _object_name(source: bytes, node: Node | None) -> str:
     """
     names: list[str] = []
     for _ in range(_MAX_OBJECT_PARTS):
-        node = _unwrap(node)
+        node = unwrap(node)
         if node is None:
             return ""
-        if node.type in _MEMBERS:
-            names.append(_member_name(source, node) or "")
-            node = _last_operand(node.child_by_field_name("object"))
+        if node.type in MEMBERS:
+            names.append(member_name(source, node) or "")
+            node = last_operand(node.child_by_field_name("object"))
             continue
         if node.type == "identifier":
-            names.append(_name(source, node))
-        elif node.type == "call_expression" and _is_loader(source, _unwrap(_callee(node))):
-            module = _string_value(source, _first_argument(node)) or ""
+            names.append(name_of(source, node))
+        elif node.type == "call_expression" and _is_loader(source, unwrap(callee_of(node))):
+            module = string_value(source, _first_argument(node)) or ""
             names.append(module.removeprefix("node:"))
             if names[-1] not in _OBJECT_MODULES:
                 return ""
@@ -856,10 +719,6 @@ def _object_name(source: bytes, node: Node | None) -> str:
             names.pop()
         return ".".join(reversed(names))
     return ""
-
-
-def _callee(call: Node) -> Node | None:
-    return _last_operand(call.child_by_field_name("function"))
 
 
 def _is_loader(source: bytes, function: Node | None) -> bool:
@@ -873,46 +732,46 @@ def _is_loader(source: bytes, function: Node | None) -> bool:
     if function.type == "import":
         return True
     if function.type == "call_expression":
-        return _member_name(source, _callee(function)) == "createRequire"
-    name = _member_name(source, function)
+        return member_name(source, callee_of(function)) == "createRequire"
+    name = member_name(source, function)
     if name == "import":  # in a decorator the parser takes the word for a name
         return function.type == "identifier"
-    return name in _LOADERS and (name != "_load" or _object_of(function) is not None)
+    return name in _LOADERS and (name != "_load" or object_of(function) is not None)
 
 
 def _loader_name(source: bytes, function: Node) -> str:
-    return "import" if function.type == "import" else _member_name(source, function) or "require"
+    return "import" if function.type == "import" else member_name(source, function) or "require"
 
 
 def _resolves(source: bytes, call: Node) -> bool:
     """``require.resolve('x')``, the path of what ``require('x')`` loads."""
-    function = _unwrap(_callee(call))
+    function = unwrap(callee_of(call))
     return (
-        _member_name(source, function) == "resolve"
-        and _object_name(source, _object_of(function)) == "require"
+        member_name(source, function) == "resolve"
+        and _object_name(source, object_of(function)) == "require"
     )
 
 
 def _is_received(source: bytes, node: Node | None) -> bool:
     """Whether an expression is a part of some data, such as ``r.data.x`` or ``await r.text()``."""
     for _ in range(_MAX_LINKS):
-        node = _unwrap(node)
+        node = unwrap(node)
         if node is not None and node.type == "await_expression":
-            node = next(iter(_operands(node)), None)
+            node = next(iter(operands_of(node)), None)
             continue
         if node is None:
             return False
         if node.type == "call_expression":
-            function = _unwrap(_callee(node))
-            name, node = _member_name(source, function), _object_of(function)
+            function = unwrap(callee_of(node))
+            name, node = member_name(source, function), object_of(function)
             if name in _READS_CONTENT and node is not None:
                 return True
             if name == "parse" and _object_name(source, node) == "JSON":
                 return True
-        elif node.type in _MEMBERS:
-            if _member_name(source, node) in _CONTENT_NAMES:
+        elif node.type in MEMBERS:
+            if member_name(source, node) in _CONTENT_NAMES:
                 return True
-            node = _object_of(node)
+            node = object_of(node)
         else:
             return False
     return False
@@ -920,12 +779,12 @@ def _is_received(source: bytes, node: Node | None) -> bool:
 
 def _last_argument(call: Node) -> Node | None:
     arguments = call.child_by_field_name("arguments")
-    operands = _operands(arguments) if arguments is not None else []
-    return operands[-1] if operands else None
+    given = operands_of(arguments) if arguments is not None else []
+    return given[-1] if given else None
 
 
 def _runs_eval(source: bytes, name: str | None, function: Node) -> bool:
-    of = _object_of(function)
+    of = object_of(function)
     return name == "eval" and (of is None or _object_name(source, of) in _GLOBAL_OBJECTS)
 
 
@@ -935,8 +794,8 @@ def _command_texts(source: bytes, call: Node) -> Iterator[str]:
     if arguments is not None and arguments.type == "template_string":  # f`text`
         yield decode_escapes(_string_content(source, arguments))
         return
-    for argument in _operands(arguments) if arguments is not None else ():
-        for node in _operands(argument) if argument.type == "array" else (argument,):
+    for argument in operands_of(arguments) if arguments is not None else ():
+        for node in operands_of(argument) if argument.type == "array" else (argument,):
             if node.type in ("string", "template_string"):
                 yield decode_escapes(_string_content(source, node))
 
@@ -950,12 +809,12 @@ def _makes_functions(source: bytes, name: str | None, function: Node | None, mad
     """
     if name != "constructor":
         return name == "Function"
-    called = _unwrap(function)
-    of = _unwrap(_object_of(called))
+    called = unwrap(function)
+    of = unwrap(object_of(called))
     return of is not None and (
         made
         or called.type == "subscript_expression"
-        or _member_name(source, of) == "constructor"
+        or member_name(source, of) == "constructor"
         or _is_function(source, of)
     )
 
@@ -963,15 +822,15 @@ def _makes_functions(source: bytes, name: str | None, function: Node | None, mad
 def _is_function(source: bytes, node: Node | None) -> bool:
     """Whether it is a function written down on the spot, or the prototype of one. There is no other
     way to the constructor of asynchronous functions, which has no name of its own."""
-    node = _unwrap(node)
+    node = unwrap(node)
     if node is not None and node.type == "call_expression":
-        if _member_name(source, _callee(node)) != "getPrototypeOf":
+        if member_name(source, callee_of(node)) != "getPrototypeOf":
             return False
-        node = _unwrap(_first_argument(node))
-    if node is not None and node.type in _MEMBERS:  # [].at, "".at and (() => {}).call
-        node = _unwrap(_object_of(node))
-        return node is not None and node.type in _LITERALS | _FUNCTION_LITERALS
-    return node is not None and node.type in _FUNCTION_LITERALS
+        node = unwrap(_first_argument(node))
+    if node is not None and node.type in MEMBERS:  # [].at, "".at and (() => {}).call
+        node = unwrap(object_of(node))
+        return node is not None and node.type in _LITERALS | FUNCTION_LITERALS
+    return node is not None and node.type in FUNCTION_LITERALS
 
 
 def _takes_constructor(source: bytes, node: Node) -> bool:
@@ -992,8 +851,8 @@ def _takes_constructor(source: bytes, node: Node) -> bool:
 def _is_module_class(source: bytes, node: Node | None) -> bool:
     """``module.constructor``: the class of all modules. A new one can load any file as code."""
     return (
-        _member_name(source, node) == "constructor"
-        and _object_name(source, _object_of(node)) == "module"
+        member_name(source, node) == "constructor"
+        and _object_name(source, object_of(node)) == "module"
     )
 
 
@@ -1007,7 +866,7 @@ def _analyse_tree(
     *,
     with_commands: bool = False,
 ) -> None:
-    code = _as_node_reads(code)
+    code = as_node_reads(code)
     source = code.encode("utf-8", "replace")
     root = grammar.parse(source, deadline).root_node
     result.had_errors = result.invalid = root.has_error
@@ -1016,7 +875,7 @@ def _analyse_tree(
 
     def add(kind: str, node: Node, detail: str = "") -> None:
         row = node.start_point.row
-        result.add(kind, row + 1, excerpts[row], detail)
+        result.add(kind, row + 1, excerpts[row], detail, node.start_byte)
 
     addresses: set[str] = set()  # those with code in them that were read
 
@@ -1063,16 +922,15 @@ def _analyse_tree(
         if text is None or None in before:
             add(KIND_DYNAMIC_FUNCTION, node, detail)
             return
-        # Put together as Function does it, because a default value of a parameter is code too.
         # A script has no parameters; a "return" in it would be an error at run time.
-        parameters = ",".join(name for name in before if name)
-        in_place(node, f"(function ({parameters}\n) {{\n{text}\n}})", detail)
+        in_place(node, function_code((name or "" for name in before), text), detail)
 
     def add_with(
         name: str, node: Node, module: str = "", kind: str = KIND_DYNAMIC_FUNCTION
     ) -> None:
         row = node.start_point.row
-        result.add_with(module or _WITH_MODULE[name], row + 1, excerpts[row], kind)
+        module = module or _WITH_MODULE[name]
+        result.add_with(module, row + 1, excerpts[row], kind, node.start_byte)
 
     def add_unknown(call: Node, name: Node | None, loader: str) -> None:
         """A name that the code puts together, so that nobody can tell what is loaded."""
@@ -1082,14 +940,14 @@ def _analyse_tree(
     def add_places(node: Node, around: _Around, called: str | None = None) -> None:
         for text in _joined_texts(source, node, around, called):
             row = node.start_point.row
-            result.add_places(text, row + 1, excerpts[row])
+            result.add_places(text, row + 1, excerpts[row], node.start_byte)
 
     def add_worker(node: Node) -> None:
         """new Worker('./x.js') runs a file, and new Worker(code, { eval: true }) a string."""
-        given = _unwrap(_first_argument(node))
+        given = unwrap(_first_argument(node))
         if given is not None and given.type == "new_expression":  # new URL('./x.js', base)
             given = _first_argument(given)
-        value = _string_value(source, given)
+        value = string_value(source, given)
         if value is None:
             add_unknown(node, given, "Worker")
             return
@@ -1108,7 +966,7 @@ def _analyse_tree(
             elif name == "env":
                 add(KIND_ENV, node)
                 environment.is_read = True
-                if node.type not in _MEMBERS:
+                if node.type not in MEMBERS:
                     environment.take(node)
             elif name == "plugin":  # gives code for the modules that others load
                 add(KIND_DYNAMIC_FUNCTION, node, "Bun.plugin")
@@ -1116,9 +974,9 @@ def _analyse_tree(
                 add(KIND_MODULE, node, _BUN_MODULES[name or "spawn"])
 
     def load(node: Node, given: Node | None, loader: str) -> None:
-        name = _string_value(source, given)
+        name = string_value(source, given)
         if name is None:
-            add_unknown(node, _unwrap(given), loader)
+            add_unknown(node, unwrap(given), loader)
         elif name not in _ONLY_MODULE_NAMES:  # else it was seen whatever the function is called
             add_module(name, node)
 
@@ -1148,7 +1006,7 @@ def _analyse_tree(
         if kind in _WITHOUT_PARTS and not node.child_count:
             continue
         if kind in ("identifier", "shorthand_property_identifier"):
-            name = _name(source, node) if has_escapes else node_text(source, node)
+            name = name_of(source, node) if has_escapes else node_text(source, node)
             if name == "eval":
                 add(KIND_EVAL, node)
             elif name == "Function" or name in _HANDS_ON_LOADER:
@@ -1168,12 +1026,10 @@ def _analyse_tree(
                 environment.is_read = True
             starts_program = _STARTS_IN_BUN if for_bun else _STARTS_PROGRAM
             _check_what_runs(source, node, add, add_with, starts_program)
-            called = _member_name(source, _callee(node))
-            gives_input = (
-                called == "pipe" and _member_name(source, _first_argument(node)) == "stdin"
-            )
+            called = member_name(source, callee_of(node))
+            gives_input = called == "pipe" and member_name(source, _first_argument(node)) == "stdin"
             if gives_input and (
-                other_output or not _is_output(source, _object_of(_callee(node)), around)
+                other_output or not _is_output(source, object_of(callee_of(node)), around)
             ):
                 add(KIND_SOCKET_SHELL, node)
             add_places(node, around, called)
@@ -1185,18 +1041,16 @@ def _analyse_tree(
                 environment.nodes.append(node)
         elif kind == "new_expression":
             constructor = node.child_by_field_name("constructor")
-            name = _member_name(source, constructor)
+            name = member_name(source, constructor)
             if _makes_functions(source, name, constructor, _is_called(node, around)):
                 compiled(node, -1)
                 if _is_received(source, _last_argument(node)):
                     add(KIND_RECEIVED_CODE, node, "Function")
-            elif name == "Script" and _object_name(source, _object_of(constructor)) == "vm":
+            elif name == "Script" and _object_name(source, object_of(constructor)) == "vm":
                 compiled(node, 0)
             elif name in _WITH_MODULE:
                 add_with(name, node)
-            elif (
-                name == "Module" and _object_name(source, _object_of(constructor)) != "WebAssembly"
-            ):
+            elif name == "Module" and _object_name(source, object_of(constructor)) != "WebAssembly":
                 result.add_with("module", node.start_point.row + 1, excerpts[node.start_point.row])
             elif _is_module_class(source, constructor):
                 add(KIND_DYNAMIC_FUNCTION, node, "module")
@@ -1208,21 +1062,21 @@ def _analyse_tree(
                 add(KIND_NETWORK_CALL, node, name)
             else:
                 _check_arguments(source, node, add, add_module)
-        elif kind in _MEMBERS:
-            name = _member_name(source, node)
+        elif kind in MEMBERS:
+            name = member_name(source, node)
             if name in _MEMBERS_THAT_RUN:
                 _check_member(source, node, around, name, add, add_with)
             if name in SECRET_VARIABLES:
                 add(KIND_SECRET_VARIABLE, node, name)
             elif (
                 name in _NETWORK_PARTS
-                and _object_name(source, _object_of(node)) in _HAS_NETWORK_PARTS
+                and _object_name(source, object_of(node)) in _HAS_NETWORK_PARTS
             ):
                 add(KIND_NETWORK_CALL, node, name)
             if name is None and kind == "subscript_expression":
                 environment.look_up(node)
             if (
-                name == "env" and _object_name(source, _object_of(node)) == "process"
+                name == "env" and _object_name(source, object_of(node)) == "process"
             ) or _looks_up_environment(source, node):
                 add(KIND_ENV, node)
                 environment.is_read = True
@@ -1232,13 +1086,13 @@ def _analyse_tree(
                 # Libraries have their own .eval methods (page.eval); a computed lookup of "eval"
                 # or eval taken from the global object is the built-in.
                 kind == "subscript_expression"
-                or _object_name(source, _object_of(node)) in _GLOBAL_OBJECTS
+                or _object_name(source, object_of(node)) in _GLOBAL_OBJECTS
             ):
                 add(KIND_EVAL, node)
             elif name in _NAMES_OF_PARTS:
                 names.look_at_part(node, name)
             elif name in _HANDS_ON_LOADER or (
-                name == "Function" and _object_name(source, _object_of(node)) in _GLOBAL_OBJECTS
+                name == "Function" and _object_name(source, object_of(node)) in _GLOBAL_OBJECTS
             ):
                 if handed := _handed_on_as(source, name, node, around):
                     add(handed, node, name)
@@ -1246,7 +1100,7 @@ def _analyse_tree(
                 name is None
                 and kind == "subscript_expression"
                 and node.child_by_field_name("index").type != "number"
-                and (of := _object_name(source, _object_of(node))) in _GLOBAL_OBJECTS
+                and (of := _object_name(source, object_of(node))) in _GLOBAL_OBJECTS
                 and (
                     _is_called(node, around)
                     # Many functions keep their "this" in a variable called self.
@@ -1257,12 +1111,12 @@ def _analyse_tree(
         elif kind in ("string", "template_string"):
             text = _string_content(source, node)
             row = node.start_point.row
-            _check_text(result, text, row + 1, excerpts[row])
+            check_text(result, text, row + 1, excerpts[row], node.start_byte)
             add_places(node, around)
             if text.startswith("Runtime.") and text in _WITH_MODULE:
                 add_with(text, node)
             elif _SCRIPT_ADDRESS_RE.match(text):  # whatever takes it
-                address = _literal_value(source, node)
+                address = literal_value(source, node)
                 if address is None or not data_url_code(address):  # the rest is added at run time
                     add(KIND_DYNAMIC_FUNCTION, node, "address")
                 else:
@@ -1295,7 +1149,7 @@ def _analyse_tree(
         if for_bun and kind in _BUN_PLACES:
             has_jsx = has_jsx or kind in _JSX
             add_bun(_bun_names(source, node, around), node)
-            if kind == "new_expression" and _member_name(
+            if kind == "new_expression" and member_name(
                 source, node.child_by_field_name("constructor")
             ) == ("ShadowRealm"):
                 add(KIND_DYNAMIC_FUNCTION, node, "ShadowRealm")
@@ -1338,14 +1192,14 @@ def _bun_names(source: bytes, node: Node, around: _Around) -> list[str | None]:
         return [None] if _is_handed_on(source, node, around) else []
     if kind == "pair_pattern":  # const { Bun: b } = globalThis
         return [None] if _key_name(source, node) == "Bun" else []
-    if kind in _MEMBERS:
-        if _is_bun(source, _object_of(node)):
-            return [_member_name(source, node)]
-        if _member_name(source, node) == "Bun" and _is_handed_on(source, node, around):
+    if kind in MEMBERS:
+        if _is_bun(source, object_of(node)):
+            return [member_name(source, node)]
+        if member_name(source, node) == "Bun" and _is_handed_on(source, node, around):
             return [None]
         if (
-            _member_name(source, node) == "env"
-            and node_text(source, _object_of(node)) == "import.meta"
+            member_name(source, node) == "env"
+            and node_text(source, object_of(node)) == "import.meta"
         ):
             return ["env"]
     elif kind in ("import_statement", "export_statement"):
@@ -1356,15 +1210,15 @@ def _bun_names(source: bytes, node: Node, around: _Around) -> list[str | None]:
             return _imported_names(source, node)
     elif kind == "variable_declarator":
         pattern = node.child_by_field_name("name")
-        value = _unwrap(node.child_by_field_name("value"))
+        value = unwrap(node.child_by_field_name("value"))
         if value is not None and value.type == "await_expression":
-            value = next(iter(_operands(value)), None)
+            value = next(iter(operands_of(value)), None)
         if pattern.type == "object_pattern" and _is_bun(source, value):
             return _taken_names(source, pattern)
     elif kind == "call_expression":
-        function = _unwrap(_callee(node))
+        function = unwrap(callee_of(node))
         if _is_loader(source, function):
-            module = _string_value(source, _first_argument(node))
+            module = string_value(source, _first_argument(node))
             if module == _BUN_NATIVE:
                 return ["FFI"]
             if around is not None and around[0].type == "await_expression":
@@ -1377,7 +1231,7 @@ def _bun_names(source: bytes, node: Node, around: _Around) -> list[str | None]:
 
 
 def _is_bun(source: bytes, node: Node | None) -> bool:
-    return _object_name(source, node) in _BUN_OBJECTS or _member_name(source, node) == "Bun"
+    return _object_name(source, node) in _BUN_OBJECTS or member_name(source, node) == "Bun"
 
 
 def _is_handed_on(source: bytes, node: Node, around: _Around) -> bool:
@@ -1405,7 +1259,7 @@ def _is_handed_on(source: bytes, node: Node, around: _Around) -> bool:
         elif kind == "sequence_expression":
             if parent.end_byte != node.end_byte:  # not the last one, which is the value
                 return False
-        elif kind not in _TYPED and kind not in ("parenthesized_expression", "type_assertion"):
+        elif kind not in TYPED and kind not in ("parenthesized_expression", "type_assertion"):
             break
         node = parent
     else:
@@ -1414,7 +1268,7 @@ def _is_handed_on(source: bytes, node: Node, around: _Around) -> bool:
         return False
     if parent.type == "export_specifier":
         return True
-    if parent.type in _MEMBERS:
+    if parent.type in MEMBERS:
         return is_mixed
     if any(parent.child_by_field_name(part) == node for part in _NAMED_PARTS):
         return False
@@ -1426,7 +1280,7 @@ def _gives_a_type(source: bytes, node: Node) -> bool:
     """Whether an import says what kind of file it loads, and not that it is data."""
     if node.type == "call_expression":
         arguments = node.child_by_field_name("arguments")
-        given = _operands(arguments)[1:2] if arguments is not None else []
+        given = operands_of(arguments)[1:2] if arguments is not None else []
     else:
         given = [c for c in node.children if c.type == "import_attribute"]
     return any(not _DATA_TYPE_RE.fullmatch(node_text(source, part)) for part in given)
@@ -1435,19 +1289,19 @@ def _gives_a_type(source: bytes, node: Node) -> bool:
 def _key_name(source: bytes, pair: Node) -> str | None:
     key = pair.child_by_field_name("key")
     if key.type == "computed_property_name":
-        return _string_value(source, next(iter(_operands(key)), None))
-    return _literal_value(source, key) or _name(source, key)
+        return string_value(source, next(iter(operands_of(key)), None))
+    return literal_value(source, key) or name_of(source, key)
 
 
 def _taken_name(source: bytes, node: Node) -> str | None:
     """What ``{ a }`` or ``{ a: b }`` takes from an object, and ``{ a as b }`` from a module."""
     if node.type == "shorthand_property_identifier_pattern":
-        return _name(source, node)
+        return name_of(source, node)
     if node.type == "pair_pattern":
         return _key_name(source, node)
     if node.type == "import_specifier":
         given = node.child_by_field_name("name")
-        return _member_name(source, given) or _string_value(source, given)
+        return member_name(source, given) or string_value(source, given)
     return None
 
 
@@ -1485,62 +1339,62 @@ class _OtherNames:
             taken = _taken_name(self._source, node)
             if given is not None and given.type == "identifier":
                 if taken in _RENAMED:
-                    self._meanings[_name(self._source, given)].add(taken)
+                    self._meanings[name_of(self._source, given)].add(taken)
                 elif taken == "constructor":
-                    self._constructor_of[_name(self._source, given)].add("")
+                    self._constructor_of[name_of(self._source, given)].add("")
         elif kind in ("call_expression", "new_expression"):
             self._look_at_call(node)
         elif kind == "formal_parameters":
             for part in node.named_children:
                 part = part.child_by_field_name("pattern") or part
                 if part.type == "identifier":
-                    self._others.add(_name(self._source, part))
+                    self._others.add(name_of(self._source, part))
         elif kind == "arrow_function":
             if (name := node.child_by_field_name("parameter")) is not None:
-                self._others.add(_name(self._source, name))
+                self._others.add(name_of(self._source, name))
         elif (name := node.child_by_field_name("name")) is not None:
-            self._functions.add(_name(self._source, name))
+            self._functions.add(name_of(self._source, name))
 
     def look_at_part(self, node: Node, name: str) -> None:
         """``m.name``, which can be a part of a module that runs code."""
-        of = _unwrap(_object_of(node))
-        if _member_name(self._source, of) == "default" and of.type in _MEMBERS:
-            of = _unwrap(_object_of(of))
+        of = unwrap(object_of(node))
+        if member_name(self._source, of) == "default" and of.type in MEMBERS:
+            of = unwrap(object_of(of))
         if of is None:
             return
         if of.type == "identifier":
-            self._parts.append((_name(self._source, of), name, node))
+            self._parts.append((name_of(self._source, of), name, node))
         elif name in _PARTS_THAT_RUN.get(self._module(of), ()):
             self._found.append(node)
 
     def _module(self, value: Node | None) -> str:
         """The module that ``require("x")`` or ``await import("x")`` gives."""
         if value is not None and value.type == "await_expression":
-            value = _unwrap(next(iter(_operands(value)), None))
+            value = unwrap(next(iter(operands_of(value)), None))
         if value is None or value.type != "call_expression":
             return ""
-        if not _is_loader(self._source, _unwrap(_callee(value))):
+        if not _is_loader(self._source, unwrap(callee_of(value))):
             # What compilers put around it: __importStar(require("x"))
-            value = _unwrap(_first_argument(value))
+            value = unwrap(_first_argument(value))
             if value is None or value.type != "call_expression":
                 return ""
-            if not _is_loader(self._source, _unwrap(_callee(value))):
+            if not _is_loader(self._source, unwrap(callee_of(value))):
                 return ""
-        return _string_value(self._source, _first_argument(value)) or ""
+        return string_value(self._source, _first_argument(value)) or ""
 
     def _look_at_call(self, node: Node) -> None:
-        called = _unwrap(_callee(node) or node.child_by_field_name("constructor"))
+        called = unwrap(callee_of(node) or node.child_by_field_name("constructor"))
         made = called if called is not None and called.type == "call_expression" else None
-        called = _unwrap(_callee(made)) if made is not None else called
+        called = unwrap(callee_of(made)) if made is not None else called
         if called is None:
             return
         if called.type == "identifier":
-            self._calls.append((_name(self._source, called), node, made))
+            self._calls.append((name_of(self._source, called), node, made))
             return
-        if _member_name(self._source, called) == "constructor":
-            of = _unwrap(_object_of(called))
+        if member_name(self._source, called) == "constructor":
+            of = unwrap(object_of(called))
             if of is not None and of.type == "identifier":
-                self._constructed.append((_name(self._source, of), node))
+                self._constructed.append((name_of(self._source, of), node))
 
     def _import(self, node: Node) -> None:
         module = _loaded_name(self._source, node)
@@ -1554,14 +1408,14 @@ class _OtherNames:
                 if part.type == "namespace_import":
                     name = next((c for c in part.children if c.type == "identifier"), None)
                 if name is not None:
-                    self._meanings[_name(self._source, name)].add(module)
+                    self._meanings[name_of(self._source, name)].add(module)
 
     def _give(self, given: Node | None, value: Node | None) -> None:
         if value is not None and value.id in self._ends:
             value = self._ends[value.id]
         else:
             assigned: list[int] = []
-            value = _unwrap(value, assigned)
+            value = unwrap(value, assigned)
             self._ends |= dict.fromkeys(assigned, value)
         if given is None or value is None:
             return
@@ -1573,24 +1427,24 @@ class _OtherNames:
             self._found.append(given)
         if given.type != "identifier":
             return
-        name = _name(self._source, given)
-        (self._functions if value.type in _FUNCTION_LITERALS else self._others).add(name)
+        name = name_of(self._source, given)
+        (self._functions if value.type in FUNCTION_LITERALS else self._others).add(name)
         if module in _PARTS_THAT_RUN:
             self._meanings[name].add(module)
         elif value.type == "call_expression":
-            maker = _unwrap(_callee(value))
-            if _member_name(self._source, maker) == "createRequire":
+            maker = unwrap(callee_of(value))
+            if member_name(self._source, maker) == "createRequire":
                 self._meanings[name].add("require")
             elif maker is not None and maker.type == "identifier":
-                self._made_by[name].add(_name(self._source, maker))
+                self._made_by[name].add(name_of(self._source, maker))
         elif _is_module_class(self._source, value):
             self._meanings[name].add("module")
-        elif (meant := _member_name(self._source, value)) == "constructor":
-            of = _unwrap(_object_of(value))
+        elif (meant := member_name(self._source, value)) == "constructor":
+            of = unwrap(object_of(value))
             is_name = of is not None and of.type == "identifier"
-            self._constructor_of[name].add(_name(self._source, of) if is_name else "")
+            self._constructor_of[name].add(name_of(self._source, of) if is_name else "")
         elif meant in _RENAMED and meant != name:
-            of = _object_of(value)
+            of = object_of(value)
             # Parsers have a "Function" of their own among the kinds of values that they know.
             if (
                 meant != "Function"
@@ -1681,7 +1535,7 @@ class _Environment:
 
     def look_up(self, node: Node) -> None:
         """``object[name]``, with a name that changes."""
-        if _member_name(self._source, _object_of(node)) == "env":
+        if member_name(self._source, object_of(node)) == "env":
             self.looks_up = True
         else:
             self.nodes.append(node)
@@ -1747,7 +1601,7 @@ class _Environment:
 
     def _declare(self, node: Node) -> None:
         kind, to = node.type, None
-        if kind == "variable_declarator" or kind in _DECLARATIONS or kind in _CLASSES:
+        if kind == "variable_declarator" or kind in DECLARATIONS or kind in CLASSES:
             to = node.child_by_field_name("name")
         elif kind == "catch_clause":
             to = node.child_by_field_name("parameter")
@@ -1755,26 +1609,26 @@ class _Environment:
             to = node.child_by_field_name("left")
         if self._around:
             self._declared[self._around[-1].id].update(self._names_given(to))
-        if kind in _FUNCTIONS:
+        if kind in FUNCTIONS:
             self._around.append(node)
-            for part in _parameters(node):
+            for part in parameters_of(node):
                 self._declared[node.id].update(self._names_given(part))
 
     def _names_given(self, pattern: Node | None) -> Iterator[str]:
         pending = [pattern] if pattern is not None else []
         while pending:
             part = pending.pop()
-            if part.type in _NAME_TYPES or part.type == _CLASS_NAME:
-                yield _name(self._source, part)
+            if part.type in NAME_TYPES or part.type == CLASS_NAME:
+                yield name_of(self._source, part)
             elif part.type == "pair_pattern":
                 pending.append(part.child_by_field_name("value"))
             elif part.type in ("assignment_pattern", "object_assignment_pattern"):
                 pending.append(part.child_by_field_name("left"))
             elif part.type in ("object_pattern", "array_pattern", "rest_pattern"):
-                pending += _operands(part)
+                pending += operands_of(part)
 
     def _variable(self, node: Node) -> str:
-        name = _name(self._source, node)
+        name = name_of(self._source, node)
         declared_by = self._declared_by.get(name)
         return _variable_of(name, declared_by[-1]) if declared_by else name
 
@@ -1793,43 +1647,43 @@ class _Environment:
                         part = next((c for c in part.children if c.type == "identifier"), part)
                     if part.type == "identifier":
                         self._uses[_PROCESS].append(self._variable(part))
-        elif kind in _MEMBERS and _member_name(self._source, node) == "env":
-            self._env_of.setdefault(f"env of {self._reached(_object_of(node))}", node)
+        elif kind in MEMBERS and member_name(self._source, node) == "env":
+            self._env_of.setdefault(f"env of {self._reached(object_of(node))}", node)
         elif kind == "subscript_expression":
-            self._looked_up |= self._names_in(_object_of(node))
+            self._looked_up |= self._names_in(object_of(node))
         elif kind == "for_in_statement":  # for (const name in process.env)
             value = node.child_by_field_name("right")
             self._give(value, (node, "for"))
             if node.child_by_field_name("operator").type == "of":
                 self._assign(node.child_by_field_name("left"), value)
         elif kind in ("return_statement", "yield_expression"):
-            if self._around and (given := _operands(node)):
+            if self._around and (given := operands_of(node)):
                 self._give(given[0], _result(self._around[-1].id))
-        elif kind in _FUNCTIONS:
+        elif kind in FUNCTIONS:
             self._enter(node)
-        elif kind in _CLASSES:
+        elif kind in CLASSES:
             body = node.child_by_field_name("body")
             for part in body.children if body is not None else ():
                 name = part.child_by_field_name("name")
                 if part.type == "method_definition" and self._attribute(name) == ".constructor":
                     self._name_function(self._reached(node.child_by_field_name("name")), part)
-        elif kind in _GIVES_VALUE or kind in _FIELDS or kind == "pair":
+        elif kind in _GIVES_VALUE or kind in FIELDS or kind == "pair":
             value = node.child_by_field_name("value") or node.child_by_field_name("right")
             names = ("name", "left", "property", "key")
             self._assign(next(filter(None, map(node.child_by_field_name, names)), None), value)
 
     def _look_at_call(self, node: Node) -> None:
-        called = _unwrap(_callee(node) or _constructor(node))
+        called = unwrap(callee_of(node) or constructor_of(node))
         given = node.child_by_field_name("arguments")
-        arguments = _operands(given) if given is not None else []
-        name = _member_name(self._source, called)
+        arguments = operands_of(given) if given is not None else []
+        name = member_name(self._source, called)
         if name in _GATHERS:
             self._give(given, (node, name))
         if name in _PASSES_ON:
             self._give(given, _result(node.id))
         if name == "assign" and arguments:  # Object.assign(data, process.env)
             self._assign(arguments[0], given)
-        if called is not None and called.type in _FUNCTION_LITERALS:  # (function (e) {})(x)
+        if called is not None and called.type in FUNCTION_LITERALS:  # (function (e) {})(x)
             function = f"function {called.id}"
             self._name_function(function, called)
         elif not (function := self._reached(called)):
@@ -1849,24 +1703,24 @@ class _Environment:
 
     def _name_function(self, name: str, function: Node) -> None:
         self._uses[_result(function.id)].append(f"result of {name}")
-        for at, part in enumerate(_parameters(function)):
+        for at, part in enumerate(parameters_of(function)):
             which = "any" if part.type == "rest_pattern" else at
             if part.type in ("rest_pattern", "assignment_pattern"):
-                part = next(iter(_operands(part)), part)
+                part = next(iter(operands_of(part)), part)
             if part.type == "identifier":
-                parameter = _variable_of(_name(self._source, part), function.id)
+                parameter = _variable_of(name_of(self._source, part), function.id)
                 self._uses[_argument(which, name)].append(parameter)
 
     def _assign(self, to: Node | None, value: Node | None) -> None:
-        if value is not None and value.type in _FUNCTION_LITERALS:
+        if value is not None and value.type in FUNCTION_LITERALS:
             if name := self._reached(to):
                 self._name_function(name, value)
             return
         if to is not None and to.type == "object_pattern":
-            for part in _operands(to):  # const { env } = p
+            for part in operands_of(to):  # const { env } = p
                 taken = _taken_name(self._source, part)
                 given = part.child_by_field_name("value") or part
-                held = self._variable(given) if given.type in _NAME_TYPES else ""
+                held = self._variable(given) if given.type in NAME_TYPES else ""
                 if taken == _PROCESS and _object_name(self._source, value) in _GLOBAL_OBJECTS:
                     self._uses[_PROCESS].append(held)
                 elif taken == "env":
@@ -1874,11 +1728,11 @@ class _Environment:
                         self._env_of.setdefault(f"env of {name}", part)
                         self._uses[f"env of {name}"].append(held)
             # const { PATH, ...others } = process.env
-            rest = (part for part in _operands(to) if part.type == "rest_pattern")
-            to = next((_operands(part)[0] for part in rest if _operands(part)), None)
+            rest = (part for part in operands_of(to) if part.type == "rest_pattern")
+            to = next((operands_of(part)[0] for part in rest if operands_of(part)), None)
         if name := self._reached(to):
             self._give(value, name)
-        of = _object_of(to)
+        of = object_of(to)
         if of is not None and of.type == "identifier":  # data.env = process.env
             self._give(value, self._variable(of))
 
@@ -1886,7 +1740,7 @@ class _Environment:
         """The variable or the attribute that ``node`` is, or ""."""
         if node is None:
             return ""
-        if node.type in _NAME_TYPES or node.type == _CLASS_NAME:
+        if node.type in NAME_TYPES or node.type == CLASS_NAME:
             return self._variable(node)
         return self._attribute(node)
 
@@ -1894,7 +1748,7 @@ class _Environment:
         if node is None:
             return ""
         is_key = node.type == "property_identifier"
-        name = _name(self._source, node) if is_key else _member_name(self._source, node)
+        name = name_of(self._source, node) if is_key else member_name(self._source, node)
         return f".{name}" if name else ""
 
     def _take(self, node: Node) -> None:
@@ -1902,7 +1756,7 @@ class _Environment:
         while pending:
             part = pending.pop()
             if part.type not in _TAKES_NAME:
-                pending += _operands(part)
+                pending += operands_of(part)
             elif _taken_name(self._source, part) == "env":
                 given = part.child_by_field_name("value") or part.child_by_field_name("alias")
                 is_plain = given is None or given.type != "identifier"
@@ -1923,29 +1777,29 @@ class _Environment:
         pending = [value] if value is not None else []
         while pending:
             part = pending.pop()
-            if part.type in _NAME_TYPES:
+            if part.type in NAME_TYPES:
                 found.add(self._variable(part))
-            elif part.type in _MEMBERS:
+            elif part.type in MEMBERS:
                 found.add(_ENVIRONMENT if self._is_environment(part) else self._attribute(part))
                 if _object_name(self._source, part) == _PROCESS:
                     found.add(_PROCESS)
-                elif _member_name(self._source, part) == "env":
-                    found.add(f"env of {self._reached(_object_of(part))}")
+                elif member_name(self._source, part) == "env":
+                    found.add(f"env of {self._reached(object_of(part))}")
             elif part.type == "assignment_expression":
                 found.add(self._reached(part.child_by_field_name("left")))
             elif part.type in ("call_expression", "new_expression"):
-                called = _unwrap(_callee(part) or _constructor(part))
+                called = unwrap(callee_of(part) or constructor_of(part))
                 if _object_name(self._source, part) == _PROCESS:  # require("process")
                     found.add(_PROCESS)
                 elif _looks_up_environment(self._source, part):
                     found.add(_ENVIRONMENT)
-                elif _member_name(self._source, called) in _PASSES_ON:
+                elif member_name(self._source, called) in _PASSES_ON:
                     found.add(_result(part.id))
-                elif called is not None and called.type in _FUNCTION_LITERALS:
+                elif called is not None and called.type in FUNCTION_LITERALS:
                     found.add(_result(called.id))
                 else:
                     found.add(f"result of {self._reached(called)}")
-            elif part.type in _HOLDS or part.type in _TYPED:
+            elif part.type in _HOLDS or part.type in TYPED:
                 pending += _given_on(part)
         return found - {""}
 
@@ -1953,9 +1807,9 @@ class _Environment:
         """``process.env`` and, in Bun, ``Bun.env`` and ``import.meta.env``."""
         if _looks_up_environment(self._source, node):
             return True
-        if _member_name(self._source, node) != "env":
+        if member_name(self._source, node) != "env":
             return False
-        of = _object_of(node)
+        of = object_of(node)
         if _object_name(self._source, of) == "process":
             return True
         is_meta = of is not None and node_text(self._source, of) == "import.meta"
@@ -2041,15 +1895,15 @@ class _Commands:
         if kind == "call_expression":
             self._look_at_call(node)
         elif kind == "new_expression":
-            if _member_name(self._source, _constructor(node)) == "Worker":
+            if member_name(self._source, constructor_of(node)) == "Worker":
                 self._calls.append(node)
         elif kind == "return_statement":
-            if (given := _operands(node)) and (name := self._name_around(around)):
+            if (given := operands_of(node)) and (name := self._name_around(around)):
                 self._returned[name].append(given[0])
         elif kind == "for_in_statement":
             to = node.child_by_field_name("left")
             if to is not None and to.type == "identifier":
-                self._given[_name(self._source, to)].append(node.child_by_field_name("right"))
+                self._given[name_of(self._source, to)].append(node.child_by_field_name("right"))
         elif kind == "augmented_assignment_expression":
             if name := self._name_of(node.child_by_field_name("left")):
                 self._added[name].append(node.child_by_field_name("right"))
@@ -2066,21 +1920,21 @@ class _Commands:
             if value is not None and (name := self._name_of(to)):
                 self._given[name].append(value)
                 self._name_function(name, value)
-                of = _object_name(self._source, _object_of(to))
+                of = _object_name(self._source, object_of(to))
                 if of == "process.env" and kind == "assignment_expression":
                     self._set.append(node)
-        elif kind in _DECLARATIONS or kind == "method_definition":
+        elif kind in DECLARATIONS or kind == "method_definition":
             self._name_function(self._name_of(node.child_by_field_name("name")), node)
 
     def _name_of(self, node: Node | None) -> str:
         if node is None:
             return ""
-        if node.type in _NAME_TYPES:
-            return _name(self._source, node)
-        if node.type in _MEMBERS:
-            name = _member_name(self._source, node)
+        if node.type in NAME_TYPES:
+            return name_of(self._source, node)
+        if node.type in MEMBERS:
+            name = member_name(self._source, node)
         else:
-            name = _key_text(self._source, node)
+            name = key_text(self._source, node)
         return f".{name}" if name else ""
 
     def _name_around(self, around: _Around) -> str:
@@ -2089,7 +1943,7 @@ class _Commands:
             if around is None:
                 return ""
             node, around = around
-            if node.type in _FUNCTIONS:
+            if node.type in FUNCTIONS:
                 if (name := node.child_by_field_name("name")) is not None:
                     return self._name_of(name)
                 given = around[0] if around is not None else node
@@ -2098,7 +1952,7 @@ class _Commands:
         return ""
 
     def _name_function(self, name: str, function: Node) -> None:
-        parameters = _parameters(function) if function.type in _FUNCTIONS else []
+        parameters = parameters_of(function) if function.type in FUNCTIONS else []
         body = function.child_by_field_name("body")
         if function.type == "arrow_function" and body is not None:
             self._returned[name].append(body)
@@ -2106,42 +1960,42 @@ class _Commands:
             if part.type == "assignment_pattern":
                 part = part.child_by_field_name("left")
             if part is not None and part.type == "identifier":
-                self._parameters[_name(self._source, part)].append((name, index))
+                self._parameters[name_of(self._source, part)].append((name, index))
 
     def _look_at_call(self, node: Node) -> None:
-        called = _unwrap(_callee(node))
-        name = _member_name(self._source, called)
-        first = _unwrap(_first_argument(node))
+        called = unwrap(callee_of(node))
+        name = member_name(self._source, called)
+        first = unwrap(_first_argument(node))
         if name in _RUNS_COMMAND or self._is_runner(first):
             self._calls.append(node)
         elif name in _PARTS_OF_STARTERS:  # spawn.sync(...), execa.command(...)
-            of = _object_of(called)
+            of = object_of(called)
             loaded = _first_argument(of) if of is not None else None  # require("cross-spawn").sync
-            of = _string_value(self._source, loaded) or _member_name(self._source, of)
+            of = string_value(self._source, loaded) or member_name(self._source, of)
             if of and _STARTER_NAME_RE.search(of):
                 self._calls.append(node)
         if called is not None and (own := self._name_of(called)):
             self._called[own].append(node)
-        if name in _GO_THROUGH and first is not None and first.type in _FUNCTION_LITERALS:
-            for part in _parameters(first)[:1]:
+        if name in _GO_THROUGH and first is not None and first.type in FUNCTION_LITERALS:
+            for part in parameters_of(first)[:1]:
                 if part.type == "identifier":
-                    self._given[_name(self._source, part)].append(_object_of(called))
-        elif name in ("push", "unshift") and (to := self._name_of(_unwrap(_object_of(called)))):
-            self._pushed[to] += _operands(node.child_by_field_name("arguments"))
+                    self._given[name_of(self._source, part)].append(object_of(called))
+        elif name in ("push", "unshift") and (to := self._name_of(unwrap(object_of(called)))):
+            self._pushed[to] += operands_of(node.child_by_field_name("arguments"))
 
     def _is_runner(self, node: Node | None) -> bool:
         if node is None:
             return False
-        if node.type in _MEMBERS:
+        if node.type in MEMBERS:
             return _object_name(self._source, node) in _OWN_PROGRAM
         return node.type == "string" and bool(
-            _RUNNER_RE.fullmatch(_string_value(self._source, node) or "")
+            _RUNNER_RE.fullmatch(string_value(self._source, node) or "")
         )
 
     def found(self, excerpts: Excerpts, deadline: Deadline) -> Iterator[Command]:
         seen: set[tuple[str, bool]] = set()
         for node in self._set:  # for all programs that are started later
-            name = _member_name(self._source, node.child_by_field_name("left")) or ""
+            name = member_name(self._source, node.child_by_field_name("left")) or ""
             for text in self._values(node.child_by_field_name("right")):
                 if name.isidentifier() and text != UNKNOWN:
                     row = node.start_point.row
@@ -2160,14 +2014,14 @@ class _Commands:
     # What a call starts
 
     def _of_call(self, node: Node) -> Iterator[str]:
-        name = _member_name(self._source, _callee(node) or _constructor(node))
+        name = member_name(self._source, callee_of(node) or constructor_of(node))
         arguments = node.child_by_field_name("arguments")
         if arguments is None:
             return
         if arguments.type == "template_string":
             yield from self._values(arguments)
             return
-        given = _operands(arguments)
+        given = operands_of(arguments)
         if not given:
             return
         options = [part for part in given if part.type == "object"]
@@ -2199,8 +2053,8 @@ class _Commands:
         folders = [f"cd {shlex.quote(text)} && " for text in self._option(options, "cwd")[:1]]
         variables = []
         for given in self._parts(options, "env"):
-            for pair in _operands(given)[:_MAX_LINKS] if given.type == "object" else ():
-                name = _key_text(self._source, pair.child_by_field_name("key"))
+            for pair in operands_of(given)[:_MAX_LINKS] if given.type == "object" else ():
+                name = key_text(self._source, pair.child_by_field_name("key"))
                 if pair.type == "pair" and name and name.isidentifier():
                     text = self._values(pair.child_by_field_name("value"))[0]
                     variables.append(f"{name}={shlex.quote(text)} ")
@@ -2208,10 +2062,10 @@ class _Commands:
 
     def _parts(self, options: list[Node], name: str) -> Iterator[Node]:
         for option in options:
-            for pair in _operands(option):
+            for pair in operands_of(option):
                 key = pair.child_by_field_name("key") if pair.type == "pair" else None
-                if key is not None and _key_text(self._source, key) == name:
-                    yield _unwrap(pair.child_by_field_name("value"))
+                if key is not None and key_text(self._source, key) == name:
+                    yield unwrap(pair.child_by_field_name("value"))
 
     def _option(self, options: list[Node], name: str) -> list[str]:
         return [text for part in self._parts(options, name) for text in self._values(part)]
@@ -2223,7 +2077,7 @@ class _Commands:
 
     def _lists(self, node: Node | None, depth: int = 0) -> list[list[str]]:
         """The lists of words that an expression can give. A text is a list of one."""
-        node = _unwrap(node)
+        node = unwrap(node)
         if node is None or not self._may_go_on(depth):
             return [[UNKNOWN]]
         if node.type == "array":
@@ -2231,14 +2085,14 @@ class _Commands:
                 self._lists(part.named_children[0], depth + 1)
                 if part.type == "spread_element" and part.named_children
                 else [[text] for text in self._values(part, depth + 1)]
-                for part in _operands(node)
+                for part in operands_of(node)
             ]
             most = min(max(map(len, parts), default=1), _MAX_CHOICES)
             return [
                 [word for part in parts for word in part[min(turn, len(part) - 1)]]
                 for turn in range(most)
             ]
-        if node.type not in _NAME_TYPES and node.type not in _MEMBERS:
+        if node.type not in NAME_TYPES and node.type not in MEMBERS:
             return self._work_out_list(node, depth)
         name = self._name_of(node)
         if name not in self._known_lists:
@@ -2248,14 +2102,14 @@ class _Commands:
 
     def _work_out_list(self, node: Node, depth: int) -> list[list[str]]:
         inner = self._choices(node)
-        name = _member_name(self._source, _callee(node)) if node.type == "call_expression" else ""
+        name = member_name(self._source, callee_of(node)) if node.type == "call_expression" else ""
         if name in _SAME_LIST:
-            inner = [_object_of(_callee(node))]
+            inner = [object_of(callee_of(node))]
         if inner and any(_leads_to_list(part) for part in inner):
             found = [words for part in inner for words in self._lists(part, depth + 1)]
-            more = self._pushed.get(self._name_of(node), []) if node.type in _NAME_TYPES else []
+            more = self._pushed.get(self._name_of(node), []) if node.type in NAME_TYPES else []
             if name == "concat":
-                more = _operands(node.child_by_field_name("arguments"))
+                more = operands_of(node.child_by_field_name("arguments"))
             for part in more:
                 added = self._lists(part, depth + 1)
                 found = [[*words, *added[0]] for words in found]
@@ -2275,8 +2129,8 @@ class _Commands:
         elif kind == "assignment_expression":
             parts = [node.child_by_field_name("right")]
         elif kind == "await_expression":
-            parts = _operands(node)[:1]
-        elif kind in _NAME_TYPES or kind in _MEMBERS:
+            parts = operands_of(node)[:1]
+        elif kind in NAME_TYPES or kind in MEMBERS:
             name = self._name_of(node)
             parts = list(self._given.get(name, ()))
             for function, index in self._parameters.get(name, ()):
@@ -2285,7 +2139,7 @@ class _Commands:
                     *self._called.get(f".{function}", ()),
                 ]:
                     given = call.child_by_field_name("arguments")
-                    parts += (_operands(given) if given is not None else [])[index : index + 1]
+                    parts += (operands_of(given) if given is not None else [])[index : index + 1]
         else:
             return []
         return [part for part in parts if part is not None][: 4 * _MAX_CHOICES]
@@ -2298,7 +2152,7 @@ class _Commands:
     def _values(self, node: Node | None, depth: int = 0) -> list[str]:
         """The texts that an expression can give, with ``UNKNOWN`` for the parts that do not show.
         There is always one."""
-        node = _unwrap(node)
+        node = unwrap(node)
         if node is None or not self._may_go_on(depth):
             return [UNKNOWN]
         found = list(dict.fromkeys(self._work_out(node, depth + 1)))[:_MAX_CHOICES]
@@ -2307,11 +2161,11 @@ class _Commands:
     def _work_out(self, node: Node, depth: int) -> list[str]:
         kind = node.type
         if kind == "string":
-            return [_literal_value(self._source, node) or ""]
+            return [literal_value(self._source, node) or ""]
         if kind == "template_string":
             return self._joined(
                 [
-                    self._values(next(iter(_operands(part)), None), depth)
+                    self._values(next(iter(operands_of(part)), None), depth)
                     if part.type == "template_substitution"
                     else [decode_escapes(node_text(self._source, part))]
                     for part in node.children
@@ -2330,7 +2184,7 @@ class _Commands:
             return self._of_function(node, depth)
         if kind == "new_expression":  # new URL("./x.js", import.meta.url)
             return self._beside(_first_argument(node), depth)
-        if kind in _MEMBERS or kind in _NAME_TYPES:
+        if kind in MEMBERS or kind in NAME_TYPES:
             text = node_text(self._source, node)
             if _object_name(self._source, node) in _OWN_PROGRAM or (
                 kind == "subscript_expression" and text.replace(" ", "") == "process.argv[0]"
@@ -2351,7 +2205,7 @@ class _Commands:
             self._known[name] = found = list(dict.fromkeys(found))[:_MAX_CHOICES]
             return found
         if kind == "array":  # one of its values, for code that goes through them
-            return [text for part in _operands(node) for text in self._values(part, depth)]
+            return [text for part in operands_of(node) for text in self._values(part, depth)]
         return [text for part in self._choices(node) for text in self._values(part, depth)]
 
     def _joined(self, parts: list[list[str]], between: str = "") -> list[str]:
@@ -2367,10 +2221,10 @@ class _Commands:
         return [f"{HERE}/{text}" if is_relative_specifier(text) else text for text in found]
 
     def _of_function(self, node: Node, depth: int) -> list[str]:
-        called = _unwrap(_callee(node))
-        name, of = _member_name(self._source, called), _object_of(called)
+        called = unwrap(callee_of(node))
+        name, of = member_name(self._source, called), object_of(called)
         given = node.child_by_field_name("arguments")
-        arguments = _operands(given) if given is not None and given.type == "arguments" else []
+        arguments = operands_of(given) if given is not None and given.type == "arguments" else []
         first = arguments[0] if arguments else None
         if name == "cwd":
             return ["."]
@@ -2379,7 +2233,7 @@ class _Commands:
         if name in _JOINS_PATHS and of is not None and (of.type == "array" or len(arguments) < 2):
             separators = self._values(first, depth) if first is not None else [","]
             lists = self._lists(of, depth)
-            if _member_name(self._source, of) not in ("path", "posix", "win32"):
+            if member_name(self._source, of) not in ("path", "posix", "win32"):
                 return [separator.join(words) for separator in separators[:1] for words in lists]
         if name in _JOINS_PATHS and arguments:
             return self._joined([self._values(part, depth) for part in arguments], "/")
@@ -2410,18 +2264,8 @@ class _Commands:
 
 
 def _leads_to_list(node: Node | None) -> bool:
-    node = _unwrap(node)
+    node = unwrap(node)
     return node is not None and node.type not in ("string", "template_string", "number")
-
-
-def _key_text(source: bytes, key: Node | None) -> str:
-    if key is None:
-        return ""
-    if key.type in ("property_identifier", *_NAME_TYPES):
-        return _name(source, key)
-    if key.type == "computed_property_name":
-        key = next(iter(_operands(key)), None)
-    return _string_value(source, key) or ""
 
 
 def _decoded(text: str, encoding: str) -> str:
@@ -2438,17 +2282,17 @@ def _looks_up_environment(source: bytes, node: Node) -> bool:
     """``process[name]`` in a file that has the text "env", and ``Reflect.get(process, "env")``."""
     if node.type == "call_expression":
         given = node.child_by_field_name("arguments")
-        given = _operands(given) if given is not None else []
+        given = operands_of(given) if given is not None else []
         return (
             len(given) == 2
-            and _string_value(source, given[1]) == "env"
+            and string_value(source, given[1]) == "env"
             and _object_name(source, given[0]) == _PROCESS
         )
     return (
         node.type == "subscript_expression"
-        and _member_name(source, node) is None
+        and member_name(source, node) is None
         and node.child_by_field_name("index").type != "number"
-        and _object_name(source, _object_of(node)) == _PROCESS
+        and _object_name(source, object_of(node)) == _PROCESS
         and _NAMES_ENV_RE.search(source) is not None
     )
 
@@ -2464,18 +2308,6 @@ def _argument(which: int | str, function: str) -> str:
 def _result(node: int) -> str:
     """What the function or call with this number gives."""
     return f"result {node}"
-
-
-def _parameters(function: Node) -> list[Node]:
-    """Without the types of TypeScript."""
-    given = function.child_by_field_name("parameters")
-    only = function.child_by_field_name("parameter")  # name => name.length
-    parts = _operands(given) if given is not None else [only] if only is not None else []
-    return [part.child_by_field_name("pattern") or part for part in parts]
-
-
-def _constructor(node: Node) -> Node | None:
-    return node.child_by_field_name("constructor")
 
 
 def _takes_environment(source: bytes, node: Node) -> bool:
@@ -2506,7 +2338,7 @@ def _text_of(source: bytes, node: Node) -> str | None:
             if child.is_named
         )
         return decode_escapes("".join(parts))
-    return _literal_value(source, node)
+    return literal_value(source, node)
 
 
 def _is_sum(node: Node) -> bool:
@@ -2537,15 +2369,15 @@ def _joined_texts(source: bytes, node: Node, around: _Around, called: str | None
         return
     if kind == "call_expression":
         node_arguments = node.child_by_field_name("arguments")
-        given = _operands(node_arguments) if node_arguments is not None else []
+        given = operands_of(node_arguments) if node_arguments is not None else []
         if len(given) < 2 or node_arguments.type != "arguments":
             return
         if given[1].type == "array" and (program := _text_of(source, given[0])):
-            words = [_text_of(source, part) or "" for part in _operands(given[1])]
+            words = [_text_of(source, part) or "" for part in operands_of(given[1])]
             yield " ".join([program, *words])
         least = 1 if called in _JOINS_PATHS else 2
     elif kind == "array":
-        given, least = _operands(node), 2
+        given, least = operands_of(node), 2
     else:
         return
     texts = [_text_of(source, part) for part in given]
@@ -2563,7 +2395,7 @@ def _loaded_name(source: bytes, statement: Node) -> str | None:
     if given is None:  # import x = require("x")
         clauses = (c for c in statement.children if c.type == "import_require_clause")
         given = next((c.child_by_field_name("source") for c in clauses), None)
-    return _string_value(source, given)
+    return string_value(source, given)
 
 
 def _imported_names(source: bytes, statement: Node) -> list[str | None]:
@@ -2576,14 +2408,14 @@ def _imported_names(source: bytes, statement: Node) -> list[str | None]:
     for part in statement.children:
         if part.type == "export_clause":
             names += [
-                _member_name(source, given) or _string_value(source, given)
+                member_name(source, given) or string_value(source, given)
                 for c in part.children
                 if (given := c.child_by_field_name("name")) is not None
             ]
     for part in clause.children if clause is not None else ():
         if part.type == "named_imports":
             names += [
-                _member_name(source, given) or _string_value(source, given)
+                member_name(source, given) or string_value(source, given)
                 for c in part.children
                 if c.type == "import_specifier"
                 and not any(k.type == "type" for k in c.children)
@@ -2597,7 +2429,7 @@ def _imported_names(source: bytes, statement: Node) -> list[str | None]:
 def _taken_names(source: bytes, pattern: Node) -> list[str | None]:
     """The names that ``const { a, b: c } = x`` takes from x."""
     names: list[str | None] = []
-    for part in _operands(pattern):
+    for part in operands_of(pattern):
         if part.type == "object_assignment_pattern":  # { a = 1 }
             part = part.child_by_field_name("left")
         if part.type == "pair_pattern":
@@ -2605,47 +2437,47 @@ def _taken_names(source: bytes, pattern: Node) -> list[str | None]:
         elif part.type == "rest_pattern":
             names.append(None)
         else:
-            names.append(_name(source, part))
+            names.append(name_of(source, part))
     return names
 
 
 def _check_call(
     source: bytes, node: Node, around: _Around, add, add_module, add_unknown, add_with, compiled
 ) -> None:
-    function = _unwrap(_callee(node))
+    function = unwrap(callee_of(node))
     if function is None:
         return
     if _is_loader(source, function):
-        given = _unwrap(_first_argument(node))
+        given = unwrap(_first_argument(node))
         if given is not None and given.type == "call_expression" and _resolves(source, given):
             given = _first_argument(given)
-        module = _string_value(source, given)
+        module = string_value(source, given)
         if module is not None:
             add_module(module, node, function.type == "import")
             return
         loader = _loader_name(source, function)
         # Other libraries have a private method of that name.
-        if loader != "_load" or _object_of(function).type != "this":
+        if loader != "_load" or object_of(function).type != "this":
             add_unknown(node, given, loader)
-    name = _member_name(source, function)
-    if name == "fork" and _string_value(source, _first_argument(node)) is None:
+    name = member_name(source, function)
+    if name == "fork" and string_value(source, _first_argument(node)) is None:
         add_unknown(node, _first_argument(node), name)
-    target = _object_name(source, _object_of(function))
+    target = _object_name(source, object_of(function))
     if _makes_functions(source, name, function, name == "constructor" and _is_called(node, around)):
         compiled(node, -1)
     elif name in _VM_RUNNERS and target == "vm":
         compiled(node, 0, name)
-    elif name == "_compile" and _object_of(function) is not None:
-        if _object_of(function).type != "this":  # template engines have a method of that name
+    elif name == "_compile" and object_of(function) is not None:
+        if object_of(function).type != "this":  # template engines have a method of that name
             compiled(node, 0, name)
     elif name in _VM_RUNNERS:
         add_with(name, node)
     elif name in ("binding", "_linkedBinding") and target == "process":
-        module = _BINDING_MODULES.get(_string_value(source, _first_argument(node)) or "")
+        module = _BINDING_MODULES.get(string_value(source, _first_argument(node)) or "")
         if module:
             add(KIND_MODULE, node, module)
     elif name == "register":  # of the module "module": runs a file that changes what is loaded
-        value = _string_value(source, _first_argument(node))
+        value = string_value(source, _first_argument(node))
         if value is not None and is_relative_specifier(value):
             add_module(value, node)
     elif target == "os" and name:
@@ -2683,13 +2515,13 @@ def _handed_on_as(source: bytes, name: str, node: Node, around: _Around) -> str 
     if is_type and outside == "variable_declarator":
         is_type = further[0].child_by_field_name("name").type == "identifier"
     if parent.type == "arguments" and further is not None:
-        is_type = _member_name(source, _callee(further[0])) in ("__metadata", "_ts_metadata")
+        is_type = member_name(source, callee_of(further[0])) in ("__metadata", "_ts_metadata")
     return KIND_DYNAMIC_NAME if is_type else KIND_DYNAMIC_FUNCTION
 
 
 def _check_member(source: bytes, node: Node, around: _Around, name: str, add, add_with) -> None:
     """Parts of objects that start programs or run code, also if they are not called right here."""
-    of = _object_of(node)
+    of = object_of(node)
     parent = around[0] if around is not None else None
     is_called = _is_called(node, around)
     if name in _STARTERS or (name == "dlopen" and _object_name(source, of) == "process"):
@@ -2708,11 +2540,11 @@ def _check_member(source: bytes, node: Node, around: _Around, name: str, add, ad
     elif name in ("call", "apply", "bind") and is_called:  # Function.call(null, code)
         if _object_name(source, of) == "Function":
             add(KIND_DYNAMIC_FUNCTION, node, "Function")
-        elif (loader := _member_name(source, of)) in _HANDS_ON_LOADER:
+        elif (loader := member_name(source, of)) in _HANDS_ON_LOADER:
             add(KIND_DYNAMIC_NAME, node, loader)
     # What runs a file, by the end of its name. Code can call an entry of this table for any file,
     # or add one, so that files of any name are run.
-    elif parent is not None and _object_of(parent) == node:
+    elif parent is not None and object_of(parent) == node:
         if name == "_extensions":
             if _is_module_class(source, of):
                 add(KIND_DYNAMIC_FUNCTION, node, "extensions")
@@ -2724,8 +2556,8 @@ def _check_member(source: bytes, node: Node, around: _Around, name: str, add, ad
 
 def _check_what_runs(source: bytes, node: Node, add, add_with, starts_program: Set[str]) -> None:
     """Calls that run something from another computer."""
-    function = _unwrap(_callee(node))
-    name = _member_name(source, function)
+    function = unwrap(callee_of(node))
+    name = member_name(source, function)
     if name is None:
         return
     if _runs_eval(source, name, function) or _makes_functions(source, name, function, False):
@@ -2745,10 +2577,10 @@ def _is_output(source: bytes, node: Node | None, around: _Around) -> bool:
     That is what a shell does for "a | b". The output can also have a name, if a constant right
     before the call gives it that.
     """
-    node = _unwrap(node)
+    node = unwrap(node)
     if node is not None and node.type == "identifier":
-        node = _constant_before(source, _name(source, node), around)
-    return _member_name(source, node) in _OUTPUTS and _object_of(node) is not None
+        node = _constant_before(source, name_of(source, node), around)
+    return member_name(source, node) in _OUTPUTS and object_of(node) is not None
 
 
 def _constant_before(source: bytes, name: str, around: _Around) -> Node | None:
@@ -2764,8 +2596,8 @@ def _constant_before(source: bytes, name: str, around: _Around) -> Node | None:
             continue
         for declared in statement.named_children[:_MAX_STATEMENTS_BACK]:
             given = declared.child_by_field_name("name")
-            if given is not None and _name(source, given) == name:
-                return _unwrap(declared.child_by_field_name("value"))
+            if given is not None and name_of(source, given) == name:
+                return unwrap(declared.child_by_field_name("value"))
     return None
 
 
@@ -2777,25 +2609,27 @@ def _check_arguments(source: bytes, call: Node, add, add_module) -> None:
     arguments = call.child_by_field_name("arguments")
     if arguments is None or arguments.named_child_count == 0:
         return
-    given = _operands(arguments)
+    given = operands_of(arguments)
     if (  # Reflect.get(globalThis, "eval")
         len(given) > 1
-        and _string_value(source, given[1]) in ("eval", "Function")
+        and string_value(source, given[1]) in ("eval", "Function")
         and _object_name(source, given[0]) in _GLOBAL_OBJECTS
     ):
         add(KIND_DYNAMIC_FUNCTION, call, "globalThis")
     for node in {n.id: n for n in (*given[:1], *given[-1:])}.values():
         for wrapper in ("spread_element", "array"):
             if node is not None and node.type == wrapper:
-                node = next(iter(_operands(node)), None)
-        value = _string_value(source, node)
+                node = next(iter(operands_of(node)), None)
+        value = string_value(source, node)
         if value in _ONLY_MODULE_NAMES:
             add_module(value, call)
         elif value in _BINDING_MODULES and "_" in value:  # nothing else has a name like that
             add(KIND_MODULE, call, _BINDING_MODULES[value])
 
 
-def _check_text(result: FileAnalysis, written: str, line: int, excerpt: str) -> None:
+def check_text(
+    result: FileAnalysis, written: str, line: int, excerpt: str, at: int | None = None
+) -> None:
     """Checks on one string: escapes as written for hidden text, the decoded value for the rest."""
     if hides_text_in_escapes(written):
         result.add(KIND_BYTE_STRING, line, excerpt)
@@ -2811,12 +2645,12 @@ def _check_text(result: FileAnalysis, written: str, line: int, excerpt: str) -> 
     for path in sensitive_paths(value):
         result.add(KIND_SENSITIVE_PATH, line, excerpt, path)
     for kind, detail in attack_signs(value):
-        result.add(kind, line, excerpt, detail)
-    result.add_places(value, line, excerpt)
+        result.add(kind, line, excerpt, detail, at)
+    result.add_places(value, line, excerpt, at)
     if value in SECRET_VARIABLES:
-        result.add(KIND_SECRET_VARIABLE, line, excerpt, value)
+        result.add(KIND_SECRET_VARIABLE, line, excerpt, value, at)
     if has_fetch_command(value) or has_send_command(value):
-        result.add_with(_FORKS, line, excerpt, KIND_NETWORK_CALL)
+        result.add_with(_FORKS, line, excerpt, KIND_NETWORK_CALL, at)
     if _SHELL_RE.fullmatch(value):
         result.names_shell = True
 
@@ -2979,10 +2813,10 @@ _BUN_CHECKS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
 
 
 def _analyse_regex(result: FileAnalysis, source: str, deadline: Deadline, for_bun: bool) -> None:
-    for row, line in enumerate(in_time(_as_node_reads(source).split("\n"), deadline)):
+    for row, line in enumerate(in_time(as_node_reads(source).split("\n"), deadline)):
         excerpt = line.strip()[:EXCERPT_CHARS]
         # Escaped letters are decoded for the names only: in strings, they are evidence.
-        code = _ESCAPED_ASCII_RE.sub(lambda m: _unescape(m.group()), line)
+        code = _ESCAPED_ASCII_RE.sub(lambda m: unescape(m.group()), line)
         takes_bun = False
         for match in in_time(_REQUIRE_RE.finditer(code), deadline):
             name = match.group(1) or match.group(2)
@@ -3024,7 +2858,7 @@ def _analyse_regex(result: FileAnalysis, source: str, deadline: Deadline, for_bu
             elif _NO_PLAIN_NAME_RE.search(match.group(2)):
                 result.add(KIND_DYNAMIC_FUNCTION, row + 1, excerpt, "JSX")
         for written in in_time(_string_literals(line), deadline):
-            _check_text(result, written, row + 1, excerpt)
+            check_text(result, written, row + 1, excerpt)
         # Strings can span lines or be cut by a stray quote in a comment; the whole line is also
         # searched for addresses and paths, as a pattern pass cannot be sure where strings are.
         for address in public_ipv4_literals(line):

@@ -144,7 +144,7 @@ def test_asking_about_the_system_is_a_capability():
 def test_every_capability_is_recognised_in_javascript():
     from boomstack.features import js_ast
 
-    known = {*js_ast._MODULE_CAPABILITIES.values(), *js_ast._KIND_CAPABILITIES.values()}
+    known = {*js_ast._MODULE_CAPABILITIES.values(), *js_ast.KIND_CAPABILITIES.values()}
     only_python = {Capability.REMOTE_COMMAND, Capability.STARTUP_FILE}
     only_python |= {Capability.PUBLISH}  # JavaScript that starts such a command uses the network
     assert known == set(Capability) - only_python
