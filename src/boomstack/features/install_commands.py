@@ -3,7 +3,8 @@
 A package brings scripts of its own, or is code that is started right away. So an install script
 that gives one of these programs an address runs code from there, as "curl ... | sh" does, and
 nothing of it is in the package that is scanned. A name is something else: it stands for a package
-in the registry or the distribution that the computer is set up for.
+in the registry or the distribution that the computer is set up for, unless the script names another
+registry with it.
 
 Everything here only reads the words of a command, which come from a package that nobody trusts.
 Which program accepts an address, and in what form, was tried with the programs themselves: apt,
@@ -14,9 +15,10 @@ from their documentation.
 from __future__ import annotations
 
 import re
-from collections.abc import Container, Iterator, Sequence
+from collections.abc import Container, Iterable, Iterator, Sequence
 from itertools import islice
 
+from .registries import is_npm_option, is_pip_option, names_npm_registry, names_pip_index
 from .shell_words import PACKAGE_MANAGERS, PACKAGE_RUNNERS, base_name, can_start
 
 
@@ -46,6 +48,30 @@ _RUN = frozenset({"exe", "exec", "x", "dlx"})
 _LINK_OR_CREATE = frozenset(
     {"lin", "link", "ln", "innit"} | _beginnings("init", "ini") | _beginnings("create", "cr")
 )
+
+# What only asks a registry, or sends it something. Only the first word counts: behind an option, a
+# word can be its value.
+_ONLY_ASK = frozenset(
+    {
+        "access",
+        "adduser",
+        "dist-tag",
+        "help",
+        "info",
+        "login",
+        "logout",
+        "outdated",
+        "owner",
+        "ping",
+    }
+    | {"publish", "s", "search", "show", "token", "unpublish", "v", "view", "whoami"}
+)
+_RUN_SCRIPT = frozenset({"run", "run-script"})
+# With these, yarn, pnpm and Bun read all options themselves. npm does that with every command.
+_READ_ALL_OPTIONS = _INSTALL_ELSEWHERE | {
+    *("a", "c", "config", "create", "dedupe", "deploy", "fetch", "global", "import", "link"),
+    *("recursive", "set", "up", "update", "upgrade"),
+}
 
 PIP_RE = re.compile(r"(?:pip|pipx|uv|uvx)[\d.]*")
 _PIP_COMMANDS = frozenset({"install", "download", "wheel", "add", "inject"})
@@ -97,12 +123,8 @@ _ON_GITHUB_RE = re.compile(rf"{_NPM_ALIAS}[A-Za-z0-9_][\w.%-]*/[\w.%-]+(?:#.*)?"
 _CAPITAL_RE = re.compile(r"[A-Z]")
 _IMPORTS_RE = re.compile(rf"(?:import|from)\s*\(?\s*['\"]{_SCHEME}", re.IGNORECASE)
 
-# The address behind these is that of a registry, an index or a proxy, and not one of code.
-_NPM_SETTINGS_RE = re.compile(r"--(?:registry|reg|proxy|https-proxy|@[^/]*:registry)")
-_PIP_SETTINGS = frozenset(
-    {"-i", "--index-url", "--extra-index-url", "--index", "--default-index", "--proxy"}
-    | {"-f", "--find-links", "-c", "--constraint", "--trusted-host"}
-)
+# The address behind these, and behind the options for a registry, is not one of a package.
+_PROXY = frozenset({"--proxy", "--https-proxy", "--trusted-host"})
 # Behind these, "client/app" is a folder or the like and no repository.
 _HAS_VALUE = frozenset(
     {"-C", "-F", "-L", "-c", "-w", "--cache", "--cache-dir", "--cache-folder", "--cafile"}
@@ -111,12 +133,13 @@ _HAS_VALUE = frozenset(
     | {"--node-gyp", "--prefix", "--project", "--scope", "--script-shell", "--store-dir", "--tag"}
     | {"--userconfig", "--virtual-store-dir", "--workspace"}
 )
-# Their value is a package or code, and not a setting.
+# Their value is a package or code, and not a setting. A list of constraints for pip can also say at
+# which address a package is.
 _NAME_CODE = frozenset(
     {"-p", "--package", "--from", "--spec", "--with", "--with-editable", "--with-requirements"}
-    | {"-r", "--requirement", "-e", "--editable", "--preload", "--import"}
+    | {"-r", "--requirement", "-c", "--constraint", "-e", "--editable", "--preload", "--import"}
 )
-_ATTACHED_RE = re.compile(rf"-[re]{_SCHEME}", re.IGNORECASE)
+_ATTACHED_RE = re.compile(rf"-[rce]{_SCHEME}", re.IGNORECASE)
 # Options without a value, so that the next word is what the program runs.
 _FLAG_RE = re.compile(
     r"-[AfgnqrsvyBN]+|--(?:yes|quiet|silent|verbose|force|global|offline|isolated|reload|"
@@ -132,6 +155,15 @@ def is_install(word: str, manager: str) -> bool:
     if manager == "npm":
         return _npm_command(word) in _INSTALL
     return word in _INSTALL_ELSEWHERE or (manager, word) in (("bun", "a"), ("pnpm", "it"))
+
+
+def installs(manager: str, args: Sequence[str]) -> bool:
+    """Whether npm or a program like it gets packages from a registry."""
+    if manager == "yarn" and all(arg.startswith("-") for arg in args):
+        return True
+    known = _INSTALL if manager == "npm" else _INSTALL_ELSEWHERE | {"a"}
+    known |= _RUN | _LINK_OR_CREATE | {"up", "update", "upgrade"}
+    return any(_npm_command(arg) in known for arg in args)
 
 
 def is_install_and_test(word: str, manager: str) -> bool:
@@ -182,11 +214,12 @@ def _is_installer(name: str) -> bool:
 
 def _takes_address(name: str, args: Sequence[str]) -> bool:
     if name in PACKAGE_RUNNERS:
-        return any(_is_npm_address(word, option) for word, option in _first(args))
+        found = any(_is_npm_address(word, option) for word, option in _first(args))
+        return found or names_npm_registry(_own_arguments(args))
     if name in PACKAGE_MANAGERS:
-        return _npm_takes_address(args)
+        return _npm_takes_address(args) or _names_registry(name, args)
     if PIP_RE.fullmatch(name):
-        return _pip_takes_address(name, args)
+        return _pip_takes_address(name, args) or _names_index(name, args)
     if name == "deno":
         return _runs_first(args) or any(map(_IMPORTS_RE.search, args))
     if name == "rundll32":  # with an address, it only opens a browser
@@ -208,7 +241,7 @@ def _rpm_installs(args: Sequence[str]) -> bool:
 def _is_npm_address(word: str, option: str) -> bool:
     """``option`` is the one in front of the word, if the word can be its value."""
     if _NPM_ADDRESS_RE.match(word):
-        return not _NPM_SETTINGS_RE.fullmatch(option)
+        return option not in _PROXY and not is_npm_option(option)
     return option not in _HAS_VALUE and _ON_GITHUB_RE.fullmatch(word) is not None
 
 
@@ -225,12 +258,47 @@ def _npm_takes_address(args: Sequence[str]) -> bool:
 
 def _pip_takes_address(name: str, args: Sequence[str]) -> bool:
     if name.startswith("uvx"):
-        return any(_ADDRESS_RE.match(word) for word, _ in _first(args))
+        return any(_ADDRESS_RE.match(word) for word, _ in _pip_words(_first(args)))
     if _PIP_COMMANDS.isdisjoint(args):
         return "run" in args and _runs_first(args)
-    return any(
-        option not in _PIP_SETTINGS and _ADDRESS_RE.match(word) for word, option in _words(args)
-    )
+    return any(_ADDRESS_RE.match(word) for word, _ in _pip_words(_words(args)))
+
+
+def _names_registry(name: str, args: Sequence[str]) -> bool:
+    if not args or _npm_command(args[0]) in _ONLY_ASK:
+        return False
+    if name == "npm":
+        # Behind "--" are the arguments of what it runs. Of an installation, they are packages.
+        end = args.index("--") if "--" in args else len(args)
+        runs = not (_RUN | _RUN_SCRIPT).isdisjoint(map(_npm_command, args[:end]))
+        return names_npm_registry(args[:end] if runs else args)
+    return names_npm_registry(_own_arguments(args, _RUN, _READ_ALL_OPTIONS))
+
+
+def _names_index(name: str, args: Sequence[str]) -> bool:
+    if not args or args[0] in _ONLY_ASK | {"index", "list"}:
+        return False
+    runs_code = name.startswith("uvx") or ("run" in args and _PIP_COMMANDS.isdisjoint(args))
+    return names_pip_index(_own_arguments(args, _BEFORE_CODE) if runs_code else args)
+
+
+def _own_arguments(
+    args: Sequence[str], commands: Container[str] = (), read_all: Container[str] = ()
+) -> Sequence[str]:
+    """The arguments in front of the code that a program runs: those behind it are for the code.
+    ``commands`` can stand between them, and with ``read_all`` the program reads all arguments."""
+    before = ""
+    for index, arg in enumerate(args):
+        if arg.startswith("-") and arg != "-":
+            option, _, value = arg.partition("=")
+            before = "" if value or _FLAG_RE.fullmatch(option) else option
+            continue
+        if arg in read_all:
+            return args
+        if not before and arg not in commands:
+            return args[:index]
+        before = ""
+    return args
 
 
 def _words(args: Sequence[str]) -> Iterator[tuple[str, str]]:
@@ -269,15 +337,23 @@ def _first(args: Sequence[str], commands: Container[str] = ()) -> Iterator[tuple
 
 def _runs_first(args: Sequence[str]) -> bool:
     words = [arg for arg in args if arg not in _BEFORE_CODE]
-    return any(_ADDRESS_RE.match(word) for word, _ in _first(words))
+    return any(_ADDRESS_RE.match(word) for word, _ in _pip_words(_first(words)))
+
+
+def _pip_words(words: Iterable[tuple[str, str]]) -> Iterator[tuple[str, str]]:
+    """Without the values of options that say where packages come from."""
+    return (
+        (word, option)
+        for word, option in words
+        if option not in _PROXY and not is_pip_option(option)
+    )
 
 
 def pip_arguments(args: Sequence[str]) -> Iterator[tuple[str, str]]:
     """What pip is told to install, each with the option in front of it."""
     for index, arg in enumerate(args):
         if arg in _PIP_COMMANDS:
-            words = _words(args[index + 1 :])
-            yield from ((word, option) for word, option in words if option not in _PIP_SETTINGS)
+            yield from _pip_words(_words(args[index + 1 :]))
             return
 
 

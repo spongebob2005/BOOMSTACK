@@ -56,7 +56,8 @@ _RUN_NOTHING = frozenset(
     | {"tail", "wc", "xattr", "xcopy", "copy-item", "get-item", "move-item", "new-item"}
     | {"remove-item", "rename-item", "set-content", "test-path", "unblock-file"}
 )
-_ASSIGNMENT_RE = re.compile(r"\$?(?:env:)?([A-Za-z_]\w*)(\+?)=(.*)", re.DOTALL)
+# "env" can also set names that no shell takes: "npm_config_@scope:registry".
+_ASSIGNMENT_RE = re.compile(r"\$?(?:env:)?([A-Za-z_]\w*(?:_@[^\s=:]*:\w+)?)(\+?)=(.*)", re.DOTALL)
 VARIABLE_RE = re.compile(r"\$(?:env:)?(\w+)|\$\{(\w+)(?::?-([^{}$]*))?\}|%(\w+)%")
 # In the place of a program: the name is not in the text, or many names can match it.
 UNKNOWN_PROGRAM_RE = re.compile(r"\$.|%\w+%|[`*?]|\{[^{}]*,|\[[^][]", re.DOTALL)

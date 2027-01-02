@@ -104,6 +104,9 @@ def is_remote(observations):
         f"pip install x @ {URL}",
         f"pip install -r {URL}",
         f"pip install -r{URL}",
+        f"pip install -c {URL} x",
+        f"pip install -c{URL} x",
+        f"pip install --constraint={URL} x",
         f"pip install --requirement={URL}",
         f"pip install -e git+{URL}#egg=x",
         f"pip wheel {URL}",
@@ -148,9 +151,7 @@ def test_installing_from_an_address_runs_what_is_there(hook):
         "npm --prefix client/app install left-pad",
         "npm install ./folder",
         "npm install ../a/b",
-        "npm install --registry https://registry.example.test left-pad",
         "npm install --https-proxy https://proxy.example.test left-pad",
-        f"npm config set registry {URL}",
         f"npm view {URL}",
         "npm run build/all",
         f"npx open-cli {URL}",
@@ -171,9 +172,6 @@ def test_installing_from_an_address_runs_what_is_there(hook):
         "apt-get install -y libfoo",
         "pacman -S --noconfirm libfoo",
         "brew install user/tap/libfoo",
-        f"pip install --index-url {URL} x",
-        f"pip install -f {URL} x",
-        f"pip config set global.index-url {URL}",
         f"uvx ruff {URL}",
         f"uv run x.py {URL}",
         f"deno run --allow-net={URL} x.ts",
@@ -257,11 +255,21 @@ def test_pip_runs_the_setup_of_a_folder(command, file):
     assert f"package/{file}" in {o.path for o in found if o.kind == KIND_SCRIPT_RUNS_FILE}
 
 
-def test_pip_follows_the_addresses_in_a_list():
-    lines = f"left\n--index-url {URL}\n# {URL}\nright @ {URL}\n"
-    found = observe("pip install -r list.txt", {"list.txt": lines})
+@pytest.mark.parametrize("option", ["-r", "-c"])
+def test_pip_follows_the_addresses_in_a_list(option):
+    lines = f"left\n--index-url https://pypi.org/simple\n# {URL}\nright @ {URL}\n"
+    found = observe(f"pip install {option} list.txt x", {"list.txt": lines})
     (remote,) = [o for o in found if o.kind == KIND_SCRIPT_REMOTE_EXEC]
     assert (remote.path, remote.line) == ("package/list.txt", 4)
+
+
+@pytest.mark.parametrize("option", ["-r", "-c"])
+def test_a_list_that_is_not_in_the_package_is_reported(option):
+    command = f"pip install {option} list.txt"
+    assert "list.txt" in details(observe(command), KIND_SCRIPT_RUNS_EXTERNAL)
+    found = observe(f"echo x > list.txt; {command}", {"list.txt": "x"})
+    assert "list.txt" in str(details(found, KIND_SCRIPT_RUNS_UNREADABLE))
+    assert not details(observe(command, {"list.txt": "x"}), KIND_SCRIPT_RUNS_EXTERNAL)
 
 
 @pytest.mark.parametrize(
@@ -274,7 +282,7 @@ def test_another_package_is_reported_by_its_name(command):
 
 
 def test_only_what_pip_installs_is_reported():
-    found = observe(f"pip install --index-url {URL} left")
+    found = observe("pip install --index-url https://pypi.org/simple left")
     assert details(found, KIND_SCRIPT_RUNS_EXTERNAL) == {"pip install left"}
     assert not details(observe("pip install .", {"setup.py": ""}), KIND_SCRIPT_RUNS_EXTERNAL)
 

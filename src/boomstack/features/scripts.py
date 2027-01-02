@@ -60,6 +60,7 @@ from .install_commands import (
     SYSTEM_INSTALLERS,
     fetches_and_runs,
     installed_files,
+    installs,
     is_install,
     is_install_and_test,
     is_shared,
@@ -83,6 +84,14 @@ from .patterns import (
     without_autoconf_lists,
 )
 from .py_ast import PythonAnalysis, analyse_python
+from .registries import (
+    BUN_SETTINGS,
+    NPM_SETTINGS,
+    REGISTRY_SETTINGS,
+    foreign_settings,
+    settings_files,
+    variable_names_registry,
+)
 from .schema import (
     KIND_HOOK,
     KIND_IMPLICIT_GYP,
@@ -244,7 +253,6 @@ _BUN_CHANGES_CODE = frozenset(
     {"--define", "-d", "--loader", "-l", "--main-fields", "--extension-order"}
     | {"--tsconfig-override", "--jsx-factory", "--jsx-fragment", "--jsx-import-source"}
 )
-_BUN_SETTINGS = "bunfig.toml"  # of the folder that Bun runs in; can name code to load first
 _ARCHIVE_FOR_PIP_RE = re.compile(r"\.(?:whl|zip|tar\.\w{2,3}|tgz)$", re.IGNORECASE)
 _NPM_SCRIPT_ALIASES = {
     **dict.fromkeys(("t", "tst", "tes", "test"), ("test",)),
@@ -254,9 +262,10 @@ _NPM_SCRIPT_ALIASES = {
 }
 _NPM_START = "server.js"  # what "npm start" runs without a script of that name
 _OTHER_WORKSPACES = ("-w", "--workspace", "-ws", "--filter", "-F", "--recursive")
-# Settings for the shell and the Node.js of "npm run", in the folder that it is started in.
-_NPM_SETTINGS = ".npmrc"
-_NPM_SETTINGS_RE = re.compile(r"^\s*(?:script-shell|node-options)\s*=", re.MULTILINE)
+# Settings for the shell and the Node.js of "npm run", and a registry that a variable names.
+_NPM_SETTINGS_RE = re.compile(
+    r"^\s*(?:(?:script-shell|node-options)\s*=|(?:@[^\s=:]*:)?registry\s*=[^\n]*\$\{)", re.MULTILINE
+)
 
 _NODE_INLINE = frozenset({"-e", "--eval", "-p", "--print", "-pe", "-ep"})
 _NODE_PRELOAD = frozenset({"-r", "--require", "--import", "--loader", "--experimental-loader"})
@@ -630,6 +639,11 @@ class Follower:
             self._reported.add(key)
             self.add(kind, where.path, where.line, where.excerpt, target)
 
+    def remote(self, where: _Where) -> None:
+        """Report a command that runs code from an address."""
+        kind = KIND_SCRIPT_REMOTE_EXEC
+        self.add(kind, where.path, where.line, where.excerpt, where.hook)
+
     def uses_network(self, where: _Where) -> None:
         kind, sends = KIND_SCRIPT_NETWORK, Capability.NETWORK
         self.add(kind, where.path, where.line, where.excerpt, where.hook, sends)
@@ -918,6 +932,8 @@ class Follower:
                 code = "\n".join(text_line for _, text_line in body)
                 if reader == "python" and code:
                     self.python(code, where.path, where, first)
+                if reader == "settings" and any(foreign_settings(NPM_SETTINGS, code)):
+                    self.remote(where)
                 if reader == "js" and body:
                     if not _QUOTED_DELIMITER_RE.search(content):
                         self._expanded.add(code)
@@ -1019,7 +1035,9 @@ class Follower:
             if not code or is_makefile:
                 self.from_address(raw, name, args, where)
             if not code:
-                self.write(segment, name, args)
+                is_settings = self.write(segment, name, args, where)
+                if is_settings and segment.heredoc and name in ("cat", "tee"):
+                    return "settings", segment.heredoc
             if name in _MAKE and "-" in args:
                 self.standard_input(segment, "posix", where)
             reader, known = self.known_program(name, args, where)
@@ -1095,6 +1113,8 @@ class Follower:
             self.package_manager(name, args, where)
         elif name in PACKAGE_RUNNERS:
             self.strings(args, where)
+            for file in settings_files(name):
+                self.registry_settings(file, where)
             words = [a for a in args if not a.startswith("-")]
             self.install_from(words, where, run=True)
             if words:
@@ -1155,8 +1175,7 @@ class Follower:
     def from_address(self, raw: str, name: str, args: list[str], where: _Where) -> None:
         """Report a command that runs what it gets from an address."""
         if runs_address(name, args) or is_shared(raw):
-            kind = KIND_SCRIPT_REMOTE_EXEC
-            self.add(kind, where.path, where.line, where.excerpt, where.hook)
+            self.remote(where)
 
     def followed(self, packages: Iterable[_Package], where: _Where) -> list[_Package]:
         """As many of the packages that a command installs as are looked at."""
@@ -1169,9 +1188,12 @@ class Follower:
     def pip(self, name: str, args: list[str], where: _Where) -> None:
         """Follow what pip installs from the package, and report what it gets from elsewhere."""
         for word, option in self.followed(pip_arguments(args), where):
-            if option in ("-r", "--requirement"):
-                for file in self.found(word):
+            if option in ("-r", "--requirement", "-c", "--constraint"):
+                lists = self.found(word)
+                for file in lists:
                     self.requirements(file, where)
+                if "://" not in word:
+                    self.others(lists, word, where)
                 continue
             path = word.partition("[")[0]  # "./folder[extra]"
             for archive in self.found(path) if _ARCHIVE_FOR_PIP_RE.search(path) else ():
@@ -1305,6 +1327,8 @@ class Follower:
 
     def variable(self, name: str, value: str, where: _Where) -> None:
         """Follow what a variable makes the programs load that are started after it."""
+        if variable_names_registry(name, value):
+            self.remote(where)
         reader = _LOADED_VARIABLES.get(name)
         if reader and value:
             self.files.for_bun = self.files.for_bun or name.startswith("BUN_")
@@ -1372,6 +1396,7 @@ class Follower:
         match = _SETTINGS_FILE_RE.search(" ".join(words)) if settings else None
         if match:
             self.npm_settings(match[1], where)
+            self.registry_settings(match[1], where)
         first = next((i for i, word in enumerate(words) if _NODE_OPTIONS_RE.search(word)), None)
         if first is None:
             return
@@ -1475,8 +1500,9 @@ class Follower:
     def bun(self, args: list[str], where: _Where) -> str | None:
         """Bun runs code as node does, and scripts and other packages as npm does."""
         self.files.for_bun = True
-        for path in self.found(_BUN_SETTINGS):
+        for path in self.found(BUN_SETTINGS):
             self.report(KIND_SCRIPT_RUNS_UNREADABLE, f"options in {path}", where)
+        self.registry_settings(BUN_SETTINGS, where)  # it also installs what a file imports
         index = 0
         running = False  # whether the word "run" was there
         inline = False  # whether there is code on the command line
@@ -1556,8 +1582,9 @@ class Follower:
         names = [_ANY_NAME, *argument.replace("\\", "/").split("/")]
         return {source for name in names for source in self._written.get(name, ())}
 
-    def write(self, segment: Segment, name: str, args: list[str]) -> None:
-        """Remember what a command writes: it can be run after that."""
+    def write(self, segment: Segment, name: str, args: list[str], where: _Where) -> bool:
+        """Remember what a command writes: it can be run after that. Returns whether that can be
+        settings with a registry."""
         if name in _UNPACK and (segment.stdin_file or any(map(self.found, args))):
             self._written[_ANY_NAME] = {None}
         copies = name in _COPY
@@ -1565,7 +1592,14 @@ class Follower:
         paths += [segment.writes] if segment.writes else []
         paths = [path for path in paths if path and not path.startswith(("-", "&", "/dev/"))]
         if not paths:
-            return
+            return False
+        settings = [path for path in paths if path.endswith(REGISTRY_SETTINGS)]
+        for path in settings:  # as in "echo registry=... >> ~/.npmrc"
+            source = [*(segment.piped_from.words if segment.piped_from else ()), *args]
+            if any(foreign_settings(path, " ".join(source).replace("\\n", "\n"))):
+                self.remote(where)
+            for argument in source:
+                self.registry_settings(argument, where)
         given = [a for a in args if not a.startswith("-")]
         files = {argument: self.found(argument) for argument in given}
         unknown = [a for a in (given[:-1] if copies else given) if not files[a]]
@@ -1585,6 +1619,7 @@ class Follower:
                 self._written[_ANY_NAME] = {None}
             elif written not in (".", ".."):
                 self._written.setdefault(written, set()).update(contents)
+        return bool(settings)
 
     def others(self, targets: Iterable[str], argument: str, where: _Where) -> None:
         """Report it if a command can run something that is not among ``targets``."""
@@ -1804,6 +1839,12 @@ class Follower:
             if f"/{path}".casefold().endswith(f"/{end}".casefold())
         ]
 
+    def registry_settings(self, file: str, where: _Where) -> None:
+        """Report settings that make a program get its packages from a foreign registry."""
+        for copy in [copy for path in self.found(file) for copy in self.files.copies(path)]:
+            for number, line in foreign_settings(copy.path, copy.text or ""):
+                self.add(KIND_SCRIPT_REMOTE_EXEC, copy.path, number, line, where.hook)
+
     def npm_settings(self, file: str, where: _Where) -> None:
         for path in self.found(file):
             if any(_NPM_SETTINGS_RE.search(copy.source()) for copy in self.files.copies(path)):
@@ -1813,7 +1854,10 @@ class Follower:
 
     def package_manager(self, name: str, args: list[str], where: _Where) -> None:
         words = [a for a in args if not a.startswith("-")]
-        self.npm_settings(_NPM_SETTINGS, where)
+        self.npm_settings(NPM_SETTINGS, where)
+        if installs(name, args):
+            for file in settings_files(name):
+                self.registry_settings(file, where)
         if words[:1] == ["pkg"]:
             self._written.setdefault("package.json", set()).add(None)
         elif self.sources("package.json"):
