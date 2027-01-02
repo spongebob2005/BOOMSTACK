@@ -7,6 +7,7 @@ name = "boomstack"
 version = "0.3.0"
 description = "BOOM STACK: a pre-install security gate for npm and PyPI packages, and a gateway that guards calls to AI services"
 readme = "README.md"
+license = "Apache-2.0"
 # 3.10 reached end of life in October 2026, and tree-sitter 0.27 needs 3.11.
 requires-python = ">=3.11"
 # Runtime dependencies allow bug-fix and minor releases but not the next major version, which
